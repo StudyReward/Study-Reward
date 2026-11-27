@@ -1,0 +1,38 @@
+# Beroenden
+node_modules/
+
+# Användardata, databaser och backuper – committas aldrig
+data/
+backups/
+uploads/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.dump
+
+# Hemligheter och miljöfiler
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+
+# Loggar och cachar
+*.log
+npm-debug.log*
+.cache/
+.tmp/
+
+# Utdata från utveckling och granskning
+artifacts/
+coverage/
+
+# OS och editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

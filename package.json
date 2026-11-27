@@ -1,0 +1,21 @@
+{
+  "name": "study-reward",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Study Reward – studieapp med poäng, quiz, AI-studiecoach och belöningar",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "seed:admin": "node scripts/make-admin.mjs",
+    "seed:premium": "node scripts/dev-premium.mjs",
+    "check": "node --check server/index.mjs && node --check public/app.js && node --check public/views/theory.js && node --check public/views/kapitel.js && node --check public/audio.js && node --check public/views/lyssna.js && node --check content/ljud.mjs && node scripts/validate-content.mjs && node scripts/validate-chapters.mjs && node scripts/validate-theory.mjs && node scripts/validate-audio.mjs"
+  },
+  "dependencies": {
+    "svix": "2.11.1",
+    "unpdf": "^2.1.0"
+  }
+}

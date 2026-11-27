@@ -1,0 +1,441 @@
+// Tyska – kommunikation, tre progressionssteg.
+// Lektionerna tränar hela samtal: hälsa, presentera sig, beställa, fråga,
+// argumentera och presentera.
+
+import { lesson } from './helpers.mjs';
+
+export const tyskaKommunikation = [
+  lesson('kommunikation', 'nyb1', {
+    slug: 'presentation',
+    title: 'Hälsa och presentera sig',
+    description: 'Hälsningar, presentation, frågor om namn, ålder och bostad samt skillnaden mellan du och Sie.',
+    intro: 'Ett tyskt samtal börjar med en tydlig hälsning och en kort presentation. Formerna skiljer sig mellan formellt och informellt, och verbets plats är fast. Den här lektionen ger dig fraserna för att möta en ny person och presentera dig utan att tveka.',
+    goals: [
+      'Hälsa och ta farväl vid olika tider och i olika situationer.',
+      'Presentera dig med namn, ålder och bostad.',
+      'Ställa enkla frågor med rätt ordföljd.',
+      'Välja mellan du och Sie.',
+    ],
+    explain: [
+      'Hälsningar: Hallo fungerar nästan alltid, Guten Morgen på morgonen, Guten Tag under dagen och Guten Abend på kvällen. Vid avsked säger man Tschüss i vardagligt tal och Auf Wiedersehen i formellt. I södra Tyskland och Österrike används Grüß Gott, och Servus förekommer i Bayern och Österrike.',
+      'När du presenterar dig används Ich heiße + namn eller Ich bin + namn. Ålder anges med Ich bin … Jahre alt. Bostad och ursprung: Ich wohne in … och Ich komme aus …. Frågan tillbaka är Und du? i informellt tal och Und Sie? i formellt. Ett artigt svar är Freut mich eller Sehr erfreut.',
+      'du och Sie fungerar som tu och vous. du används med vänner, jämnåriga och barn; Sie med obekanta, äldre och i formella sammanhang. Sie skrivs alltid med stor bokstav. Verbformen ändras: du wohnst, Sie wohnen. När du är osäker är Sie det säkra valet.',
+    ],
+    rules: [
+      {
+        title: 'Hälsningar och farväl',
+        text: 'Guten Morgen, Guten Tag, Guten Abend, Hallo. Avsked: Tschüss, Auf Wiedersehen, Bis später, Bis morgen.',
+        examples: [['Guten Tag!', 'God dag!'], ['Guten Abend!', 'God kväll!'], ['Bis morgen!', 'Vi ses i morgon!']],
+      },
+      {
+        title: 'Presentera sig',
+        text: 'Ich heiße … / Ich bin …, Ich bin … Jahre alt, Ich wohne in …, Ich komme aus … Freut mich.',
+        examples: [['Ich heiße Lena.', 'Jag heter Lena.'], ['Ich bin dreizehn Jahre alt.', 'Jag är tretton år.'], ['Ich wohne in Berlin.', 'Jag bor i Berlin.']],
+      },
+      {
+        title: 'Frågor',
+        text: 'Wie heißt du? / Wie heißen Sie? Wie alt bist du? / Wie alt sind Sie? Wo wohnst du? / Wo wohnen Sie? Woher kommst du? / Woher kommen Sie?',
+        examples: [['Wie heißt du?', 'Vad heter du?'], ['Wie alt bist du?', 'Hur gammal är du?'], ['Woher kommst du?', 'Var kommer du från?']],
+      },
+      {
+        title: 'du och Sie',
+        text: 'du är informellt, Sie formellt. Sie skrivs med stor bokstav och tar verbformen som tredje person plural.',
+        examples: [['Wie geht es dir?', 'Hur mår du?'], ['Wie geht es Ihnen?', 'Hur mår ni?'], ['Kommst du mit?', 'Följer du med?']],
+      },
+    ],
+    tables: [
+      {
+        title: 'Fraser vid möte',
+        head: ['Tyska', 'Svenska', 'Nivå'],
+        rows: [
+          ['Hallo!', 'Hej!', 'Informellt'],
+          ['Guten Tag!', 'God dag!', 'Formellt'],
+          ['Freut mich.', 'Trevligt.', 'Neutralt'],
+          ['Wie geht’s?', 'Hur är läget?', 'Informellt'],
+          ['Wie geht es Ihnen?', 'Hur mår ni?', 'Formellt'],
+          ['Auf Wiedersehen!', 'Hej då!', 'Formellt'],
+        ],
+        note: 'Guten Tag kan användas större delen av dagen. Guten Abend från kvällningen.',
+      },
+      {
+        title: 'du och Sie',
+        head: ['Funktion', 'du', 'Sie'],
+        rows: [
+          ['Fråga namn', 'Wie heißt du?', 'Wie heißen Sie?'],
+          ['Fråga ålder', 'Wie alt bist du?', 'Wie alt sind Sie?'],
+          ['Fråga bostad', 'Wo wohnst du?', 'Wo wohnen Sie?'],
+          ['Fråga ursprung', 'Woher kommst du?', 'Woher kommen Sie?'],
+          ['Hälsa', 'Wie geht es dir?', 'Wie geht es Ihnen?'],
+        ],
+        note: 'Samma fraser men olika verbformer. Sie är säkrast när du är osäker.',
+      },
+      {
+        title: 'Presentation',
+        head: ['Uppgift', 'Fras', 'Exempel'],
+        rows: [
+          ['Namn', 'Ich heiße …', 'Ich heiße Elin.'],
+          ['Ålder', 'Ich bin … Jahre alt.', 'Ich bin dreizehn Jahre alt.'],
+          ['Bostad', 'Ich wohne in …', 'Ich wohne in Göteborg.'],
+          ['Ursprung', 'Ich komme aus …', 'Ich komme aus Schweden.'],
+          ['Studier', 'Ich lerne …', 'Ich lerne Deutsch.'],
+        ],
+        note: 'Tre fraser räcker för en enkel presentation: namn, ålder och bostad.',
+      },
+    ],
+    examples: [
+      { target: 'Hallo! Ich heiße Elin. Und du?', sv: 'Hej! Jag heter Elin. Och du?', why: 'Ich heiße följs direkt av namnet.', note: 'Und du? skickar tillbaka frågan.' },
+      { target: 'Guten Tag, wie geht es Ihnen?', sv: 'God dag, hur mår ni?', why: 'Ihnen är dativformen som hör till Sie.', note: 'Formellt till en vuxen man inte känner.' },
+      { target: 'Ich bin dreizehn Jahre alt und wohne in Berlin.', sv: 'Jag är tretton år och bor i Berlin.', why: 'Ålder med sein + Jahre alt, bostad med wohnen in.', note: 'Verbet står på andra plats i båda satserna.' },
+      { target: 'Freut mich, dich kennenzulernen.', sv: 'Trevligt att lära känna dig.', why: 'Fast fras vid presentation.', note: 'dich är ackusativ av du.' },
+      { target: 'Woher kommst du?', sv: 'Var kommer du från?', why: 'Frågeord först och verbet på andra plats.', note: 'Svar: Ich komme aus …' },
+      { target: 'Wie heißen Ihre Eltern?', sv: 'Vad heter dina föräldrar?', why: 'Ihre är possessivt pronomen som hör till Sie.', note: 'Formellt samtal om tredje person.' },
+      { target: 'Guten Abend, Frau Schmidt.', sv: 'God kväll, fru Schmidt.', why: 'Frau är artig titel framför efternamnet.', note: 'Herr och Frau används med efternamn.' },
+      { target: 'Bis später, schönen Tag noch!', sv: 'Vi ses senare, ha en bra dag!', why: 'schönen Tag noch är en vanlig artig önskan vid avsked.', note: 'Bis später är informellt.' },
+    ],
+    compare: {
+      title: 'du eller Sie?',
+      text: 'Valet handlar om relation och situation. I Tyskland är övergången från Sie till du tydligare än i Sverige, och den som är äldre eller har högre position föreslår oftast bytet.',
+      rows: [
+        ['Wie geht es dir?', 'Hur mår du?', 'du, informellt'],
+        ['Wie geht es Ihnen?', 'Hur mår ni?', 'Sie, formellt'],
+        ['Hast du Geschwister?', 'Har du syskon?', 'du'],
+        ['Haben Sie Geschwister?', 'Har ni syskon?', 'Sie'],
+        ['Setz dich.', 'Sätt dig.', 'du'],
+        ['Setzen Sie sich.', 'Sätt er.', 'Sie'],
+      ],
+    },
+    why: 'En presentation är en kedja av korta fraser. När du kan hälsningen, presentationen och frågan tillbaka kan du möta en ny person utan att översätta varje mening för sig. du och Sie visar dessutom respekt och tillhörighet, vilket är viktigt i tyskt samtalsmönster.',
+    mistakes: [
+      { wrong: 'Ich heiße bin Lena.', right: 'Ich heiße Lena. / Ich bin Lena.', why: 'heiße och bin är två olika verb. Man väljer ett av dem.' },
+      { wrong: 'Ich bin dreizehn Jahre.', right: 'Ich bin dreizehn Jahre alt.', why: 'Ålder kräver Jahre alt på tyska.' },
+      { wrong: 'Wie heißen du?', right: 'Wie heißt du?', why: 'du tar verbformen heißt, inte heißen.' },
+      { wrong: 'Guten Abend (på morgonen).', right: 'Guten Morgen.', why: 'Guten Abend används från kvällningen.' },
+    ],
+    exceptions: [
+      'I Österrike och södra Tyskland används Grüß Gott och Servus.',
+      'I Schweiz säger man ofta Grüezi.',
+      'Sie kan i brev skrivas med stor bokstav även i mitten av meningen: Wie geht es Ihnen?',
+    ],
+    vocab: [
+      ['hallo', 'hej'], ['guten Tag', 'god dag'], ['guten Morgen', 'god morgon'],
+      ['ich heiße', 'jag heter'], ['ich bin … Jahre alt', 'jag är … år'], ['ich wohne in', 'jag bor i'],
+      ['ich komme aus', 'jag kommer från'], ['freut mich', 'trevligt'], ['wie geht’s?', 'hur är läget?'],
+      ['tschüss', 'hej då'], ['auf Wiedersehen', 'hej då (formellt)'], ['der Name', 'namnet'],
+    ],
+    dialogue: {
+      title: 'En presentation på en fest',
+      lines: [
+        ['Lena', 'Hallo! Ich heiße Lena. Und du?', 'Hej! Jag heter Lena. Och du?'],
+        ['Jonas', 'Hi, ich bin Jonas. Freut mich.', 'Hej, jag är Jonas. Trevligt.'],
+        ['Lena', 'Freut mich auch. Woher kommst du?', 'Trevligt här också. Var kommer du från?'],
+        ['Jonas', 'Ich komme aus Hamburg, aber ich wohne in Berlin.', 'Jag kommer från Hamburg, men bor i Berlin.'],
+        ['Lena', 'Was machst du?', 'Vad gör du?'],
+        ['Jonas', 'Ich bin Student. Ich studiere Musik.', 'Jag är student. Jag studerar musik.'],
+      ],
+      note: 'Was machst du? betyder ungefär ”vad gör du?”. Freut mich auch betyder ”trevligt här också” och används som svar.',
+    },
+    practice: [
+      { task: 'Presentera dig i tre meningar för en ny klasskamrat.', model: 'Hallo, ich heiße Elin. Ich bin dreizehn Jahre alt und wohne in Göteborg.' },
+      { task: 'Skriv en kort formell dialog där du hälsar och frågar efter namn och bostad.', model: 'Guten Tag, wie heißen Sie? — Ich heiße Lars. Und Sie?' },
+    ],
+    summary: [
+      'Guten Morgen, Guten Tag och Guten Abend följer dygnet; Hallo fungerar alltid.',
+      'Ich heiße + namn, Ich bin … Jahre alt, Ich wohne in …',
+      'du är informellt, Sie formellt och skrivs med stor bokstav.',
+      'Frågor har frågeord först och verbet på andra plats.',
+    ],
+    apply: [
+      'Spela in en presentation på tre meningar.',
+      'Skriv samma fråga en gång med du och en gång med Sie.',
+      'Öva dialogen och byt ut namn, stad och intresse.',
+    ],
+  }),
+
+  lesson('kommunikation', 'forts1', {
+    slug: 'samtal',
+    title: 'Vardagliga samtal: beställa, fråga och planera',
+    description: 'Fraser för restaurang, affär, vägbeskrivning, telefon och planer – med artiga former och naturliga svar.',
+    intro: 'Vardagliga samtal består av återkommande funktioner: beställa, fråga efter något, be om hjälp, komma överens om en tid och avsluta artigt. Om du kan funktionerna kan du hantera situationen även när orden varierar.',
+    goals: [
+      'Beställa mat och be om notan på restaurang.',
+      'Fråga efter vägen och förstå en enkel vägbeskrivning.',
+      'Telefonera och lämna ett kort meddelande.',
+      'Föreslå och komma överens om en tid.',
+    ],
+    explain: [
+      'I servicesituationer används artiga former: Ich möchte …, Ich hätte gern … och Könnten Sie …? Ich möchte är standard i restaurang och affär. Könnten Sie är konditionalis och passar i formella situationer. Die Rechnung, bitte fungerar alltid när man vill betala.',
+      'Vägbeskrivningar bygger på fasta fraser: geradeaus (rakt fram), links, rechts, die zweite Straße, an der Ampel (vid trafikljuset), gegenüber (mittemot), neben (bredvid). Frågan Wie komme ich zum Bahnhof? eller Wo ist …? räcker långt.',
+      'När man planerar används Wollen wir uns um sieben treffen? (ska vi träffas klockan sju?), Passt dir das? (passar det dig?) och Hast du am Samstag Zeit? (har du tid på lördag?). På telefon: Ja, hallo? när man svarar, Wer ist da? när man frågar vem som ringer, och Kann ich eine Nachricht hinterlassen? för att lämna meddelande.',
+    ],
+    rules: [
+      {
+        title: 'Artiga beställningar',
+        text: 'Ich möchte … och Ich hätte gern … är artiga. Könnten Sie …? är ännu artigare. Die Rechnung = notan.',
+        examples: [['Ich möchte eine Suppe, bitte.', 'Jag skulle vilja ha en soppa, tack.'], ['Ich hätte gern einen Kaffee.', 'Jag skulle gärna vilja ha en kaffe.'], ['Könnten Sie mir die Karte bringen?', 'Skulle ni kunna ta hit menyn?']],
+      },
+      {
+        title: 'Vägen',
+        text: 'Fråga: Wie komme ich zu …? / Wo ist …? Svar: geradeaus, links, rechts, die erste Straße, an der Ampel, gegenüber, neben.',
+        examples: [['Gehen Sie geradeaus, dann links.', 'Gå rakt fram och sedan till vänster.'], ['Es ist neben der Bank.', 'Det ligger bredvid banken.'], ['Ist es weit von hier?', 'Är det långt härifrån?']],
+      },
+      {
+        title: 'Telefon',
+        text: 'Svar: Ja, hallo? Fråga: Wer ist da? Lämna meddelande: Kann ich eine Nachricht hinterlassen? Avsluta: Auf Wiederhören.',
+        examples: [['Ja, hallo?', 'Ja, hallå?'], ['Wer ist da?', 'Vem är det?'], ['Kann ich eine Nachricht hinterlassen?', 'Kan jag lämna ett meddelande?']],
+      },
+      {
+        title: 'Planer',
+        text: 'Wollen wir uns um … treffen? = ska vi träffas …? Passt dir …? = passar … dig? Hast du … Zeit? = har du tid …? Svar: Ja, gerne, Das passt mir gut.',
+        examples: [['Wollen wir uns um sechs treffen?', 'Ska vi träffas klockan sex?'], ['Passt dir Samstag?', 'Passar lördag?'], ['Das passt mir gut.', 'Det passar mig bra.']],
+      },
+    ],
+    tables: [
+      {
+        title: 'På restaurang och café',
+        head: ['Tyska', 'Svenska'],
+        rows: [
+          ['Einen Tisch für zwei, bitte.', 'Ett bord för två, tack.'],
+          ['Ich möchte die Karte, bitte.', 'Jag skulle vilja ha menyn, tack.'],
+          ['Ich hätte gern die Suppe.', 'Jag skulle gärna vilja ha soppan.'],
+          ['Die Rechnung, bitte.', 'Notan, tack.'],
+          ['Kann ich mit Karte bezahlen?', 'Kan jag betala med kort?'],
+        ],
+        note: 'bringen = ta hit, mitnehmen = ta med sig. Im Café gibt es ”zum Mitnehmen”.',
+      },
+      {
+        title: 'Vägbeskrivning',
+        head: ['Tyska', 'Svenska'],
+        rows: [
+          ['geradeaus', 'rakt fram'],
+          ['links', 'till vänster'],
+          ['rechts', 'till höger'],
+          ['die zweite Straße', 'andra gatan'],
+          ['an der Ampel', 'vid trafikljuset'],
+          ['gegenüber', 'mittemot'],
+        ],
+        note: 'geradeaus skrivs som ett ord. Zu Fuß betyder till fots.',
+      },
+      {
+        title: 'Telefon och planer',
+        head: ['Tyska', 'Svenska'],
+        rows: [
+          ['Ja, hallo?', 'Ja, hallå?'],
+          ['Wer ist da?', 'Vem är det?'],
+          ['Kann ich eine Nachricht hinterlassen?', 'Kan jag lämna ett meddelande?'],
+          ['Wollen wir uns um sechs treffen?', 'Ska vi träffas klockan sex?'],
+          ['Das passt mir gut.', 'Det passar mig bra.'],
+        ],
+        note: 'Auf Wiederhören används i telefon, Auf Wiedersehen när man ses.',
+      },
+    ],
+    examples: [
+      { target: 'Guten Tag, einen Tisch für zwei, bitte.', sv: 'God dag, ett bord för två, tack.', why: 'Fast fras som fungerar på de flesta restauranger.', note: 'für zwei = för två personer.' },
+      { target: 'Ich möchte die Karte, bitte.', sv: 'Jag skulle vilja ha menyn, tack.', why: 'möchte är artig form av wollen.', note: 'die Karte = menyn.' },
+      { target: 'Entschuldigung, wo ist der Bahnhof?', sv: 'Ursäkta, var ligger järnvägsstationen?', why: 'Entschuldigung inleder artigt en fråga.', note: 'der Bahnhof är maskulinum.' },
+      { target: 'Gehen Sie geradeaus, dann die zweite Straße links.', sv: 'Gå rakt fram, sedan andra gatan till vänster.', why: 'Fasta fraser i vägbeskrivning.', note: 'dann = sedan.' },
+      { target: 'Wollen wir uns um sieben im Café treffen?', sv: 'Ska vi träffas klockan sju på caféet?', why: 'sich treffen = träffas, mötas.', note: 'im Café = i/på caféet.' },
+      { target: 'Passt dir Samstagnachmittag?', sv: 'Passar lördag eftermiddag?', why: 'passen + dativ = passa någon.', note: 'dir är dativ av du.' },
+      { target: 'Ja, hallo? Wer ist da?', sv: 'Ja, hallå? Vem är det?', why: 'Standardfraser när man svarar i telefon.', note: 'Wer ist da? är vanligt i tyskt telefonsamtal.' },
+      { target: 'Tut mir leid, ich kann nicht. Ich habe schon etwas vor.', sv: 'Tyvärr, jag kan inte. Jag har redan något inbokat.', why: 'Tut mir leid är ett artigt sätt att avböja.', note: 'etwas vorhaben = ha något inbokat.' },
+    ],
+    compare: {
+      title: 'bringen eller mitnehmen?',
+      text: 'bringen betyder ta med hit till talaren. mitnehmen betyder ta med sig därifrån. På café skiljer man på att äta på plats och att ta med.',
+      rows: [
+        ['Können Sie mir die Rechnung bringen?', 'Kan ni ta hit notan?', 'Till talaren → bringen'],
+        ['Ich nehme einen Kaffee mit.', 'Jag tar med en kaffe.', 'Bort från platsen → mitnehmen'],
+        ['Ich bringe den Kuchen mit.', 'Jag tar med kakan (hit).', 'Till talaren'],
+        ['Zum Mitnehmen, bitte.', 'Att ta med, tack.', 'Fast fras på café'],
+      ],
+    },
+    why: 'Vardagliga samtal består av funktioner som återkommer. När du kan dem kan du byta ut innehållet utan att bygga meningarna från grunden. Det är därför fasta fraser är så användbara i servicesituationer.',
+    mistakes: [
+      { wrong: 'Ich will die Rechnung.', right: 'Ich möchte die Rechnung, bitte.', why: 'wollen låter krävande. möchte är artigt.' },
+      { wrong: 'Ich gehe zu Fuß mit dem Bus.', right: 'Ich fahre mit dem Bus.', why: 'zu Fuß och mit dem Bus är två olika färdsätt.' },
+      { wrong: 'Wo ist der Bahnhof? (utan artighet i formell situation)', right: 'Entschuldigung, wo ist der Bahnhof?', why: 'Entschuldigung mjukar upp frågan.' },
+      { wrong: 'Ich kann eine Nachricht hinterlassen?', right: 'Kann ich eine Nachricht hinterlassen?', why: 'Frågan kräver verbet först och frågetecken.' },
+    ],
+    exceptions: [
+      'I Österrike säger man oftare Grüß Gott och Servus, även i servicesituationer.',
+      'I norra Tyskland används Moin som hälsning hela dagen.',
+      'Auf Wiederhören används bara i telefon. När man ses säger man Auf Wiedersehen.',
+    ],
+    vocab: [
+      ['die Karte', 'menyn'], ['die Rechnung', 'notan'], ['bringen', 'ta hit'], ['mitnehmen', 'ta med'],
+      ['geradeaus', 'rakt fram'], ['links', 'vänster'], ['rechts', 'höger'],
+      ['der Bahnhof', 'järnvägsstationen'], ['sich treffen', 'träffas'], ['die Nachricht', 'meddelandet'],
+      ['Entschuldigung', 'ursäkta'], ['Tut mir leid', 'tyvärr'],
+    ],
+    dialogue: {
+      title: 'På café och sedan vidare',
+      lines: [
+        ['Kellner', 'Guten Tag, was möchten Sie?', 'God dag, vad skulle ni vilja ha?'],
+        ['Lena', 'Einen Kaffee und ein Brot, bitte.', 'En kaffe och ett bröd, tack.'],
+        ['Lena', 'Entschuldigung, wo ist der Bahnhof?', 'Ursäkta, var ligger järnvägsstationen?'],
+        ['Kellner', 'Gehen Sie geradeaus, dann links an der Ampel.', 'Gå rakt fram, sedan till vänster vid trafikljuset.'],
+        ['Lena', 'Ist es weit?', 'Är det långt?'],
+        ['Kellner', 'Nein, fünf Minuten zu Fuß.', 'Nej, fem minuter till fots.'],
+      ],
+      note: 'Lägg märke till att samma samtal växlar mellan beställning och vägbeskrivning utan att byta artighetsnivå.',
+    },
+    practice: [
+      { task: 'Beställ mat och fråga efter notan i en dialog på fyra repliker.', model: 'Ich möchte die Suppe, bitte. … Die Rechnung, bitte.' },
+      { task: 'Förklara vägen från skolan till närmaste café.', model: 'Du gehst aus der Schule, geradeaus, dann die erste Straße rechts.' },
+    ],
+    summary: [
+      'Artiga beställningar: Ich möchte …, Ich hätte gern …, Könnten Sie …?',
+      'Vägbeskrivning: geradeaus, links, rechts, an der Ampel, gegenüber.',
+      'Telefon: Ja, hallo?, Wer ist da?, Kann ich eine Nachricht hinterlassen?',
+      'Planer: Wollen wir uns … treffen?, Passt dir …?, Das passt mir gut.',
+    ],
+    apply: [
+      'Skriv en telefon dialog där du beställer tid hos en läkare.',
+      'Spela in en vägbeskrivning på fem meningar.',
+      'Gör om fem fraser till en artigare nivå med könnten Sie.',
+    ],
+  }),
+
+  lesson('kommunikation', 'fordj1', {
+    slug: 'diskussion',
+    title: 'Åsikter, argumentation och presentation',
+    description: 'Att uttrycka och nyansera åsikter, hålla med och invända, bygga argument och presentera muntligt med tydlig struktur.',
+    intro: 'På fördjupningsnivån ska du kunna delta i samtal där åsikter skiljer sig. Det handlar inte om att vinna utan om att uttrycka sig tydligt, lyssna och bygga argument. Här tränar du fraser för att ta ställning, invända artigt och strukturera en muntlig presentation.',
+    goals: [
+      'Uttrycka åsikt med olika grad av säkerhet.',
+      'Hålla med, invända och nyansera artigt.',
+      'Bygga ett argument med exempel och slutsats.',
+      'Presentera muntligt med inledning, struktur och avslutning.',
+    ],
+    explain: [
+      'Åsikter uttrycks med olika styrka. Ich finde och ich denke är vanliga och relativt försiktiga. Meiner Meinung nach markerar att det är din åsikt. Ich bin überzeugt, dass … och Ich bin sicher, dass … uttrycker stark övertygelse. Efter nekat tyckande används ofta Konjunktiv II eller en försiktigare formulering.',
+      'Att hålla med och invända kräver artighet. Da hast du recht, Das sehe ich auch so och Genau håller med. Ich verstehe deinen Punkt, aber … och Andererseits … invänder utan att avbryta. Instäm i sak men nyansera: Das stimmt teilweise, aber … Det är en vanlig och användbar konstruktion.',
+      'Ett argument byggs i tre steg: påstående, belägg och slutsats. Påståendet presenteras med ich finde, belägget med weil, zum Beispiel eller laut, och slutsatsen med deshalb eller zusammenfassend. En muntlig presentation följer samma struktur: hälsning, syfte, tre huvudpunkter och en tydlig avslutning.',
+    ],
+    rules: [
+      {
+        title: 'Uttrycka åsikt',
+        text: 'Ich finde …, ich denke …, meiner Meinung nach …, ich bin überzeugt, dass …, ich bin sicher, dass …. Efter nekat tyckande används försiktigare former.',
+        examples: [['Ich finde das eine gute Idee.', 'Jag tycker att det är en bra idé.'], ['Meiner Meinung nach ist das Problem komplex.', 'Enligt min åsikt är problemet komplext.'], ['Ich bin nicht sicher, ob das funktioniert.', 'Jag är inte säker på om det fungerar.']],
+      },
+      {
+        title: 'Hålla med och invända',
+        text: 'Instämma: Da hast du recht, Das sehe ich auch so, Genau. Invända artigt: Ich verstehe deinen Punkt, aber …, Andererseits …, Das stimmt teilweise, aber …',
+        examples: [['Da hast du recht.', 'Där har du rätt.'], ['Ich verstehe deinen Punkt, aber ich sehe es anders.', 'Jag förstår din poäng, men jag ser det annorlunda.'], ['Andererseits gibt es andere Lösungen.', 'Å andra sidan finns andra lösningar.']],
+      },
+      {
+        title: 'Bygga argument',
+        text: 'Påstående + belägg + slutsats. Belägg: weil, zum Beispiel, laut. Slutsats: deshalb, daher, zusammenfassend.',
+        examples: [['Ich finde, wir müssen den Konsum reduzieren, weil die Ressourcen begrenzt sind.', 'Jag tycker att vi måste minska konsumtionen eftersom resurserna är begränsade.'], ['Laut dem Bericht sind öffentliche Verkehrsmittel effizienter.', 'Enligt rapporten är kollektivtrafiken effektivare.'], ['Deshalb müssen wir mehr investieren.', 'Därför måste vi investera mer.']],
+      },
+      {
+        title: 'Muntlig presentation',
+        text: 'Struktur: hälsning, syfte, tre huvudpunkter, sammanfattning och tack. Markörer: zuerst, außerdem, schließlich, zum Schluss.',
+        examples: [['Zuerst erkläre ich den Kontext.', 'Först förklarar jag sammanhanget.'], ['Außerdem müssen wir die Kosten berücksichtigen.', 'Dessutom måste vi beakta kostnaden.'], ['Zum Schluss möchte ich zusammenfassen.', 'Avslutningsvis vill jag sammanfatta.']],
+      },
+    ],
+    tables: [
+      {
+        title: 'Åsikter',
+        head: ['Fras', 'Svenska', 'Styrka'],
+        rows: [
+          ['Ich finde, dass …', 'Jag tycker att …', 'Neutral'],
+          ['Ich denke, dass …', 'Jag tror att …', 'Neutral'],
+          ['Meiner Meinung nach …', 'Enligt min åsikt …', 'Tydlig åsikt'],
+          ['Ich bin überzeugt, dass …', 'Jag är övertygad om att …', 'Stark'],
+          ['Ich bin nicht sicher, ob …', 'Jag är inte säker på om …', 'Försiktig'],
+        ],
+        note: 'Efter dass står verbet sist: Ich finde, dass es wichtig ist.',
+      },
+      {
+        title: 'Hålla med och invända',
+        head: ['Funktion', 'Fras'],
+        rows: [
+          ['Hålla med', 'Da hast du recht.'],
+          ['Hålla med delvis', 'Das stimmt teilweise, aber …'],
+          ['Invända artigt', 'Ich verstehe deinen Punkt, aber …'],
+          ['Nyansera', 'Einerseits …, andererseits …'],
+          ['Avsluta diskussionen', 'Sind wir uns also einig?'],
+        ],
+        note: 'Invändningar blir artigare med en inledning som erkänner motpartens poäng.',
+      },
+      {
+        title: 'Presentationens struktur',
+        head: ['Del', 'Fras', 'Syfte'],
+        rows: [
+          ['Inledning', 'Guten Tag, heute spreche ich über …', 'Presentera ämnet'],
+          ['Första punkten', 'Zuerst …', 'Första argumentet'],
+          ['Andra punkten', 'Außerdem …', 'Fördjupa'],
+          ['Tredje punkten', 'Schließlich …', 'Sista argumentet'],
+          ['Avslutning', 'Zum Schluss …', 'Sammanfatta'],
+        ],
+        note: 'Markörerna gör presentationen lätt att följa även om åhörarna inte kan alla ord.',
+      },
+    ],
+    examples: [
+      { target: 'Ich finde, dass öffentliche Verkehrsmittel kostenlos sein sollten.', sv: 'Jag tycker att kollektivtrafiken borde vara gratis.', why: 'dass-bisats med verbet sist och sollten i Konjunktiv II.', note: 'sollten uttrycker rekommendation.' },
+      { target: 'Ich bin nicht sicher, ob das eine gute Lösung ist.', sv: 'Jag är inte säker på om det är en bra lösning.', why: 'ob-bisats med verbet sist.', note: 'ob = om (frågesats).' },
+      { target: 'Das stimmt teilweise, aber es gibt andere Faktoren.', sv: 'Det stämmer delvis, men det finns andra faktorer.', why: 'Nyanserat instämmande med invändning.', note: 'teilweise = delvis.' },
+      { target: 'Einerseits spart es Geld, andererseits schränkt es die Freiheit ein.', sv: 'Å ena sidan sparar det pengar, å andra sidan begränsar det friheten.', why: 'Balanserad argumentation med två sidor.', note: 'einschränken är separerbart: schränkt … ein.' },
+      { target: 'Laut der Studie lesen Jugendliche weniger als früher.', sv: 'Enligt studien läser unga mindre än förut.', why: 'laut + dativ anger källa.', note: 'weniger als = mindre än.' },
+      { target: 'Deshalb müssen wir das System ändern.', sv: 'Därför måste vi ändra systemet.', why: 'deshalb markerar slutsatsen och verbet följer direkt.', note: 'deshalb räknas som ett led, verbet på andra plats.' },
+      { target: 'Ich verstehe deinen Punkt, aber ich teile deine Schlussfolgerung nicht.', sv: 'Jag förstår din poäng, men jag delar inte din slutsats.', why: 'Artig invändning som erkänner motpartens argument.', note: 'teilen = dela (åsikt).' },
+      { target: 'Zum Schluss möchte ich die wichtigsten Punkte zusammenfassen.', sv: 'Avslutningsvis vill jag sammanfatta de viktigaste punkterna.', why: 'Fast fras för att avsluta en presentation.', note: 'möchte är artig form.' },
+    ],
+    compare: {
+      title: 'Grad av säkerhet',
+      text: 'Välj uttryck efter hur säker du är. Försiktiga uttryck lämnar utrymme för andra åsikter; starka uttryck markerar övertygelse.',
+      rows: [
+        ['Ich bin nicht sicher, ob …', 'Jag är inte säker på om …', 'Försiktig'],
+        ['Ich denke, dass …', 'Jag tror att …', 'Neutral'],
+        ['Ich finde, dass …', 'Jag tycker att …', 'Tydlig åsikt'],
+        ['Ich bin sicher, dass …', 'Jag är säker på att …', 'Stark'],
+        ['Ich bin überzeugt, dass …', 'Jag är övertygad om att …', 'Mycket stark'],
+      ],
+    },
+    why: 'I en diskussion är det inte bara vad du säger utan hur du säger det. Fraser som nyanserar och erkänner motpartens poäng gör samtalet möjligt, och en tydlig struktur gör att åhörarna kommer ihåg dina argument.',
+    mistakes: [
+      { wrong: 'Ich finde, dass es ist wichtig.', right: 'Ich finde, dass es wichtig ist.', why: 'I dass-bisatsen står verbet sist.' },
+      { wrong: 'Meiner Meinung nach, ich finde …', right: 'Meiner Meinung nach …', why: 'Meiner Meinung nach och ich finde säger samma sak. Välj en.' },
+      { wrong: 'Ich bin einverstanden mit dir.', right: 'Ich bin mit dir einverstanden.', why: 'Predikativet einverstanden står efter mit dir i denna ordföljd.' },
+      { wrong: 'Ich bin nicht der Meinung, dass es ist notwendig.', right: 'Ich bin nicht der Meinung, dass es notwendig ist.', why: 'Bisatsen kräver verbet sist.' },
+    ],
+    exceptions: [
+      'Ich bin der Meinung, dass … är formellare än ich finde, dass ….',
+      'Efter obwohl står verbet sist, medan trotzdem inleder en huvudsats med verbet på andra plats.',
+      'I talad tyska används ofta ich glaube eller ich finde utan dass, men då följer huvudsatsordföljd.',
+    ],
+    vocab: [
+      ['die Meinung', 'åsikten'], ['das Argument', 'argumentet'], ['der Vorteil', 'fördelen'],
+      ['der Nachteil', 'nackdelen'], ['die Schlussfolgerung', 'slutsatsen'], ['das Beispiel', 'exemplet'],
+      ['einerseits', 'å ena sidan'], ['andererseits', 'å andra sidan'], ['trotzdem', 'ändå'],
+      ['deshalb', 'därför'], ['zusammenfassend', 'sammanfattningsvis'], ['zustimmen', 'hålla med'],
+    ],
+    dialogue: {
+      title: 'Klassdebatt om skärmtid',
+      lines: [
+        ['Lehrerin', 'Sollten Handys im Unterricht verboten sein?', 'Bör mobiltelefoner vara förbjudna i undervisningen?'],
+        ['Lena', 'Meiner Meinung nach ja. Ich finde, dass sie ablenken.', 'Enligt min åsikt ja. Jag tycker att de distraherar.'],
+        ['Jonas', 'Ich verstehe deinen Punkt, aber Handys sind auch Werkzeuge.', 'Jag förstår din poäng, men mobiler är också verktyg.'],
+        ['Lena', 'Das stimmt teilweise, aber im Unterricht brauchen wir sie nicht.', 'Det stämmer delvis, men i undervisningen behöver vi dem inte.'],
+        ['Jonas', 'Laut einer Studie ist das Problem die Nutzung, nicht das Handy.', 'Enligt en studie är problemet användningen, inte mobilen.'],
+        ['Lehrerin', 'Was wäre also eine gute Lösung?', 'Så vad skulle vara en bra lösning?'],
+      ],
+      note: 'Lägg märke till hur deltagarna erkänner motpartens poäng innan de invänder, och hur laut inför ett belägg.',
+    },
+    practice: [
+      { task: 'Förbered tre argument för eller emot skärmtid och framför dem muntligt.', model: 'Zuerst, … Außerdem, … Schließlich, … Zum Schluss, …' },
+      { task: 'Skriv en kort replik där du håller delvis med och nyanserar.', model: 'Das stimmt teilweise, aber ich finde, dass wir mehr Informationen brauchen.' },
+    ],
+    summary: [
+      'Åsikter kan uttryckas med olika styrka: ich denke, ich finde, ich bin überzeugt.',
+      'dass- och ob-bisatser har verbet sist.',
+      'Argument byggs som påstående, belägg och slutsats.',
+      'En presentation struktureras med inledning, tre punkter och avslutning.',
+    ],
+    apply: [
+      'Håll en tvåminuterspresentation om en samhällsfråga med tydlig struktur.',
+      'Spela in en diskussion där du håller med, invänder och sammanfattar.',
+      'Skriv fem meningar med olika grad av säkerhet.',
+    ],
+  }),
+];

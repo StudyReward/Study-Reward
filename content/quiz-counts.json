@@ -1,0 +1,180 @@
+{
+  "generatedAt": "2026-11-25T15:41:50.174Z",
+  "target": 1000,
+  "total": 21150,
+  "subjects": [
+    {
+      "id": "matematik",
+      "name": "Matematik",
+      "icon": "➗",
+      "count": 2550,
+      "group": null,
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "kemi",
+      "name": "Kemi",
+      "icon": "⚗️",
+      "count": 2310,
+      "group": {
+        "id": "no",
+        "name": "NO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "fysik",
+      "name": "Fysik",
+      "icon": "🧲",
+      "count": 2310,
+      "group": {
+        "id": "no",
+        "name": "NO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "biologi",
+      "name": "Biologi",
+      "icon": "🌱",
+      "count": 2250,
+      "group": {
+        "id": "no",
+        "name": "NO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "svenska",
+      "name": "Svenska",
+      "icon": "📖",
+      "count": 1380,
+      "group": null,
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "engelska",
+      "name": "Engelska",
+      "icon": "🇬🇧",
+      "count": 1230,
+      "group": null,
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "spanska",
+      "name": "Spanska",
+      "icon": "🇪🇸",
+      "count": 1200,
+      "group": {
+        "id": "sprak",
+        "name": "Moderna språk"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "franska",
+      "name": "Franska",
+      "icon": "🇫🇷",
+      "count": 1200,
+      "group": {
+        "id": "sprak",
+        "name": "Moderna språk"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "tyska",
+      "name": "Tyska",
+      "icon": "🇩🇪",
+      "count": 1200,
+      "group": {
+        "id": "sprak",
+        "name": "Moderna språk"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "italienska",
+      "name": "Italienska",
+      "icon": "🇮🇹",
+      "count": 1200,
+      "group": {
+        "id": "sprak",
+        "name": "Moderna språk"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "samhallskunskap",
+      "name": "Samhällskunskap",
+      "icon": "🏛️",
+      "count": 1080,
+      "group": {
+        "id": "so",
+        "name": "SO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "religionskunskap",
+      "name": "Religionskunskap",
+      "icon": "🕊️",
+      "count": 1080,
+      "group": {
+        "id": "so",
+        "name": "SO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "historia",
+      "name": "Historia",
+      "icon": "🏺",
+      "count": 1080,
+      "group": {
+        "id": "so",
+        "name": "SO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    },
+    {
+      "id": "geografi",
+      "name": "Geografi",
+      "icon": "🌍",
+      "count": 1080,
+      "group": {
+        "id": "so",
+        "name": "SO"
+      },
+      "target": 1000,
+      "missing": 0,
+      "reached": true
+    }
+  ]
+}

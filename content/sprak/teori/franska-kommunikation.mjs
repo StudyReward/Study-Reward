@@ -1,0 +1,441 @@
+// Franska – kommunikation, tre progressionssteg.
+// Lektionerna tränar hela samtal: hälsa, presentera sig, beställa, fråga,
+// argumentera och presentera.
+
+import { lesson } from "./helpers.mjs";
+
+export const franskaKommunikation = [
+  lesson("kommunikation", "nyb1", {
+    slug: "presentation",
+    title: "Hälsa och presentera sig",
+    description: "Hälsningar, artigheter, presentation och frågor – samt skillnaden mellan tu och vous.",
+    intro: "Franska samtal börjar med en hälsning och en artighet. Bonjour, merci och s’il vous plaît är inte dekoration utan en del av det som gör att samtalet fungerar. Här lär du fraserna för att möta en ny person och presentera dig.",
+    goals: [
+      "Hälsa och ta farväl vid olika tider på dagen.",
+      "Presentera dig med namn, ålder och hemstad.",
+      "Ställa enkla frågor och svara på dem.",
+      "Välja mellan tu och vous.",
+    ],
+    explain: [
+      "Bonjour används från morgon till kväll, bonsoir på kvällen och salut mellan vänner. Vid avsked säger man au revoir, à bientôt eller à demain. Artighetsfraserna s’il vous plaît, merci, excusez-moi och pardon är centrala: franskan markerar artighet oftare än svenskan, särskilt i servicesituationer.",
+      "När du presenterar dig används je m’appelle + namn eller je suis + namn. Ålder anges med j’ai + siffra + ans, och hemstad med j’habite à + stad. Frågan tillbaka är et toi ? i informellt tal och et vous ? i formellt. Ett artigt svar på presentation är enchanté(e) eller ravi(e) de te/vous rencontrer.",
+      "tu och vous skiljer sig på samma sätt som tú och usted i spanskan. tu används med vänner, jämnåriga och barn; vous med obekanta, äldre och i formella sammanhang. vous används också som plural för flera personer, även vänner. När du är osäker är vous det säkra valet.",
+    ],
+    rules: [
+      {
+        title: "Hälsningar och farväl",
+        text: "Bonjour, bonsoir och salut. Avsked: au revoir, à bientôt, à demain. Artighet: s’il vous plaît, merci, excusez-moi, pardon.",
+        examples: [["Bonjour !", "God dag!"], ["Bonsoir !", "God kväll!"], ["Au revoir !", "Hej då!"]],
+      },
+      {
+        title: "Presentera sig",
+        text: "Je m’appelle …, j’ai … ans, j’habite à …, je suis de … Enchanté(e) de te/vous rencontrer.",
+        examples: [["Je m’appelle Léa.", "Jag heter Léa."], ["J’ai treize ans.", "Jag är tretton år."], ["J’habite à Lyon.", "Jag bor i Lyon."]],
+      },
+      {
+        title: "Frågor",
+        text: "Comment tu t’appelles ? / Comment vous appelez-vous ? Tu as quel âge ? / Quel âge avez-vous ? Tu viens d’où ? / Vous venez d’où ?",
+        examples: [["Comment tu t’appelles ?", "Vad heter du?"], ["Tu as quel âge ?", "Hur gammal är du?"], ["Tu viens d’où ?", "Var kommer du från?"]],
+      },
+      {
+        title: "tu och vous",
+        text: "tu är informellt, vous formellt eller plural. Verbformen ändras: tu parles, vous parlez. vous används också till flera personer.",
+        examples: [["Comment vas-tu ?", "Hur mår du?"], ["Comment allez-vous ?", "Hur mår ni?"], ["Tu es étudiant ?", "Är du student?"]],
+      },
+    ],
+    tables: [
+      {
+        title: "Fraser vid möte",
+        head: ["Franska", "Svenska", "Nivå"],
+        rows: [
+          ["Bonjour !", "God dag!", "Neutralt"],
+          ["Salut !", "Hej!", "Informellt"],
+          ["Enchanté(e).", "Trevligt att träffas.", "Neutralt"],
+          ["Comment ça va ?", "Hur är läget?", "Informellt"],
+          ["Comment allez-vous ?", "Hur mår ni?", "Formellt"],
+          ["À bientôt !", "Vi ses snart!", "Neutralt"],
+        ],
+        note: "Enchanté ändras till enchantée om talaren är kvinna.",
+      },
+      {
+        title: "tu och vous",
+        head: ["Funktion", "tu", "vous"],
+        rows: [
+          ["Fråga namn", "Comment tu t’appelles ?", "Comment vous appelez-vous ?"],
+          ["Fråga ålder", "Tu as quel âge ?", "Quel âge avez-vous ?"],
+          ["Fråga hemstad", "Tu habites où ?", "Vous habitez où ?"],
+          ["Hälsa", "Comment vas-tu ?", "Comment allez-vous ?"],
+          ["Presentera", "Je m’appelle …", "Je m’appelle …"],
+        ],
+        note: "Samma fraser men olika verbformer. vous är säkrast när du är osäker.",
+      },
+      {
+        title: "Presentation",
+        head: ["Uppgift", "Fras", "Exempel"],
+        rows: [
+          ["Namn", "Je m’appelle …", "Je m’appelle Elin."],
+          ["Ålder", "J’ai … ans.", "J’ai treize ans."],
+          ["Hemstad", "J’habite à …", "J’habite à Göteborg."],
+          ["Ursprung", "Je suis de …", "Je suis de Suède."],
+          ["Studier", "J’étudie …", "J’étudie le français."],
+        ],
+        note: "Tre fraser räcker för en enkel presentation: namn, ålder och hemstad.",
+      },
+    ],
+    examples: [
+      { target: "Bonjour ! Je m’appelle Elin. Et toi ?", sv: "Hej! Jag heter Elin. Och du?", why: "je m’appelle följs direkt av namnet.", note: "Et toi ? skickar tillbaka frågan." },
+      { target: "Bonsoir, comment allez-vous ?", sv: "God kväll, hur mår ni?", why: "vous kräver allez.", note: "Formellt till en vuxen man inte känner." },
+      { target: "J’ai treize ans et j’habite à Stockholm.", sv: "Jag är tretton år och bor i Stockholm.", why: "Ålder med avoir och hemstad med habiter à.", note: "à används framför städer." },
+      { target: "Enchantée de vous rencontrer.", sv: "Trevligt att träffas.", why: "Enchantée används av en kvinnlig talare.", note: "de vous rencontrer = att träffa er." },
+      { target: "Tu viens d’où ?", sv: "Var kommer du från?", why: "venir de + plats, med d’ framför vokal.", note: "Svar: Je viens de Suède." },
+      { target: "Comment s’appelle votre professeur ?", sv: "Vad heter er lärare?", why: "s’appelle är tredje person singular, och votre är possessivt.", note: "Formellt samtal om tredje person." },
+      { target: "Excusez-moi, madame.", sv: "Ursäkta mig, fru.", why: "excusez-moi är artig form och madame är titel.", note: "monsieur, madame och mademoiselle används i tilltal." },
+      { target: "À demain, bonne journée !", sv: "Vi ses i morgon, ha en bra dag!", why: "bonne journée är en vanlig artig önskan vid avsked.", note: "bonne soirée används på kvällen." },
+    ],
+    compare: {
+      title: "tu eller vous?",
+      text: "Valet handlar om relation och situation. Franska är något mer formellt än svenska: vous används längre innan man övergår till tu.",
+      rows: [
+        ["Comment vas-tu ?", "Hur mår du?", "tu, informellt"],
+        ["Comment allez-vous ?", "Hur mår ni?", "vous, formellt"],
+        ["Tu as des frères ?", "Har du bröder?", "tu"],
+        ["Vous avez des frères ?", "Har ni bröder?", "vous"],
+        ["Assieds-toi.", "Sätt dig.", "tu"],
+        ["Asseyez-vous.", "Sätt er.", "vous"],
+      ],
+    },
+    why: "En presentation är en kedja av korta fraser. När du kan hälsningen, presentationen och frågan tillbaka kan du möta en ny person utan att översätta varje mening för sig. Artighetsfraserna gör dessutom att samtalet låter naturligt.",
+    mistakes: [
+      { wrong: "Je m’appelle est Léa.", right: "Je m’appelle Léa.", why: "m’appelle betyder ”jag kallar mig” och behöver inget est." },
+      { wrong: "Comment tu t’appelle ?", right: "Comment tu t’appelles ?", why: "tu-formen av s’appeler är t’appelles med s." },
+      { wrong: "Bonsoir (på morgonen).", right: "Bonjour (på morgonen).", why: "bonsoir används från kvällningen." },
+      { wrong: "Enchanté (när en kvinna säger det).", right: "Enchantée.", why: "Adjektivet kongruerar med talarens kön." },
+    ],
+    exceptions: [
+      "I Québec används tu oftare och tidigare än i Frankrike.",
+      "Salut används både som hej och hej då mellan vänner.",
+      "Mademoiselle används allt mindre i Frankrike; madame föredras i formella sammanhang.",
+    ],
+    vocab: [
+      ["bonjour", "god dag"], ["bonsoir", "god kväll"], ["salut", "hej"], ["au revoir", "hej då"],
+      ["je m’appelle", "jag heter"], ["j’ai … ans", "jag är … år"], ["j’habite à", "jag bor i"],
+      ["enchanté(e)", "trevligt att träffas"], ["s’il vous plaît", "snälla / ursäkta"],
+      ["merci", "tack"], ["excusez-moi", "ursäkta mig"], ["à demain", "vi ses i morgon"],
+    ],
+    dialogue: {
+      title: "En presentation på en fest",
+      lines: [
+        ["Léa", "Bonjour ! Je m’appelle Léa. Et toi ?", "Hej! Jag heter Léa. Och du?"],
+        ["Hugo", "Salut, moi c’est Hugo. Enchanté.", "Hej, jag heter Hugo. Trevligt att träffas."],
+        ["Léa", "Enchantée. Tu viens d’où ?", "Trevligt. Var kommer du från?"],
+        ["Hugo", "Je viens de Belgique, mais j’habite à Paris.", "Jag kommer från Belgien, men bor i Paris."],
+        ["Léa", "Tu fais quoi dans la vie ?", "Vad gör du?"],
+        ["Hugo", "Je suis étudiant. J’étudie la musique.", "Jag är student. Jag studerar musik."],
+      ],
+      note: "Moi, c’est … är vanligt i talad franska när man presenterar sig. Tu fais quoi dans la vie ? betyder ungefär ”vad gör du?”.",
+    },
+    practice: [
+      { task: "Presentera dig i tre meningar för en ny klasskamrat.", model: "Bonjour, je m’appelle Elin. J’ai treize ans et j’habite à Göteborg." },
+      { task: "Skriv en kort formell dialog där du hälsar och frågar efter namn och hemstad.", model: "Bonjour, comment vous appelez-vous ? — Je m’appelle Lars. Et vous ?" },
+    ],
+    summary: [
+      "Bonjour och bonsoir följer dygnet; salut är informellt.",
+      "Je m’appelle + namn, j’ai + ålder + ans, j’habite à + stad.",
+      "tu är informellt, vous formellt eller plural.",
+      "Enchanté(e) kongruerar med talarens kön.",
+    ],
+    apply: [
+      "Spela in en presentation på tre meningar.",
+      "Skriv samma fråga en gång med tu och en gång med vous.",
+      "Öva dialogen och byt ut namn, land och intresse.",
+    ],
+  }),
+
+  lesson("kommunikation", "forts1", {
+    slug: "samtal",
+    title: "Vardagliga samtal: beställa, fråga och planera",
+    description: "Fraser för restaurang, affär, vägbeskrivning, telefon och planer – med artiga former och naturliga svar.",
+    intro: "Vardagliga samtal består av återkommande funktioner: beställa, fråga efter något, be om hjälp, komma överens om en tid och avsluta artigt. Om du kan funktionerna kan du hantera situationen även när orden varierar.",
+    goals: [
+      "Beställa mat och be om notan på restaurang.",
+      "Fråga efter vägen och förstå en enkel vägbeskrivning.",
+      "Telefonera och lämna ett kort meddelande.",
+      "Föreslå och komma överens om en tid.",
+    ],
+    explain: [
+      "I servicesituationer används artiga former: Je voudrais …, Pourriez-vous …? och Est-ce que je pourrais …? I vardagligt tal räcker Je voudrais och vous avez …?, men i formella situationer används konditionalis oftare. Ett enkelt l’addition, s’il vous plaît fungerar alltid.",
+      "Vägbeskrivningar bygger på fasta fraser: tout droit (rakt fram), à droite, à gauche, la deuxième rue, au feu (vid trafikljuset), en face de (mittemot), à côté de (bredvid). Frågan Où est …? eller Comment aller à …? räcker långt.",
+      "När man planerar används On se retrouve à …? (ska vi ses …?), Ça te va ? (passar det?) och Tu es libre …? (är du ledig …?). På telefon: Allô ? när man svarar, C’est de la part de qui ? när man frågar vem som ringer, och Je peux laisser un message ? för att lämna meddelande.",
+    ],
+    rules: [
+      {
+        title: "Artiga beställningar",
+        text: "Je voudrais … och Pourriez-vous …? är artiga. Est-ce que je pourrais …? är ännu artigare. l’addition = notan.",
+        examples: [["Je voudrais une table pour deux.", "Jag skulle vilja ha ett bord för två."], ["Pourriez-vous m’apporter la carte ?", "Skulle ni kunna ge mig menyn?"], ["L’addition, s’il vous plaît.", "Notan, tack."]],
+      },
+      {
+        title: "Vägen",
+        text: "Fråga: Où est …? / Comment aller à …? Svar: tout droit, à droite, à gauche, la première rue, en face de, à côté de.",
+        examples: [["Tout droit, puis à droite.", "Rakt fram och sedan till höger."], ["C’est à côté de la banque.", "Det ligger bredvid banken."], ["C’est loin d’ici ?", "Är det långt härifrån?"]],
+      },
+      {
+        title: "Telefon",
+        text: "Svar: Allô ? Fråga vem som ringer: C’est de la part de qui ? Lämna meddelande: Je peux laisser un message ? Avsluta: Au revoir, bonne journée.",
+        examples: [["Allô ?", "Hallå?"], ["C’est de la part de qui ?", "Vem ringer?"], ["Je peux laisser un message ?", "Kan jag lämna ett meddelande?"]],
+      },
+      {
+        title: "Planer",
+        text: "On se retrouve à …? = ska vi ses …? Ça te va ? = passar det? Tu es libre …? = är du ledig …? Svar: D’accord, Parfait, Ça marche.",
+        examples: [["On se retrouve à six heures ?", "Ska vi ses klockan sex?"], ["Ça te va samedi ?", "Passar lördag?"], ["Ça marche.", "Det funkar."]],
+      },
+    ],
+    tables: [
+      {
+        title: "På restaurang och café",
+        head: ["Franska", "Svenska"],
+        rows: [
+          ["Une table pour deux, s’il vous plaît.", "Ett bord för två, tack."],
+          ["Je voudrais la carte.", "Jag skulle vilja ha menyn."],
+          ["Je voudrais la soupe, s’il vous plaît.", "Jag skulle vilja ha soppan, tack."],
+          ["L’addition, s’il vous plaît.", "Notan, tack."],
+          ["Je peux payer par carte ?", "Kan jag betala med kort?"],
+        ],
+        note: "apporter = ta hit, emporter = ta med sig. På café kan man välja sur place eller à emporter.",
+      },
+      {
+        title: "Vägbeskrivning",
+        head: ["Franska", "Svenska"],
+        rows: [
+          ["tout droit", "rakt fram"],
+          ["à droite", "till höger"],
+          ["à gauche", "till vänster"],
+          ["la deuxième rue", "andra gatan"],
+          ["au feu", "vid trafikljuset"],
+          ["en face de", "mittemot"],
+        ],
+        note: "tout droit betyder rakt fram. tout droite finns inte.",
+      },
+      {
+        title: "Telefon och planer",
+        head: ["Franska", "Svenska"],
+        rows: [
+          ["Allô ?", "Hallå?"],
+          ["C’est de la part de qui ?", "Vem ringer?"],
+          ["Je peux laisser un message ?", "Kan jag lämna ett meddelande?"],
+          ["On se retrouve à six heures ?", "Ska vi ses klockan sex?"],
+          ["Ça te va ?", "Passar det?"],
+        ],
+        note: "Allô används i telefon, inte som hälsning ansikte mot ansikte.",
+      },
+    ],
+    examples: [
+      { target: "Bonjour, une table pour deux, s’il vous plaît.", sv: "God dag, ett bord för två, tack.", why: "Fast fras som fungerar på de flesta restauranger.", note: "pour deux = för två personer." },
+      { target: "Je voudrais la carte, s’il vous plaît.", sv: "Jag skulle vilja ha menyn, tack.", why: "Je voudrais är artig form av je veux.", note: "la carte = menyn." },
+      { target: "Excusez-moi, où est la gare ?", sv: "Ursäkta, var ligger stationen?", why: "excusez-moi inleder artigt en fråga.", note: "la gare = järnvägsstationen." },
+      { target: "Tout droit, puis la deuxième rue à gauche.", sv: "Rakt fram, sedan andra gatan till vänster.", why: "Fasta fraser i vägbeskrivning.", note: "puis = sedan." },
+      { target: "On se retrouve à sept heures au café ?", sv: "Ska vi ses klockan sju på caféet?", why: "se retrouver = mötas, träffas.", note: "au café = på caféet." },
+      { target: "Ça te va vendredi après-midi ?", sv: "Passar fredag eftermiddag?", why: "aller à quelqu’un = passa någon.", note: "après-midi = eftermiddag." },
+      { target: "Allô ? C’est de la part de qui ?", sv: "Hallå? Vem ringer?", why: "Standardfraser i telefon.", note: "de la part de = från." },
+      { target: "Désolé, je ne peux pas. J’ai déjà quelque chose.", sv: "Tyvärr, jag kan inte. Jag har redan något inbokat.", why: "Désolé är ett artigt sätt att avböja.", note: "quelque chose = något." },
+    ],
+    compare: {
+      title: "apporter eller emporter?",
+      text: "båda betyder ”ta med”, men riktningen skiljer. apporter för något hit till talaren, emporter för något därifrån.",
+      rows: [
+        ["Vous pouvez m’apporter l’addition ?", "Kan ni ta hit notan?", "Till talaren → apporter"],
+        ["Je voudrais un café à emporter.", "Jag vill ha en kaffe att ta med.", "Bort från platsen → emporter"],
+        ["J’apporte le dessert.", "Jag tar med efterrätten (hit).", "Till talaren"],
+        ["Il emporte son livre.", "Han tar med sig sin bok.", "Därifrån"],
+      ],
+    },
+    why: "Vardagliga samtal består av funktioner som återkommer. När du kan dem kan du byta ut innehållet utan att bygga meningarna från grunden. Det är därför fasta fraser är så användbara i servicesituationer.",
+    mistakes: [
+      { wrong: "Je veux l’addition.", right: "Je voudrais l’addition, s’il vous plaît.", why: "Je veux låter krävande. Je voudrais är artigt." },
+      { wrong: "Tout droite.", right: "Tout droit.", why: "tout droit är fast fras och droit står i maskulinum." },
+      { wrong: "Où est la gare ? (utan artighet i formell situation)", right: "Excusez-moi, où est la gare ?", why: "excusez-moi mjukar upp frågan." },
+      { wrong: "Je peux laisser un message ? (utan artig ton i formellt samtal)", right: "Est-ce que je pourrais laisser un message ?", why: "Konditionalis gör frasen artigare i formella sammanhang." },
+    ],
+    exceptions: [
+      "I Frankrike säger man allô även när man ringer, men i Québec används allô också som informell hälsning.",
+      "l’addition används på restaurang, men på café kan man säga je paie eller l’addition s’il vous plaît.",
+      "Certains serveurs demandent ”Vous avez choisi ?” i stället för ”Vous êtes prêts ?”.",
+    ],
+    vocab: [
+      ["la carte", "menyn"], ["l’addition", "notan"], ["apporter", "ta hit"], ["emporter", "ta med"],
+      ["tout droit", "rakt fram"], ["à droite", "till höger"], ["à gauche", "till vänster"],
+      ["la gare", "stationen"], ["se retrouver", "mötas"], ["le message", "meddelandet"],
+      ["désolé", "ledsen / tyvärr"], ["ça marche", "det funkar"],
+    ],
+    dialogue: {
+      title: "På café och sedan vidare",
+      lines: [
+        ["Serveur", "Bonjour, qu’est-ce que vous prenez ?", "God dag, vad tar ni?"],
+        ["Léa", "Un café et un croissant, s’il vous plaît.", "En kaffe och en croissant, tack."],
+        ["Léa", "Excusez-moi, où est la gare ?", "Ursäkta, var ligger stationen?"],
+        ["Serveur", "Tout droit, puis à gauche au feu.", "Rakt fram och sedan till vänster vid trafikljuset."],
+        ["Léa", "C’est loin ?", "Är det långt?"],
+        ["Serveur", "Non, à cinq minutes à pied.", "Nej, fem minuter till fots."],
+      ],
+      note: "Lägg märke till att samma samtal växlar mellan beställning och vägbeskrivning utan att byta artighetsnivå.",
+    },
+    practice: [
+      { task: "Beställ mat och fråga efter notan i en dialog på fyra repliker.", model: "Je voudrais la soupe, s’il vous plaît. … L’addition, s’il vous plaît." },
+      { task: "Förklara vägen från skolan till närmaste café.", model: "Tu sors de l’école, tout droit, puis la première rue à droite." },
+    ],
+    summary: [
+      "Artiga beställningar: Je voudrais …, Pourriez-vous …?",
+      "Vägbeskrivning: tout droit, à droite, à gauche, en face de.",
+      "Telefon: Allô ?, C’est de la part de qui ?, Je peux laisser un message ?",
+      "Planer: On se retrouve à …?, Ça te va ?, Ça marche.",
+    ],
+    apply: [
+      "Skriv en telefon dialog där du beställer tid hos en läkare.",
+      "Spela in en vägbeskrivning på fem meningar.",
+      "Gör om fem fraser till en artigare nivå med pourriez-vous.",
+    ],
+  }),
+
+  lesson("kommunikation", "fordj1", {
+    slug: "diskussion",
+    title: "Åsikter, argumentation och presentation",
+    description: "Att uttrycka och nyansera åsikter, hålla med och invända, bygga argument och presentera muntligt med tydlig struktur.",
+    intro: "På fördjupningsnivån ska du kunna delta i samtal där åsikter skiljer sig. Det handlar inte om att vinna utan om att uttrycka sig tydligt, lyssna och bygga argument. Här tränar du fraser för att ta ställning, invända artigt och strukturera en muntlig presentation.",
+    goals: [
+      "Uttrycka åsikt med olika grad av säkerhet.",
+      "Hålla med, invända och nyansera artigt.",
+      "Bygga ett argument med exempel och slutsats.",
+      "Presentera muntligt med inledning, struktur och avslutning.",
+    ],
+    explain: [
+      "Åsikter uttrycks med olika styrka. Je pense que och je trouve que är vanliga och relativt försiktiga. À mon avis markerar att det är din åsikt. Je suis convaincu(e) que och je suis sûr(e) que uttrycker stark övertygelse. Efter nekat tyckande används subjonctif: Je ne pense pas que ce soit vrai.",
+      "Att hålla med och invända kräver artighet. Je suis d’accord, Tu as raison och Exactement håller med. Je comprends ton point, mais … och D’un autre côté … invänder utan att avbryta. Instäm i sak men nyansera: Je suis d’accord en partie, mais … Det är en vanlig och användbar konstruktion.",
+      "Ett argument byggs i tre steg: påstående, belägg och slutsats. Påståendet presenteras med je pense que, belägget med parce que, par exemple eller selon, och slutsatsen med donc eller en conclusion. En muntlig presentation följer samma struktur: hälsning, syfte, tre huvudpunkter och en tydlig avslutning.",
+    ],
+    rules: [
+      {
+        title: "Uttrycka åsikt",
+        text: "Je pense que …, je trouve que …, à mon avis …, il me semble que …, je suis convaincu(e) que …. Efter nekat tyckande: subjonctif.",
+        examples: [["Je pense que c’est une bonne idée.", "Jag tycker att det är en bra idé."], ["À mon avis, le problème est complexe.", "Enligt min åsikt är problemet komplext."], ["Je ne pense pas que ce soit facile.", "Jag tror inte att det är lätt."]],
+      },
+      {
+        title: "Hålla med och invända",
+        text: "Instämma: Je suis d’accord, Tu as raison, Exactement. Invända artigt: Je comprends ton point, mais …, D’un autre côté …, Je ne suis pas sûr(e) que …",
+        examples: [["Je suis d’accord avec toi.", "Jag håller med dig."], ["Je comprends ton point, mais je ne suis pas sûr.", "Jag förstår din poäng, men jag är inte säker."], ["D’un autre côté, il y a d’autres solutions.", "Å andra sidan finns andra lösningar."]],
+      },
+      {
+        title: "Bygga argument",
+        text: "Påstående + belägg + slutsats. Belägg: parce que, par exemple, selon. Slutsats: donc, par conséquent, en conclusion.",
+        examples: [["Je pense que nous devons réduire la consommation parce que les ressources sont limitées.", "Jag tycker att vi måste minska konsumtionen eftersom resurserna är begränsade."], ["Selon le rapport, les transports publics sont plus efficaces.", "Enligt rapporten är kollektivtrafiken effektivare."], ["Donc, nous devons investir davantage.", "Därför måste vi investera mer."]],
+      },
+      {
+        title: "Muntlig presentation",
+        text: "Struktur: hälsning, syfte, tre huvudpunkter, sammanfattning och tack. Markörer: d’abord, ensuite, enfin, pour conclure.",
+        examples: [["D’abord, je vais expliquer le contexte.", "Först ska jag förklara sammanhanget."], ["Ensuite, il faut considérer le coût.", "Sedan måste man beakta kostnaden."], ["Pour conclure, je voudrais résumer.", "Avslutningsvis vill jag sammanfatta."]],
+      },
+    ],
+    tables: [
+      {
+        title: "Åsikter",
+        head: ["Fras", "Svenska", "Styrka"],
+        rows: [
+          ["Je trouve que …", "Jag tycker att …", "Neutral"],
+          ["Il me semble que …", "Det verkar som att …", "Försiktig"],
+          ["À mon avis, …", "Enligt min åsikt …", "Tydlig åsikt"],
+          ["Je suis convaincu(e) que …", "Jag är övertygad om att …", "Stark"],
+          ["Je ne pense pas que …", "Jag tror inte att …", "Subjonctif"],
+        ],
+        note: "Nekat tyckande tar subjonctif: Je ne pense pas que ce soit vrai.",
+      },
+      {
+        title: "Hålla med och invända",
+        head: ["Funktion", "Fras"],
+        rows: [
+          ["Hålla med", "Je suis d’accord avec toi."],
+          ["Hålla med delvis", "Je suis d’accord en partie, mais …"],
+          ["Invända artigt", "Je comprends ton point, mais …"],
+          ["Nyansera", "D’une part …, d’autre part …"],
+          ["Avsluta diskussionen", "Donc, on est d’accord ?"],
+        ],
+        note: "Invändningar blir artigare med en inledning som erkänner motpartens poäng.",
+      },
+      {
+        title: "Presentationens struktur",
+        head: ["Del", "Fras", "Syfte"],
+        rows: [
+          ["Inledning", "Bonjour, aujourd’hui je vais parler de …", "Presentera ämnet"],
+          ["Första punkten", "D’abord, …", "Första argumentet"],
+          ["Andra punkten", "Ensuite, …", "Fördjupa"],
+          ["Tredje punkten", "Enfin, …", "Sista argumentet"],
+          ["Avslutning", "Pour conclure, …", "Sammanfatta"],
+        ],
+        note: "Markörerna gör presentationen lätt att följa även om åhörarna inte kan alla ord.",
+      },
+    ],
+    examples: [
+      { target: "Je pense que les transports publics devraient être gratuits.", sv: "Jag tycker att kollektivtrafiken borde vara gratis.", why: "je pense que följs av indikativ när talaren presenterar sin åsikt.", note: "devraient är conditionnel." },
+      { target: "Je ne pense pas que ce soit une bonne solution.", sv: "Jag tror inte att det är en bra lösning.", why: "Nekat tyckande tar subjonctif: soit.", note: "Jämför Je pense que c’est une bonne solution." },
+      { target: "Je suis d’accord en partie, mais il y a d’autres facteurs.", sv: "Jag håller delvis med, men det finns andra faktorer.", why: "en partie nyanserar instämmandet.", note: "d’autres = andra." },
+      { target: "D’une part, cela économise de l’argent ; d’autre part, cela limite la liberté.", sv: "Å ena sidan sparar det pengar, å andra sidan begränsar det friheten.", why: "Balanserad argumentation med två sidor.", note: "économiser = spara." },
+      { target: "Selon l’étude, les jeunes lisent moins qu’avant.", sv: "Enligt studien läser unga mindre än förut.", why: "selon anger källa och följs av indikativ.", note: "moins que = mindre än." },
+      { target: "Donc, nous devons changer le système.", sv: "Därför måste vi ändra systemet.", why: "donc markerar slutsatsen.", note: "Vanligt i argumenterande text." },
+      { target: "Je comprends ton point, mais je ne partage pas ta conclusion.", sv: "Jag förstår din poäng, men jag delar inte din slutsats.", why: "Artig invändning som erkänner motpartens argument.", note: "partager = dela (åsikt)." },
+      { target: "Pour conclure, je voudrais résumer les points principaux.", sv: "Avslutningsvis vill jag sammanfatta huvudpunkterna.", why: "Fast fras för att avsluta en presentation.", note: "voudrais är artig conditionnel." },
+    ],
+    compare: {
+      title: "Grad av säkerhet",
+      text: "Välj uttryck efter hur säker du är. Försiktiga uttryck lämnar utrymme för andra åsikter; starka uttryck markerar övertygelse.",
+      rows: [
+        ["Il me semble que …", "Det verkar som att …", "Försiktig"],
+        ["Je pense que …", "Jag tycker att …", "Neutral"],
+        ["Je suis sûr(e) que …", "Jag är säker på att …", "Stark"],
+        ["Je suis convaincu(e) que …", "Jag är övertygad om att …", "Mycket stark"],
+        ["Il se pourrait que …", "Det skulle kunna vara att …", "Hypotetisk + subjonctif"],
+      ],
+    },
+    why: "I en diskussion är det inte bara vad du säger utan hur du säger det. Fraser som nyanserar och erkänner motpartens poäng gör samtalet möjligt, och en tydlig struktur gör att åhörarna kommer ihåg dina argument.",
+    mistakes: [
+      { wrong: "Je pense que ce ne soit pas vrai.", right: "Je pense que ce n’est pas vrai.", why: "je pense que tar indikativ. Subjonctif krävs först vid nekat tyckande." },
+      { wrong: "À mon avis, je pense que …", right: "À mon avis, …", why: "À mon avis och je pense que säger samma sak. Välj en." },
+      { wrong: "Je suis d’accord à toi.", right: "Je suis d’accord avec toi.", why: "d’accord konstrueras med avec." },
+      { wrong: "Je ne suis pas d’accord que c’est nécessaire.", right: "Je ne suis pas d’accord pour dire que ce soit nécessaire.", why: "Nekad åsikt om en sats tar subjonctif." },
+    ],
+    exceptions: [
+      "Je suis d’accord pour que … tar subjonctif, medan je suis d’accord pour + infinitiv står utan.",
+      "bien que tar alltid subjonctif, medan même si tar indikativ.",
+      "I talad franska används ofta je trouve que även i formella sammanhang, men je pense que är något mer neutralt.",
+    ],
+    vocab: [
+      ["l’opinion", "åsikten"], ["l’argument", "argumentet"], ["l’avantage", "fördelen"],
+      ["l’inconvénient", "nackdelen"], ["la conclusion", "slutsatsen"], ["l’exemple", "exemplet"],
+      ["d’une part", "å ena sidan"], ["d’autre part", "å andra sidan"], ["pourtant", "ändå"],
+      ["par conséquent", "följaktligen"], ["en résumé", "sammanfattningsvis"], ["être d’accord", "hålla med"],
+    ],
+    dialogue: {
+      title: "Klassdebatt om skärmtid",
+      lines: [
+        ["Prof", "Faut-il interdire les téléphones en classe ?", "Bör mobiltelefoner förbjudas i klassrummet?"],
+        ["Lucie", "À mon avis, oui. Je pense qu’ils distraient beaucoup.", "Enligt min åsikt, ja. Jag tycker att de distraherar mycket."],
+        ["Paul", "Je comprends ton point, mais les téléphones sont aussi des outils.", "Jag förstår din poäng, men mobilerna är också verktyg."],
+        ["Lucie", "Je suis d’accord en partie, mais en classe nous n’en avons pas besoin.", "Jag håller delvis med, men i klassrummet behöver vi dem inte."],
+        ["Paul", "Selon une étude, le problème est l’usage, pas le téléphone.", "Enligt en studie är problemet användningen, inte telefonen."],
+        ["Prof", "Alors, quelle serait une bonne solution ?", "Så vad skulle vara en bra lösning?"],
+      ],
+      note: "Lägg märke till hur deltagarna erkänner motpartens poäng innan de invänder, och hur selon inför ett belägg.",
+    },
+    practice: [
+      { task: "Förbered tre argument för eller emot skärmtid och framför dem muntligt.", model: "D’abord, … Ensuite, … Enfin, … Pour conclure, …" },
+      { task: "Skriv en kort replik där du håller delvis med och nyanserar.", model: "Je suis d’accord en partie, mais je pense qu’il faut plus d’informations." },
+    ],
+    summary: [
+      "Åsikter kan uttryckas med olika styrka: il me semble, je pense, je suis convaincu.",
+      "Nekat tyckande tar subjonctif; jakande tyckande tar indikativ.",
+      "Argument byggs som påstående, belägg och slutsats.",
+      "En presentation struktureras med inledning, tre punkter och avslutning.",
+    ],
+    apply: [
+      "Håll en tvåminuterspresentation om en samhällsfråga med tydlig struktur.",
+      "Spela in en diskussion där du håller med, invänder och sammanfattar.",
+      "Skriv fem meningar med olika grad av säkerhet.",
+    ],
+  }),
+];

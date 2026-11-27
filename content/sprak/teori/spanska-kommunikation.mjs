@@ -1,0 +1,441 @@
+// Spanska – kommunikation, tre progressionssteg.
+// Lektionerna tränar hela samtal: hälsa, presentera sig, beställa, fråga,
+// argumentera och presentera.
+
+import { lesson } from './helpers.mjs';
+
+export const spanskaKommunikation = [
+  lesson('kommunikation', 'nyb1', {
+    slug: 'presentation',
+    title: 'Hälsa och presentera sig',
+    description: 'Hälsningar, presentation, frågor om namn, ålder och ursprung samt skillnaden mellan tú och usted.',
+    intro: 'Det första samtalet avgör ofta hur resten går. I spanska ingår hälsningen, en kort presentation och några artiga frågor innan man går vidare. Den här lektionen ger dig fraserna som gör att du kan möta en ny person utan att stanna upp.',
+    goals: [
+      'Hälsa och ta farväl vid olika tider på dagen.',
+      'Presentera dig med namn, ålder och ursprung.',
+      'Ställa enkla frågor och svara på dem.',
+      'Välja mellan tú och usted beroende på situation.',
+    ],
+    explain: [
+      'Spanska hälsningar skiljer sig mellan formella och informella situationer. Hola fungerar nästan alltid, medan Buenos días, Buenas tardes och Buenas noches används beroende på tid på dygnet. Vid avsked säger man Adiós, Hasta luego eller Hasta mañana. Lägg märke till att buenas är plural i de flesta hälsningar: buenas tardes, buenas noches.',
+      'När du presenterar dig används me llamo + namn eller soy + namn. Ålder anges med tengo + siffra + años, och ursprung med soy de + land eller stad. Encantado eller encantada betyder ungefär ”trevligt att träffas” och ändras efter talarens kön. Efter presentationen följer ofta en fråga tillbaka: ¿Y tú?',
+      'Valet mellan tú och usted handlar om närhet och respekt. tú används med jämnåriga, vänner och barn; usted med vuxna man inte känner, lärare, kunder och i formella sammanhang. I Latinamerika används usted oftare än i Spanien. Välj hellre usted när du är osäker, och byt till tú när den andra föreslår det.',
+    ],
+    rules: [
+      {
+        title: 'Hälsningar och farväl',
+        text: 'Buenos días på morgonen, Buenas tardes efter lunch och Buenas noches på kvällen. Hola fungerar alltid. Farväl: Adiós, Hasta luego, Hasta mañana.',
+        examples: [['Buenos días.', 'God morgon.'], ['Buenas tardes.', 'God eftermiddag.'], ['Hasta luego.', 'Vi ses senare.']],
+      },
+      {
+        title: 'Presentera sig',
+        text: 'Me llamo … eller Soy …. Ålder: Tengo … años. Ursprung: Soy de …. Trevligt att träffas: Encantado/Encantada eller Mucho gusto.',
+        examples: [['Me llamo Ana.', 'Jag heter Ana.'], ['Tengo catorce años.', 'Jag är fjorton år.'], ['Soy de Suecia.', 'Jag kommer från Sverige.']],
+      },
+      {
+        title: 'Frågor till den andra',
+        text: '¿Cómo te llamas? (tú) eller ¿Cómo se llama? (usted). ¿De dónde eres? / ¿De dónde es? ¿Cuántos años tienes? / ¿Cuántos años tiene?',
+        examples: [['¿Cómo te llamas?', 'Vad heter du?'], ['¿De dónde eres?', 'Var kommer du från?'], ['¿Cuántos años tienes?', 'Hur gammal är du?']],
+      },
+      {
+        title: 'tú och usted',
+        text: 'tú är informellt och usted formellt. Verbformen följer pronomenet: tú hablas, usted habla. usted används också som artig form till äldre och obekanta.',
+        examples: [['¿Cómo estás?', 'Hur mår du? (tú)'], ['¿Cómo está usted?', 'Hur mår ni? (usted)'], ['¿Puedes ayudarme?', 'Kan du hjälpa mig?']],
+      },
+    ],
+    tables: [
+      {
+        title: 'Fraser vid möte',
+        head: ['Spanska', 'Svenska', 'Nivå'],
+        rows: [
+          ['¡Hola!', 'Hej!', 'Alltid'],
+          ['Buenos días.', 'God morgon.', 'Formellt och neutralt'],
+          ['¿Qué tal?', 'Läget?', 'Informellt'],
+          ['Mucho gusto.', 'Trevligt att träffas.', 'Neutralt'],
+          ['Encantado/a.', 'Trevligt att träffas.', 'Neutralt'],
+          ['Hasta luego.', 'Vi ses senare.', 'Neutralt'],
+        ],
+        note: 'Encantado ändras till encantada om talaren är kvinna.',
+      },
+      {
+        title: 'tú och usted',
+        head: ['Funktion', 'tú', 'usted'],
+        rows: [
+          ['Fråga namn', '¿Cómo te llamas?', '¿Cómo se llama?'],
+          ['Fråga ursprung', '¿De dónde eres?', '¿De dónde es?'],
+          ['Fråga ålder', '¿Cuántos años tienes?', '¿Cuántos años tiene?'],
+          ['Hälsa', '¿Cómo estás?', '¿Cómo está?'],
+          ['Presentera', 'Me llamo …', 'Me llamo …'],
+        ],
+        note: 'Samma fraser, men verbformen ändras. Välj usted när du är osäker.',
+      },
+      {
+        title: 'Presentation',
+        head: ['Uppgift', 'Fras', 'Exempel'],
+        rows: [
+          ['Namn', 'Me llamo …', 'Me llamo Elin.'],
+          ['Ålder', 'Tengo … años.', 'Tengo trece años.'],
+          ['Ursprung', 'Soy de …', 'Soy de Suecia.'],
+          ['Bor', 'Vivo en …', 'Vivo en Göteborg.'],
+          ['Studerar', 'Estudio …', 'Estudio español.'],
+        ],
+        note: 'Du kan presentera dig med bara tre fraser: namn, ålder och ursprung.',
+      },
+    ],
+    examples: [
+      { target: '¡Hola! Me llamo Elin. ¿Y tú?', sv: 'Hej! Jag heter Elin. Och du?', why: 'Me llamo följs direkt av namnet, utan es.', note: '¿Y tú? skickar tillbaka frågan.' },
+      { target: 'Buenos días, ¿cómo está usted?', sv: 'God morgon, hur mår ni?', why: 'usted kräver formen está.', note: 'Formellt till en vuxen man inte känner.' },
+      { target: 'Soy de Suecia y tengo trece años.', sv: 'Jag kommer från Sverige och är tretton år.', why: 'ser används om ursprung och tener om ålder.', note: 'Två olika verb för två olika uppgifter.' },
+      { target: 'Encantada de conocerte.', sv: 'Trevligt att träffas.', why: 'Encantada används av en kvinnlig talare.', note: 'de conocerte = att lära känna dig.' },
+      { target: '¿De dónde eres?', sv: 'Var kommer du från?', why: 'ser används om ursprung, och eres är tú-formen.', note: 'Svar: Soy de …' },
+      { target: '¿Cómo se llama su profesor?', sv: 'Vad heter er lärare?', why: 'se llama är usted-formen, och su är possessivt.', note: 'Formellt samtal om en tredje person.' },
+      { target: 'Mucho gusto, señora García.', sv: 'Trevligt att träffas, fru García.', why: 'señora är artig titel framför efternamnet.', note: 'señor, señora och señorita används med efternamn.' },
+      { target: 'Hasta mañana, ¡que tengas un buen día!', sv: 'Vi ses i morgon, ha en bra dag!', why: 'que tengas är en önskan med subjuntivo.', note: 'Vanligt artigt avsked.' },
+    ],
+    compare: {
+      title: 'tú eller usted?',
+      text: 'Valet handlar om relation, inte bara om ålder. I Spanien används tú snabbt mellan unga, medan usted är standard i formella situationer. I Latinamerika är usted vanligare även mellan bekanta.',
+      rows: [
+        ['¿Cómo estás?', 'Hur mår du?', 'tú, informellt'],
+        ['¿Cómo está?', 'Hur mår ni?', 'usted, formellt'],
+        ['¿Tienes hermanos?', 'Har du syskon?', 'tú'],
+        ['¿Tiene hermanos?', 'Har ni syskon?', 'usted'],
+        ['Siéntate, por favor.', 'Sätt dig, tack.', 'tú'],
+        ['Siéntese, por favor.', 'Sätt er, tack.', 'usted'],
+      ],
+    },
+    why: 'En presentation är en kedja av små fraser: hälsning, namn, ålder, ursprung och en fråga tillbaka. När du kan kedjan behöver du inte översätta varje mening för sig, och samtalet flyter även om ordförrådet är litet.',
+    mistakes: [
+      { wrong: 'Me llamo es Ana.', right: 'Me llamo Ana.', why: 'llamo betyder ”jag kallar mig” och behöver inget es.' },
+      { wrong: 'Buenas días.', right: 'Buenos días.', why: 'días är maskulinum plural, därför buenos.' },
+      { wrong: '¿Cómo se llamas?', right: '¿Cómo te llamas?', why: 'tú-formen är te llamas. se llamas blandar två system.' },
+      { wrong: 'Encantado (när en kvinna säger det).', right: 'Encantada.', why: 'Adjektivet kongruerar med talarens kön.' },
+    ],
+    exceptions: [
+      'I Argentina används vos i stället för tú: ¿Cómo te llamás? Formen är regional men korrekt där.',
+      'I Mexiko används ¿Qué onda? som informell hälsning bland unga.',
+      'Usted kan förkortas Ud. i skrift, men skrivs oftast ut i läroböcker.',
+    ],
+    vocab: [
+      ['hola', 'hej'], ['buenos días', 'god morgon'], ['buenas tardes', 'god eftermiddag'],
+      ['me llamo', 'jag heter'], ['soy de', 'jag kommer från'], ['tengo … años', 'jag är … år'],
+      ['encantado/a', 'trevligt att träffas'], ['mucho gusto', 'trevligt att träffas'],
+      ['hasta luego', 'vi ses senare'], ['¿cómo estás?', 'hur mår du?'], ['señor', 'herrn'], ['señora', 'frun'],
+    ],
+    dialogue: {
+      title: 'En presentation på en fest',
+      lines: [
+        ['Elena', '¡Hola! Me llamo Elena. ¿Y tú?', 'Hej! Jag heter Elena. Och du?'],
+        ['Pablo', 'Hola, soy Pablo. Mucho gusto.', 'Hej, jag är Pablo. Trevligt att träffas.'],
+        ['Elena', 'Igualmente. ¿De dónde eres?', 'Detsamma. Var kommer du från?'],
+        ['Pablo', 'Soy de Colombia, pero vivo en Madrid.', 'Jag kommer från Colombia, men bor i Madrid.'],
+        ['Elena', '¡Qué interesante! ¿Y a qué te dedicas?', 'Vad intressant! Och vad gör du?'],
+        ['Pablo', 'Soy estudiante. Estudio música.', 'Jag är student. Jag studerar musik.'],
+      ],
+      note: 'Igualmente betyder detsamma och används som svar på mucho gusto. ¿A qué te dedicas? betyder ungefär ”vad gör du?”.',
+    },
+    practice: [
+      { task: 'Presentera dig i tre meningar för en ny klasskamrat.', model: 'Hola, me llamo Elin. Tengo trece años y soy de Suecia.' },
+      { task: 'Skriv en kort dialog där du hälsar formellt och frågar efter namn och ursprung.', model: 'Buenos días, ¿cómo se llama? — Me llamo Lars. ¿Y usted?' },
+    ],
+    summary: [
+      'Hola fungerar alltid; buenos días, buenas tardes och buenas noches följer dygnet.',
+      'Me llamo + namn, tengo + ålder + años, soy de + land.',
+      'tú är informellt, usted formellt – verbformen ändras.',
+      'Encantado/encantada kongruerar med talarens kön.',
+    ],
+    apply: [
+      'Spela in en presentation på tre meningar och lyssna på uttalet.',
+      'Skriv två versioner av samma fråga, en med tú och en med usted.',
+      'Öva dialogen och byt ut namn, land och intresse.',
+    ],
+  }),
+
+  lesson('kommunikation', 'forts1', {
+    slug: 'samtal',
+    title: 'Vardagliga samtal: beställa, fråga och planera',
+    description: 'Fraser för restaurang, affär, vägbeskrivning, telefon och planer – med artiga former och naturliga svar.',
+    intro: 'Vardagliga samtal består av återkommande funktioner: beställa, fråga efter något, be om hjälp, komma överens om en tid och avsluta artigt. Om du kan funktionerna kan du hantera situationen även när orden varierar.',
+    goals: [
+      'Beställa mat och be om notan på restaurang.',
+      'Fråga efter vägen och förstå en enkel vägbeskrivning.',
+      'Telefonera och lämna ett kort meddelande.',
+      'Föreslå och komma överens om en tid.',
+    ],
+    explain: [
+      'I servicesituationer används artiga former: Quisiera …, Me gustaría …, ¿Me pone …? och ¿Podría …? Ju mer formell situation, desto mer används konditionalis och usted. Ett enkelt ¿Me trae la cuenta? fungerar, men ¿Me podría traer la cuenta? låter artigare.',
+      'Vägbeskrivningar bygger på fasta fraser: todo recto (rakt fram), a la derecha (till höger), a la izquierda (till vänster), la segunda calle (andra gatan), al lado de (bredvid), enfrente de (mittemot). Frågan ¿Cómo llego a …? eller ¿Dónde está …? räcker långt.',
+      'När man planerar används ¿Quedamos a las …? (ska vi ses …?), ¿Te va bien …? (passar … dig?) och ¿Qué te parece …? (vad tycker du?). På telefon: ¿Diga? eller ¿Sí? när man svarar, och ¿De parte de quién? när man frågar vem som ringer. Avsluta med Hasta luego eller Un saludo.',
+    ],
+    rules: [
+      {
+        title: 'Artiga beställningar',
+        text: 'Quisiera … och Me gustaría … är artiga. ¿Me pone …? används på café och restaurang. ¿Podría …? är konditionalis och passar i formella situationer.',
+        examples: [['Quisiera una mesa para dos.', 'Jag skulle vilja ha ett bord för två.'], ['¿Me pone un café?', 'Kan jag få en kaffe?'], ['¿Podría traerme la carta?', 'Skulle ni kunna ge mig menyn?']],
+      },
+      {
+        title: 'Vägen',
+        text: 'Fråga: ¿Cómo llego a …? / ¿Dónde está …? Svar: todo recto, a la derecha, a la izquierda, la primera calle, al lado de, enfrente de.',
+        examples: [['Todo recto y luego a la derecha.', 'Rakt fram och sedan till höger.'], ['Está al lado del banco.', 'Det ligger bredvid banken.'], ['¿Está lejos de aquí?', 'Är det långt härifrån?']],
+      },
+      {
+        title: 'Telefon',
+        text: 'Svar: ¿Diga? eller ¿Sí? Fråga vem som ringer: ¿De parte de quién? Lämna meddelande: ¿Puedo dejar un mensaje? Avsluta: Hasta luego, un saludo.',
+        examples: [['¿Diga?', 'Hallå?'], ['¿De parte de quién?', 'Vem ringer?'], ['¿Puedo dejar un mensaje?', 'Kan jag lämna ett meddelande?']],
+      },
+      {
+        title: 'Planer',
+        text: '¿Quedamos a las …? = ska vi ses klockan …? ¿Te va bien …? = passar …? ¿Qué te parece …? = vad tycker du om …? Svar: Perfecto, Vale, Me viene bien.',
+        examples: [['¿Quedamos a las seis?', 'Ska vi ses klockan sex?'], ['¿Te va bien el sábado?', 'Passar lördagen?'], ['Me viene bien.', 'Det passar mig.']],
+      },
+    ],
+    tables: [
+      {
+        title: 'På restaurang och café',
+        head: ['Spanska', 'Svenska'],
+        rows: [
+          ['Una mesa para dos, por favor.', 'Ett bord för två, tack.'],
+          ['¿Me trae la carta?', 'Kan jag få menyn?'],
+          ['Quisiera la sopa, por favor.', 'Jag skulle vilja ha soppan, tack.'],
+          ['La cuenta, por favor.', 'Notan, tack.'],
+          ['¿Puedo pagar con tarjeta?', 'Kan jag betala med kort?'],
+        ],
+        note: 'traer betyder ta med/hämta hit, llevar betyder ta med dit.',
+      },
+      {
+        title: 'Vägbeskrivning',
+        head: ['Spanska', 'Svenska'],
+        rows: [
+          ['todo recto', 'rakt fram'],
+          ['a la derecha', 'till höger'],
+          ['a la izquierda', 'till vänster'],
+          ['la segunda calle', 'andra gatan'],
+          ['al lado de', 'bredvid'],
+          ['enfrente de', 'mittemot'],
+        ],
+        note: 'a la derecho? Nej – derecho är rättighet. Riktning är derecha.',
+      },
+      {
+        title: 'Telefon och planer',
+        head: ['Spanska', 'Svenska'],
+        rows: [
+          ['¿Diga?', 'Hallå?'],
+          ['¿De parte de quién?', 'Vem ringer?'],
+          ['¿Puedo dejar un mensaje?', 'Kan jag lämna ett meddelande?'],
+          ['¿Quedamos a las seis?', 'Ska vi ses klockan sex?'],
+          ['Me viene bien.', 'Det passar mig.'],
+        ],
+        note: '¿Diga? används i Spanien. I Latinamerika säger man ofta ¿Aló? eller ¿Bueno?',
+      },
+    ],
+    examples: [
+      { target: 'Buenas tardes, una mesa para dos, por favor.', sv: 'God eftermiddag, ett bord för två, tack.', why: 'Fast fras som fungerar på de flesta restauranger.', note: 'para dos = för två personer.' },
+      { target: '¿Me trae la carta, por favor?', sv: 'Kan jag få menyn, tack?', why: 'traer används när något hämtas till talaren.', note: 'la carta = menyn, inte brev.' },
+      { target: 'Perdone, ¿cómo llego a la estación?', sv: 'Ursäkta, hur kommer jag till stationen?', why: 'Perdone är artig form av ursäkta.', note: 'a la estación = till stationen.' },
+      { target: 'Todo recto y luego la segunda calle a la izquierda.', sv: 'Rakt fram och sedan andra gatan till vänster.', why: 'Fasta fraser i vägbeskrivning.', note: 'luego = sedan.' },
+      { target: '¿Quedamos a las siete en el café?', sv: 'Ska vi ses klockan sju på caféet?', why: 'quedar används om att komma överens om en tid.', note: 'en el café = på caféet.' },
+      { target: '¿Te va bien el viernes por la tarde?', sv: 'Passar fredag eftermiddag?', why: 'ir bien = passa, fungera för någon.', note: 'por la tarde = på eftermiddagen.' },
+      { target: '¿Diga? ¿De parte de quién?', sv: 'Hallå? Vem ringer?', why: 'Standardfraser när man svarar i telefon.', note: 'de parte de = från.' },
+      { target: 'Lo siento, no puedo. Tengo otro plan.', sv: 'Tyvärr, jag kan inte. Jag har andra planer.', why: 'Lo siento är ett artigt sätt att be om ursäkt eller avböja.', note: 'otro plan = en annan plan.' },
+    ],
+    compare: {
+      title: 'traer eller llevar?',
+      text: 'Båda betyder ”ta med”, men riktningen skiljer. traer för något hit till talaren, llevar för något dit från talaren.',
+      rows: [
+        ['¿Me trae la cuenta?', 'Kan jag få notan?', 'Till talaren → traer'],
+        ['Llevo el libro a clase.', 'Jag tar boken till lektionen.', 'Bort från talaren → llevar'],
+        ['Traigo el postre.', 'Jag tar med efterrätten (hit).', 'Till talaren'],
+        ['Lleva esto a tu hermano.', 'Ta det här till din bror.', 'Till en annan plats'],
+      ],
+    },
+    why: 'Vardagliga samtal består av funktioner som återkommer: beställa, fråga, föreslå, avsluta. När du kan funktionerna kan du byta ut innehållet utan att bygga meningarna från grunden. Det är därför fasta fraser är så användbara i servicesituationer.',
+    mistakes: [
+      { wrong: '¿Me trae la carta? (utan artigt tonfall och utan tack)', right: '¿Me trae la carta, por favor?', why: 'por favor gör frasen artig. Utan det kan den låta kort.' },
+      { wrong: 'Voy a la estación a pie en autobús.', right: 'Voy a la estación en autobús.', why: 'a pie och en autobús är två olika färdsätt.' },
+      { wrong: 'a la derecho', right: 'a la derecha', why: 'derecha betyder höger. derecho betyder rättighet eller rak.' },
+      { wrong: '¿Quedamos a las siete? (när man menar ”vi ses nu”)', right: 'Nos vemos a las siete.', why: 'quedar handlar om att komma överens, verse om att träffas.' },
+    ],
+    exceptions: [
+      '¿Diga? är vanligt i Spanien, men ¿Aló? och ¿Bueno? används i Latinamerika.',
+      'En del restauranger använder la carta för menyn och el menú för dagens rätt. Fråga om du är osäker.',
+      'Vale används i Spanien, mientras dale eller está bien är vanligare i vissa latinamerikanska länder.',
+    ],
+    vocab: [
+      ['la carta', 'menyn'], ['la cuenta', 'notan'], ['traer', 'ta med hit'], ['llevar', 'ta med dit'],
+      ['todo recto', 'rakt fram'], ['a la derecha', 'till höger'], ['a la izquierda', 'till vänster'],
+      ['la estación', 'stationen'], ['quedar', 'komma överens'], ['el mensaje', 'meddelandet'],
+      ['perdone', 'ursäkta'], ['lo siento', 'tyvärr / förlåt'],
+    ],
+    dialogue: {
+      title: 'På café och sedan vidare',
+      lines: [
+        ['Camarero', 'Buenas tardes. ¿Qué desea?', 'God eftermiddag. Vad önskar ni?'],
+        ['Elena', 'Un café con leche y un bocadillo, por favor.', 'En kaffe med mjölk och en smörgås, tack.'],
+        ['Elena', 'Perdone, ¿cómo llego a la estación?', 'Ursäkta, hur kommer jag till stationen?'],
+        ['Camarero', 'Todo recto y luego a la izquierda.', 'Rakt fram och sedan till vänster.'],
+        ['Elena', '¿Está lejos?', 'Är det långt?'],
+        ['Camarero', 'No, a cinco minutos a pie.', 'Nej, fem minuter till fots.'],
+      ],
+      note: 'Lägg märke till hur samma samtal växlar mellan beställning och vägbeskrivning utan att byta artighetsnivå.',
+    },
+    practice: [
+      { task: 'Beställ mat och fråga efter notan i en dialog på fyra repliker.', model: 'Quisiera la sopa, por favor. … La cuenta, por favor.' },
+      { task: 'Förklara vägen från skolan till närmaste café.', model: 'Sales de la escuela, todo recto y luego la primera calle a la derecha.' },
+    ],
+    summary: [
+      'Artiga beställningar: Quisiera …, ¿Me pone …?, ¿Podría …?',
+      'Vägbeskrivning: todo recto, a la derecha, a la izquierda, al lado de.',
+      'Telefon: ¿Diga?, ¿De parte de quién?, ¿Puedo dejar un mensaje?',
+      'Planer: ¿Quedamos a las …?, ¿Te va bien …?, Me viene bien.',
+    ],
+    apply: [
+      'Skriv en telefon dialog där du beställer tid hos en läkare.',
+      'Spela in en vägbeskrivning på fem meningar.',
+      'Gör om fem fraser till en artigare nivå med podría eller quisiera.',
+    ],
+  }),
+
+  lesson('kommunikation', 'fordj1', {
+    slug: 'diskussion',
+    title: 'Åsikter, argumentation och presentation',
+    description: 'Att uttrycka och nyansera åsikter, hålla med och invända, bygga argument och presentera muntligt med tydlig struktur.',
+    intro: 'På fördjupningsnivån ska du kunna delta i samtal där åsikter skiljer sig. Det handlar inte om att vinna utan om att uttrycka sig tydligt, lyssna och bygga argument. Här tränar du fraser för att ta ställning, invända artigt och strukturera en muntlig presentation.',
+    goals: [
+      'Uttrycka åsikt med olika grad av säkerhet.',
+      'Hålla med, invända och nyansera artigt.',
+      'Bygga ett argument med exempel och slutsats.',
+      'Presentera muntligt med inledning, struktur och avslutning.',
+    ],
+    explain: [
+      'Åsikter uttrycks med olika styrka. Creo que och me parece que är vanliga och relativt försiktiga. Estoy convencido de que och estoy seguro de que uttrycker stark övertygelse. En mi opinión markerar att det är just din åsikt. På spanska följs de oftast av indikativ när talaren presenterar något som sant, men nekat tyckande tar subjuntivo: No creo que sea así.',
+      'Att hålla med och invända kräver artighet. Estoy de acuerdo, Tienes razón och Exacto håller med. Para mí no es tan claro, Entiendo tu punto, pero … och Por otro lado … invänder utan att avbryta. Instäm i sak men nyansera: Estoy de acuerdo en parte, aunque … Det är en vanlig och användbar konstruktion i diskussioner.',
+      'Ett argument byggs i tre steg: påstående, belägg och slutsats. Påståendet presenteras med creo que, belägget med porque, por ejemplo eller según, och slutsatsen med por lo tanto eller en resumen. En muntlig presentation följer samma struktur: hälsning, syfte, tre huvudpunkter och en tydlig avslutning.',
+    ],
+    rules: [
+      {
+        title: 'Uttrycka åsikt',
+        text: 'Creo que … (jag tror att), me parece que … (det verkar för mig), en mi opinión … (enligt min åsikt), estoy convencido de que … (jag är övertygad om att).',
+        examples: [['Creo que es una buena idea.', 'Jag tror att det är en bra idé.'], ['En mi opinión, el problema es complejo.', 'Enligt min åsikt är problemet komplext.'], ['No creo que sea fácil.', 'Jag tror inte att det är lätt.']],
+      },
+      {
+        title: 'Hålla med och invända',
+        text: 'Instämma: Estoy de acuerdo, Tienes razón, Exacto. Invända artigt: Entiendo tu punto, pero …, Por otro lado …, No estoy seguro de que …',
+        examples: [['Estoy de acuerdo contigo.', 'Jag håller med dig.'], ['Entiendo tu punto, pero no estoy seguro.', 'Jag förstår din poäng, men jag är inte säker.'], ['Por otro lado, hay otras soluciones.', 'Å andra sidan finns andra lösningar.']],
+      },
+      {
+        title: 'Bygga argument',
+        text: 'Påstående + belägg + slutsats. Belägg: porque, por ejemplo, según. Slutsats: por lo tanto, en resumen, así que.',
+        examples: [['Creo que debemos reducir el consumo porque los recursos son limitados.', 'Jag tror att vi måste minska konsumtionen eftersom resurserna är begränsade.'], ['Según el informe, el transporte público es más eficiente.', 'Enligt rapporten är kollektivtrafiken effektivare.'], ['Por lo tanto, necesitamos invertir más.', 'Därför behöver vi investera mer.']],
+      },
+      {
+        title: 'Muntlig presentation',
+        text: 'Struktur: hälsning, syfte, tre huvudpunkter, sammanfattning och tack. Använd markörer som primero, además, por último och para terminar.',
+        examples: [['Primero, voy a explicar el contexto.', 'Först ska jag förklara sammanhanget.'], ['Además, hay que considerar el coste.', 'Dessutom måste man beakta kostnaden.'], ['Para terminar, quisiera resumir.', 'Avslutningsvis vill jag sammanfatta.']],
+      },
+    ],
+    tables: [
+      {
+        title: 'Åsikter',
+        head: ['Fras', 'Svenska', 'Styrka'],
+        rows: [
+          ['Creo que …', 'Jag tror att …', 'Neutral'],
+          ['Me parece que …', 'Det verkar som att …', 'Försiktig'],
+          ['En mi opinión, …', 'Enligt min åsikt …', 'Tydlig åsikt'],
+          ['Estoy convencido de que …', 'Jag är övertygad om att …', 'Stark'],
+          ['No creo que …', 'Jag tror inte att …', 'Subjuntivo'],
+        ],
+        note: 'Nekat tyckande tar subjuntivo: No creo que sea verdad.',
+      },
+      {
+        title: 'Hålla med och invända',
+        head: ['Funktion', 'Fras'],
+        rows: [
+          ['Hålla med', 'Estoy de acuerdo contigo.'],
+          ['Hålla med delvis', 'Estoy de acuerdo en parte, aunque …'],
+          ['Invända artigt', 'Entiendo tu punto, pero …'],
+          ['Nyansera', 'Por un lado …, por otro lado …'],
+          ['Avsluta diskussionen', 'Entonces, ¿estamos de acuerdo?'],
+        ],
+        note: 'Invändningar blir artigare med en inledning som erkänner motpartens poäng.',
+      },
+      {
+        title: 'Presentationens struktur',
+        head: ['Del', 'Fras', 'Syfte'],
+        rows: [
+          ['Inledning', 'Buenos días, hoy voy a hablar de …', 'Presentera ämnet'],
+          ['Första punkten', 'Primero, …', 'Första argumentet'],
+          ['Andra punkten', 'Además, …', 'Fördjupa'],
+          ['Tredje punkten', 'Por último, …', 'Sista argumentet'],
+          ['Avslutning', 'Para terminar, …', 'Sammanfatta'],
+        ],
+        note: 'Markörerna gör presentationen lätt att följa även om åhörarna inte kan alla ord.',
+      },
+    ],
+    examples: [
+      { target: 'Creo que el transporte público debería ser gratuito.', sv: 'Jag tycker att kollektivtrafiken borde vara gratis.', why: 'creo que följs av indikativ när talaren presenterar sin åsikt som ett påstående.', note: 'debería är konditionalis.' },
+      { target: 'No creo que sea una buena solución.', sv: 'Jag tror inte att det är en bra lösning.', why: 'Nekat tyckande tar subjuntivo: sea.', note: 'Jämför Creo que es una buena solución.' },
+      { target: 'Estoy de acuerdo en parte, aunque hay otros factores.', sv: 'Jag håller delvis med, även om det finns andra faktorer.', why: 'en parte nyanserar instämmandet, och aunque inför en invändning.', note: 'aunque + indikativ när faktumet är känt.' },
+      { target: 'Por un lado, ahorra dinero; por otro, limita la libertad.', sv: 'Å ena sidan sparar det pengar, å andra sidan begränsar det friheten.', why: 'Balanserad argumentation med två sidor.', note: 'por otro = å andra sidan.' },
+      { target: 'Según el estudio, los jóvenes leen menos que antes.', sv: 'Enligt studien läser unga mindre än förut.', why: 'según anger källa och följs av indikativ.', note: 'menos que = mindre än.' },
+      { target: 'Por lo tanto, necesitamos cambiar el sistema.', sv: 'Därför behöver vi ändra systemet.', why: 'por lo tanto markerar slutsatsen.', note: 'Vanligt i argumenterande text.' },
+      { target: 'Entiendo tu punto, pero no comparto tu conclusión.', sv: 'Jag förstår din poäng, men jag delar inte din slutsats.', why: 'Artig invändning som erkänner motpartens argument.', note: 'compartir = dela (åsikt).' },
+      { target: 'Para terminar, quisiera resumir los puntos principales.', sv: 'Avslutningsvis vill jag sammanfatta huvudpunkterna.', why: 'Fast fras för att avsluta en presentation.', note: 'quisiera är artig konditionalis.' },
+    ],
+    compare: {
+      title: 'Grad av säkerhet',
+      text: 'Välj uttryck efter hur säker du är. Försiktiga uttryck lämnar utrymme för andra åsikter; starka uttryck markerar övertygelse.',
+      rows: [
+        ['Me parece que …', 'Det verkar som att …', 'Försiktig'],
+        ['Creo que …', 'Jag tror att …', 'Neutral'],
+        ['Estoy seguro de que …', 'Jag är säker på att …', 'Stark'],
+        ['Estoy convencido de que …', 'Jag är övertygad om att …', 'Mycket stark'],
+        ['Podría ser que …', 'Det skulle kunna vara att …', 'Hypotetisk'],
+      ],
+    },
+    why: 'I en diskussion är det inte bara vad du säger utan hur du säger det. Fraser som nyanserar och erkänner motpartens poäng gör samtalet möjligt, och en tydlig struktur gör att åhörarna kommer ihåg dina argument. Det är samma principer som i skriftlig argumentation.',
+    mistakes: [
+      { wrong: 'Creo que no sea verdad.', right: 'Creo que no es verdad.', why: 'creo que tar indikativ. Det är först vid nekat tyckande som subjuntivo krävs.' },
+      { wrong: 'En mi opinión, creo que …', right: 'En mi opinión, …', why: 'En mi opinión och creo que säger samma sak. Välj en av dem.' },
+      { wrong: 'Estoy de acuerdo contigo, pero sin embargo …', right: 'Estoy de acuerdo contigo, pero …', why: 'pero och sin embargo betyder ungefär samma sak och bör inte staplas.' },
+      { wrong: 'No estoy de acuerdo con que es necesario.', right: 'No estoy de acuerdo con que sea necesario.', why: 'Nekad åsikt om en sats tar subjuntivo.' },
+    ],
+    exceptions: [
+      'Estoy de acuerdo en que … tar indikativ när talaren instämmer i ett faktum, men subjuntivo när satsen är hypotetisk.',
+      'aunque tar indikativ när villkoret är känt och subjuntivo när det är hypotetiskt: aunque llueve / aunque llueva.',
+      'Vissa talare använder creo que + subjuntivo i tveksamma fall, men normen är indikativ.',
+    ],
+    vocab: [
+      ['la opinión', 'åsikten'], ['el argumento', 'argumentet'], ['la ventaja', 'fördelen'],
+      ['el inconveniente', 'nackdelen'], ['la conclusión', 'slutsatsen'], ['el ejemplo', 'exemplet'],
+      ['por un lado', 'å ena sidan'], ['por otro lado', 'å andra sidan'], ['sin embargo', 'dock'],
+      ['por lo tanto', 'därför'], ['en resumen', 'sammanfattningsvis'], ['estar de acuerdo', 'hålla med'],
+    ],
+    dialogue: {
+      title: 'Klassdebatt om skärmtid',
+      lines: [
+        ['Profesora', '¿Deben los móviles estar prohibidos en clase?', 'Bör mobiltelefoner vara förbjudna i klassrummet?'],
+        ['Lucía', 'En mi opinión, sí. Creo que distraen mucho.', 'Enligt min åsikt, ja. Jag tror att de distraherar mycket.'],
+        ['Pablo', 'Entiendo tu punto, pero los móviles también son herramientas.', 'Jag förstår din poäng, men mobilerna är också verktyg.'],
+        ['Lucía', 'Estoy de acuerdo en parte, aunque en clase no los necesitamos.', 'Jag håller delvis med, även om vi inte behöver dem i klassrummet.'],
+        ['Pablo', 'Según un estudio, el problema es el uso, no el móvil.', 'Enligt en studie är problemet användningen, inte mobilen.'],
+        ['Profesora', 'Entonces, ¿cuál sería una buena solución?', 'Så vad skulle vara en bra lösning?'],
+      ],
+      note: 'Lägg märke till hur deltagarna erkänner motpartens poäng innan de invänder, och hur según inför ett belägg.',
+    },
+    practice: [
+      { task: 'Förbered tre argument för eller emot skärmtid och framför dem muntligt.', model: 'Primero, … Además, … Por último, … Por lo tanto, …' },
+      { task: 'Skriv en kort replik där du håller delvis med och nyanserar.', model: 'Estoy de acuerdo en parte, aunque creo que hace falta más información.' },
+    ],
+    summary: [
+      'Åsikter kan uttryckas med olika styrka: me parece, creo, estoy convencido.',
+      'Nekat tyckande tar subjuntivo; jakande tyckande tar indikativ.',
+      'Argument byggs som påstående, belägg och slutsats.',
+      'En presentation struktureras med inledning, tre punkter och avslutning.',
+    ],
+    apply: [
+      'Håll en tvåminuterspresentation om en samhällsfråga med tydlig struktur.',
+      'Spela in en diskussion där du håller med, invänder och sammanfattar.',
+      'Skriv fem meningar med olika grad av säkerhet.',
+    ],
+  }),
+];
