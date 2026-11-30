@@ -1,14 +1,34 @@
 // SQLite-databas med schema för konton, studier, poäng, quiz och belöningar.
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Nya filer (databas, WAL, backuper, uppladdningar) ska bara kunna läsas av
+// ägaren. Umask gäller filer som skapas därefter – aldrig befintliga – och
+// påverkar bara den här processen, inte andra processer på maskinen.
+process.umask(0o077);
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'studyreward.db'));
+export const DB_PATH = path.join(DATA_DIR, 'studyreward.db');
+export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+// Raderat innehåll nollställs i stället för att ligga kvar i fria sidor.
+// Inställningen gäller per anslutning, och appen har en enda anslutning.
+// Redan existerande fria sidor städas av VACUUM, inte av den här raden.
+db.exec('PRAGMA secure_delete = ON;');
+// Låt WAL-filen krympa vid checkpoint och checkpointa oftare än standard (1000).
+db.exec('PRAGMA journal_size_limit = 16777216;');
+db.exec('PRAGMA wal_autocheckpoint = 256;');
+
+// En återställd kopia kan ha vidare behörigheter. Dra åt dem vid start; WAL/SHM
+// skapas först vid första skrivningen och fångas då av samma loop.
+for (const suffix of ['', '-wal', '-shm']) {
+  try { fs.chmodSync(DB_PATH + suffix, 0o600); } catch { /* filen finns inte än */ }
+}
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -21,7 +41,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-  token TEXT PRIMARY KEY,
+  token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL
@@ -390,9 +410,79 @@ CREATE INDEX IF NOT EXISTS idx_child_rewards_parent ON child_rewards(parent_user
 CREATE INDEX IF NOT EXISTS idx_child_requests_child ON child_reward_requests(child_id, status);
 `);
 
+// Migrering: e-postverifiering och engångstoken för lösenordsåterställning.
+// Tillägget är additivt: inga befintliga rader ändras och äldre databaser
+// fungerar som förut.
+const userAuthColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userAuthColumns.includes('email_verified_at')) db.exec('ALTER TABLE users ADD COLUMN email_verified_at TEXT');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, purpose);
+`);
+
 // Migrering: sessionen kan vara knuten till en barnprofil (årskurs 1–6).
 const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
 if (!sessionColumns.includes('active_child_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_child_id TEXT');
+
+// Migrering M2: endast SHA-256-hashar av sessionstoken lagras. Befintliga
+// tokens hashas i stället för att slängas, så att inloggade användare behåller
+// sin session. Tabellen byggs om i en transaktion; misslyckas den rullas allt
+// tillbaka och den gamla tabellen är kvar. Migreringen hoppas över när
+// token_hash redan finns.
+let sessionsMigrated = false;
+if (!sessionColumns.includes('token_hash')) {
+  const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
+  db.exec('DROP TABLE IF EXISTS sessions_m1m2');
+  db.exec('BEGIN');
+  try {
+    db.exec(`CREATE TABLE sessions_m1m2 (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      active_child_id TEXT
+    )`);
+    const rows = db.prepare('SELECT * FROM sessions').all();
+    const insert = db.prepare('INSERT INTO sessions_m1m2 (token_hash, user_id, expires_at, created_at, active_child_id) VALUES (?, ?, ?, ?, ?)');
+    let skipped = 0;
+    for (const row of rows) {
+      if (!row.token) { skipped += 1; continue; }
+      insert.run(hashToken(row.token), row.user_id, row.expires_at, row.created_at, row.active_child_id ?? null);
+    }
+    db.exec('DROP TABLE sessions');
+    db.exec('ALTER TABLE sessions_m1m2 RENAME TO sessions');
+    db.exec('COMMIT');
+    sessionsMigrated = true;
+    console.log(`Sessioner migrerade till hash: ${rows.length - skipped}${skipped ? `, ${skipped} utan token hoppades över` : ''}.`);
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Efter en genomförd migrering ligger de gamla råa tokenvärdena kvar i sidor
+// som frigjordes när tabellen byggdes om. Städa dem innan appen börjar serva.
+// Körs bara när migreringen faktiskt genomfördes och transaktionen är avslutad.
+if (sessionsMigrated) {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.exec('VACUUM;');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    console.log('Gamla session-sidor städade efter migreringen.');
+  } catch (error) {
+    console.error('Kunde inte städa efter sessionsmigreringen:', error.message);
+  }
+}
 
 // Migrering: quizförsök kan tillhöra en barnprofil i stället för kontot.
 const quizColumns = db.prepare('PRAGMA table_info(quiz_attempts)').all().map((c) => c.name);

@@ -1,5 +1,5 @@
 // Appens skal: laddar innehåll, hanterar inloggning, navigering och rutter.
-import { api, ApiError, clearToken } from './api.js';
+import { api, ApiError } from './api.js';
 import { toast, esc, initials } from './ui.js';
 import { authView } from './views/auth.js';
 import { startView } from './views/start.js';
@@ -233,7 +233,6 @@ function renderAuth() {
 
 async function doLogout() {
   try { await api.post('/api/auth/logout'); } catch { /* ignoreras */ }
-  clearToken();
   state.user = null;
   state.profile = null;
   toast('Du är utloggad.');
@@ -255,12 +254,15 @@ async function boot() {
   } catch (error) {
     app.innerHTML = `<div class="empty" style="margin:60px auto;max-width:520px">
       <h3>Kunde inte starta Study Reward</h3><p>${esc(error.message)}</p>
-      <button class="btn btn-primary" onclick="location.reload()">Ladda om</button></div>`;
+      <button class="btn btn-primary" id="boot-reload">Ladda om</button></div>`;
+    app.querySelector('#boot-reload')?.addEventListener('click', () => location.reload());
   }
 }
 
 window.addEventListener('hashchange', () => {
   if (state.user) route();
+  // Återställnings- och verifieringslänkar ska fungera även när ingen är inloggad.
+  else if (/^#\/(aterstall|verifiera)/.test(location.hash)) renderAuth();
 });
 
 boot();

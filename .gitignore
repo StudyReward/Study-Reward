@@ -30,6 +30,7 @@ npm-debug.log*
 # Utdata från utveckling och granskning
 artifacts/
 coverage/
+.audit/
 
 # OS och editor
 .DS_Store

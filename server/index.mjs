@@ -7,9 +7,15 @@ import { fileURLToPath } from 'node:url';
 
 import { db, newId, nowIso } from './db.mjs';
 import {
-  createUser, getUserByEmail, getUserById, verifyPassword, createSession,
-  destroySession, sessionCookie, userFromRequest, deleteAccount, SESSION_COOKIE, parseCookies,
+  createUser, getUserByEmail, getUserById, createSession, destroySession, destroyAllSessions,
+  sessionCookie, requestIsHttps, deleteExpiredSessions, rotateSession, userFromRequest,
+  deleteAccount, SESSION_COOKIE, parseCookies,
+  passwordProblem, passwordNeedsRehash, verifyPasswordOrDummy, setPassword,
+  createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified,
+  sessionTokenHash,
 } from './auth.mjs';
+import { attempt, checkLimit, recordFailure, resetLimit, clientIp } from './rate-limit.mjs';
+import { sendMail, mailConfigured } from './mailer.mjs';
 import {
   POINTS, DAILY_CAPS, LEVELS, award, balance, history, levelProgress, isoWeekKey,
 } from './points.mjs';
@@ -30,6 +36,7 @@ import { getGymQuiz } from '../content/gymnasium/quiz.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
 import { chat, aiStatus, aiConfigured, aiLimits, systemPrompt, AiError } from './ai.mjs';
 import { extractDocument } from './extract.mjs';
+import { publicBaseUrl } from './origin.mjs';
 import { emitWebhookEvent } from './webhooks.mjs';
 import {
   PLANS, priceList, planById, planSummary, paymentsConfigured, subscriptionFor, isPremium, activate,
@@ -121,19 +128,90 @@ const json = (res, status, data, headers = {}) => {
   res.end(body);
 };
 
-const readBody = (req) => new Promise((resolve, reject) => {
+// JSON-API:er behöver aldrig mer än så här; uppladdningar har egen gräns.
+const MAX_JSON_BODY = 1024 * 1024;
+// Stripe skickar små händelser. Taket gäller innan något buffras.
+const MAX_WEBHOOK_BODY = 1024 * 1024;
+
+/**
+ * Säkerhetsheaders på alla svar (HTML, API och filer). CSP:n tillåter bara
+ * egna resurser; inline-stilar behövs eftersom appen sätter style-attribut.
+ * Ramskyddet kan öppnas för specifika värdar med FRAME_ANCESTORS.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "media-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  `frame-ancestors ${String(process.env.FRAME_ANCESTORS || '').trim() || "'self'"}`,
+].join('; ');
+
+function applySecurityHeaders(req, res) {
+  res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+  // X-Frame-Options för äldre webbläsare. Utelämnas när FRAME_ANCESTORS tillåter
+  // inbäddning, eftersom XFO inte kan uttrycka en lista med värdar.
+  if (!String(process.env.FRAME_ANCESTORS || '').trim()) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // HSTS bara när anslutningen faktiskt är krypterad.
+  if (requestIsHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+}
+
+// Rå body med hård gräns. Används av Stripe-webhooken, som behöver exakta
+// bytes för signaturverifieringen.
+const readRawBody = (req, limit) => new Promise((resolve, reject) => {
   let size = 0;
+  let settled = false;
   const chunks = [];
   req.on('data', (chunk) => {
+    if (settled) return;
     size += chunk.length;
-    if (size > MAX_BODY) {
-      reject(new HttpError(413, 'TOO_LARGE', 'Förfrågan är för stor. Maximal filstorlek är 15 MB.'));
-      req.destroy();
+    if (size > limit) {
+      settled = true;
+      req.pause();
+      reject(new HttpError(413, 'TOO_LARGE', 'Förfrågan är för stor.'));
       return;
     }
     chunks.push(chunk);
   });
   req.on('end', () => {
+    if (settled) return;
+    settled = true;
+    resolve(Buffer.concat(chunks));
+  });
+  req.on('error', (error) => {
+    if (!settled) { settled = true; reject(error); }
+  });
+});
+
+const readBody = (req, limit = MAX_JSON_BODY) => new Promise((resolve, reject) => {
+  let size = 0;
+  let settled = false;
+  const chunks = [];
+  req.on('data', (chunk) => {
+    if (settled) return;
+    size += chunk.length;
+    if (size > limit) {
+      // Stoppa buffringen men låt svaret skickas innan anslutningen stängs.
+      settled = true;
+      req.pause();
+      reject(new HttpError(413, 'TOO_LARGE', limit > MAX_JSON_BODY
+        ? 'Förfrågan är för stor. Maximal filstorlek är 15 MB.'
+        : 'Förfrågan är för stor.'));
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on('end', () => {
+    if (settled) return;
+    settled = true;
     if (!chunks.length) return resolve({});
     try {
       resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -141,7 +219,9 @@ const readBody = (req) => new Promise((resolve, reject) => {
       reject(new HttpError(400, 'BAD_JSON', 'Ogiltig JSON i förfrågan.'));
     }
   });
-  req.on('error', reject);
+  req.on('error', (error) => {
+    if (!settled) { settled = true; reject(error); }
+  });
 });
 
 // Extra webbadresser som får skicka formulär till appen, t.ex. via en tunnel
@@ -171,32 +251,102 @@ const headerHost = (value) => {
   }
 };
 
+/**
+ * CSRF-skydd: alla anrop som ändrar data måste komma från appens eget ursprung.
+ * Origin jämförs med Host (och X-Forwarded-Host bakom proxy). Saknas Origin
+ * (ovanligt i moderna webbläsare) används Referer, och Sec-Fetch-Site avvisar
+ * allt som webbläsaren själv klassar som cross-site.
+ */
 const sameOrigin = (req) => {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-
-  // Webbläsarens egen bedömning av varifrån förfrågan kommer. Den fungerar även
-  // när appen körs bakom en proxy eller tunnel som skriver om Host-headern,
-  // eftersom webbläsaren jämför med den adress användaren faktiskt besöker.
   const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
-  if (fetchSite) {
-    if (fetchSite === 'cross-site') return false;
-    return fetchSite === 'same-origin' || fetchSite === 'same-site' || fetchSite === 'none';
-  }
+  if (fetchSite === 'cross-site') return false;
+  // Webbläsaren intygar att anropet görs från appens eget ursprung. Headern
+  // sätts av webbläsaren och kan inte förfalskas av en annan sajt, så den
+  // fungerar även bakom proxys som skriver om Host.
+  if (fetchSite === 'same-origin') return true;
 
-  let originHost;
-  try {
-    originHost = new URL(origin).host.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (extraOriginHosts.has(originHost)) return true;
-  const hosts = [req.headers.host, headerHost(req.headers['x-forwarded-host'])];
-  return hosts.some((host) => host && host === originHost);
+  const allowedHosts = new Set(
+    [req.headers.host, headerHost(req.headers['x-forwarded-host'])].filter(Boolean)
+  );
+  const hostAllowed = (value) => {
+    try {
+      const host = new URL(value).host.toLowerCase();
+      return extraOriginHosts.has(host) || allowedHosts.has(host);
+    } catch {
+      return false;
+    }
+  };
+
+  const origin = req.headers.origin;
+  if (origin) return origin !== 'null' && hostAllowed(origin);
+
+  const referer = req.headers.referer;
+  if (referer) return hostAllowed(referer);
+
+  // Icke-webbläsarklient (curl, API-klient) utan Origin/Referer.
+  return true;
 };
 
 
-const publicUser = (user) => ({ id: user.id, email: user.email, name: user.display_name, role: user.role, createdAt: user.created_at });
+const publicUser = (user) => ({
+  id: user.id,
+  email: user.email,
+  name: user.display_name,
+  role: user.role,
+  createdAt: user.created_at,
+  emailVerified: Boolean(user.email_verified_at),
+});
+
+// ---------------------------------------------------------------- auth-skydd
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const emailVerificationRequired = () => process.env.REQUIRE_EMAIL_VERIFICATION === '1';
+const emailKey = (email) => crypto.createHash('sha256').update(String(email).toLowerCase()).digest('hex').slice(0, 32);
+
+
+
+const rateError = (retryAfter, message) => new HttpError(
+  429,
+  'RATE_LIMITED',
+  message.replace('{seconds}', String(retryAfter)),
+  { retryAfter },
+);
+
+/** Räknar ett försök och kastar 429 när gränsen är nådd. */
+function enforceAttempt(ctx, key, { limit, windowMs, message }) {
+  const state = attempt(key, { limit, windowMs });
+  if (!state.blocked) return;
+  ctx.res.setHeader('Retry-After', String(state.retryAfter));
+  throw rateError(state.retryAfter, message);
+}
+
+/** Stoppar förfrågan om nyckeln redan är låst (används före inloggningsförsök). */
+function guardLocked(ctx, key, message) {
+  const state = checkLimit(key);
+  if (!state.blocked) return;
+  ctx.res.setHeader('Retry-After', String(state.retryAfter));
+  throw rateError(state.retryAfter, message);
+}
+
+/**
+ * Skickar verifieringslänk om e-postutskick är konfigurerat. Länken byggs
+ * aldrig från förfrågans Host-header; saknas en säker APP_ORIGIN skickas inget.
+ */
+function sendVerificationEmail(user) {
+  if (!mailConfigured()) return { delivery: 'unconfigured' };
+  const base = publicBaseUrl();
+  if (!base) {
+    console.error('Verifieringsmejl kunde inte skickas: APP_ORIGIN saknas eller är ogiltig.');
+    return { delivery: 'unconfigured' };
+  }
+  const token = createAuthToken(user.id, 'verify', 48 * 60);
+  const link = `${base}/#/verifiera?token=${token}`;
+  sendMail({
+    to: user.email,
+    subject: 'Verifiera din e-postadress – Study Reward',
+    text: `Hej!\n\nBekräfta din e-postadress för Study Reward genom att öppna länken:\n${link}\n\nLänken gäller i 48 timmar. Om du inte skapade kontot kan du ignorera mejlet.\n`,
+  }).catch(() => {});
+  return { delivery: 'email' };
+}
 
 function getProfile(userId) {
   const row = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId);
@@ -499,7 +649,7 @@ function requireUser(ctx) {
 /** Aktiv barnprofil i sessionen, om föräldern har växlat till ett barn. */
 function activeChild(ctx) {
   if (!ctx.user || !ctx.token) return null;
-  const row = db.prepare('SELECT active_child_id FROM sessions WHERE token = ?').get(ctx.token);
+  const row = db.prepare('SELECT active_child_id FROM sessions WHERE token_hash = ?').get(sessionTokenHash(ctx.token));
   if (!row?.active_child_id) return null;
   return db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?')
     .get(row.active_child_id, ctx.user.id) ?? null;
@@ -673,60 +823,157 @@ const handlers = {
 
   me(ctx) {
     const ai = aiStatus();
-    if (!ctx.user) return { user: null, profile: null, ai, premium: false, plans: priceList() };
+    const security = { mailConfigured: mailConfigured(), emailVerificationRequired: emailVerificationRequired() };
+    if (!ctx.user) return { user: null, profile: null, ai, premium: false, plans: priceList(), security };
     const child = activeChild(ctx);
     return {
       user: publicUser(ctx.user),
       profile: getProfile(ctx.user.id),
       ai,
-      token: ctx.token,
       subscription: subscriptionFor(ctx.user.id),
       premium: isPremium(ctx.user.id),
       aiAllowance: aiAllowance(ctx.user.id),
       plans: priceList(),
+      security,
       child: child ? { id: child.id, name: child.name, grade: child.grade } : null,
     };
   },
 
   register(ctx) {
     const { email, password, name, track = 'grund', scope = '7' } = ctx.body;
-    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    const normalized = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (normalized.length > 254 || !EMAIL_RE.test(normalized)) {
       throw new HttpError(400, 'BAD_EMAIL', 'Ange en giltig e-postadress.');
     }
-    if (typeof password !== 'string' || password.length < 8) {
-      throw new HttpError(400, 'WEAK_PASSWORD', 'Lösenordet måste vara minst 8 tecken.');
-    }
+    const problem = passwordProblem(password);
+    if (problem) throw new HttpError(400, 'WEAK_PASSWORD', problem);
+    enforceAttempt(ctx, `register:ip:${clientIp(ctx.req)}`, {
+      limit: 10,
+      windowMs: 10 * 60_000,
+      message: 'För många konton skapas just nu. Vänta {seconds} sekunder och försök igen.',
+    });
     const selection = track === 'gym' ? resolveGymSelection(ctx.body) : resolveSelection(track, scope);
-    if (getUserByEmail(email)) throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
-    const user = createUser(email, password, typeof name === 'string' ? name.slice(0, 60) : null);
+    if (getUserByEmail(normalized)) throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
+    const user = createUser(normalized, password, typeof name === 'string' ? name.slice(0, 60) : null);
     saveProfile(user.id, selection);
     const session = createSession(user.id);
+    const verification = sendVerificationEmail(user);
     emitWebhookEvent(user.id, 'user.registered', {
       user: { id: user.id, email: user.email, name: user.display_name },
     }, { key: `user-${user.id}` });
     return {
       status: 201,
-      body: { user: publicUser(user), profile: getProfile(user.id), token: session.token },
-      cookies: [sessionCookie(session.token)],
+      body: {
+        user: publicUser(user),
+        profile: getProfile(user.id),
+        emailVerification: { required: emailVerificationRequired(), delivery: verification.delivery },
+      },
+      cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })],
     };
   },
 
   login(ctx) {
     const { email, password } = ctx.body;
-    const user = getUserByEmail(email ?? '');
-    if (!user || !verifyPassword(String(password ?? ''), user.password_hash)) {
+    const normalized = String(email ?? '').trim().toLowerCase();
+    const ip = clientIp(ctx.req);
+    const accountKey = `login:email:${emailKey(normalized)}`;
+    const ipKey = `login:ip:${ip}`;
+    guardLocked(ctx, accountKey, 'För många inloggningsförsök för den här e-postadressen. Vänta {seconds} sekunder och försök igen.');
+    guardLocked(ctx, ipKey, 'För många inloggningsförsök just nu. Vänta {seconds} sekunder och försök igen.');
+    const user = getUserByEmail(normalized);
+    // Jämför alltid mot ett hash, även när kontot saknas, så att svarstiden
+    // inte avslöjar vilka e-postadresser som finns.
+    const valid = verifyPasswordOrDummy(String(password ?? ''), user?.password_hash ?? null);
+    if (!user || !valid) {
+      recordFailure(accountKey, { limit: 5, windowMs: 15 * 60_000 });
+      recordFailure(ipKey, { limit: 50, windowMs: 15 * 60_000 });
       throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
     }
+    if (emailVerificationRequired() && !isEmailVerified(user.id)) {
+      throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
+    }
+    resetLimit(accountKey);
+    // Äldre hashformat uppgraderas tyst vid lyckad inloggning.
+    if (passwordNeedsRehash(user.password_hash)) setPassword(user.id, password);
+    // En session som klienten hade före inloggningen ska inte kunna leva vidare.
+    const prior = parseCookies(ctx.req.headers.cookie || '')[SESSION_COOKIE];
+    if (prior) destroySession(prior);
     const session = createSession(user.id);
     return {
-      body: { user: publicUser(user), profile: getProfile(user.id), token: session.token },
-      cookies: [sessionCookie(session.token)],
+      body: {
+        user: publicUser(user),
+        profile: getProfile(user.id),
+        emailVerification: { required: emailVerificationRequired(), delivery: mailConfigured() ? 'email' : 'unconfigured' },
+      },
+      cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })],
     };
+  },
+
+  async forgotPassword(ctx) {
+    // Länken får bara byggas från en betrodd konfigurerad origin. I produktion
+    // utan giltig APP_ORIGIN avbryts flödet i stället för att använda Host.
+    const base = publicBaseUrl();
+    if (!base) {
+      console.error('Lösenordsåterställning är avstängd: APP_ORIGIN saknas eller är ogiltig.');
+      throw new HttpError(503, 'RESET_UNAVAILABLE', 'Återställning av lösenord är inte tillgänglig just nu. Försök igen senare.');
+    }
+    const normalized = String(ctx.body.email ?? '').trim().toLowerCase();
+    enforceAttempt(ctx, `forgot:ip:${clientIp(ctx.req)}`, {
+      limit: 20,
+      windowMs: 60 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    enforceAttempt(ctx, `forgot:email:${emailKey(normalized)}`, {
+      limit: 3,
+      windowMs: 15 * 60_000,
+      message: 'Vi har redan skickat en länk nyligen. Vänta {seconds} sekunder innan du försöker igen.',
+    });
+    const user = EMAIL_RE.test(normalized) ? getUserByEmail(normalized) : null;
+    let delivery = mailConfigured() ? 'email' : 'unconfigured';
+    if (user) {
+      revokeAuthTokens(user.id, 'reset');
+      const token = createAuthToken(user.id, 'reset', 60);
+      const result = await sendMail({
+        to: user.email,
+        subject: 'Återställ ditt lösenord – Study Reward',
+        text: `Hej!\n\nNågon har begärt att återställa lösenordet för ditt Study Reward-konto. Öppna länken för att välja ett nytt lösenord:\n${base}/#/aterstall?token=${token}\n\nLänken gäller i 60 minuter och kan bara användas en gång. Om det inte var du kan du ignorera mejlet – ditt lösenord är oförändrat.\n`,
+      });
+      if (!result.sent) delivery = 'unconfigured';
+    }
+    // Samma svar oavsett om adressen finns, så att konton inte kan räknas upp.
+    return { body: { ok: true, delivery } };
+  },
+
+  resetPassword(ctx) {
+    enforceAttempt(ctx, `reset:ip:${clientIp(ctx.req)}`, {
+      limit: 20,
+      windowMs: 15 * 60_000,
+      message: 'För många försök. Vänta {seconds} sekunder och försök igen.',
+    });
+    const problem = passwordProblem(ctx.body.password);
+    if (problem) throw new HttpError(400, 'WEAK_PASSWORD', problem);
+    const userId = consumeAuthToken(String(ctx.body.token ?? ''), 'reset');
+    if (!userId) throw new HttpError(400, 'BAD_TOKEN', 'Länken är ogiltig eller har gått ut. Begär en ny återställning.');
+    setPassword(userId, ctx.body.password);
+    // En lyckad återställning ska inte lämna kvar en inloggningsspärr.
+    const account = getUserById(userId);
+    if (account?.email) resetLimit(`login:email:${emailKey(account.email)}`);
+    // Alla enheter loggas ut när lösenordet byts.
+    destroyAllSessions(userId);
+    revokeAuthTokens(userId, 'reset');
+    return { body: { ok: true } };
+  },
+
+  verifyEmail(ctx) {
+    const userId = consumeAuthToken(String(ctx.query.get('token') ?? ''), 'verify');
+    if (!userId) throw new HttpError(400, 'BAD_TOKEN', 'Verifieringslänken är ogiltig eller har gått ut.');
+    markEmailVerified(userId);
+    return { body: { ok: true } };
   },
 
   logout(ctx) {
     destroySession(ctx.token);
-    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true })] };
+    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true, secure: requestIsHttps(ctx.req) })] };
   },
 
   deleteAccount(ctx) {
@@ -737,7 +984,7 @@ const handlers = {
       try { fs.rmSync(userDir, { recursive: true, force: true }); } catch { /* filerna kan redan vara borta */ }
     }
     deleteAccount(user.id);
-    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true })] };
+    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true, secure: requestIsHttps(ctx.req) })] };
   },
 
   updateProfile(ctx) {
@@ -1704,13 +1951,17 @@ const handlers = {
     if (!upload || !upload.file_path) throw new HttpError(404, 'NO_FILE', 'Filen hittades inte.');
     const file = path.resolve(STORAGE_DIR, upload.file_path);
     if (!file.startsWith(`${STORAGE_DIR}${path.sep}`) || !fs.existsSync(file)) throw new HttpError(404, 'NO_FILE', 'Filen hittades inte.');
+    // Innehållstypen härleds alltid från den validerade filtypen, aldrig från
+    // klientens mime-sträng, så att en uppladdad fil inte kan köras som HTML.
+    const filename = String(upload.name).replace(/[\r\n"\\]/g, '').slice(0, 200) || 'fil';
     return {
       raw: true,
       body: fs.readFileSync(file),
       headers: {
-        'Content-Type': upload.mime || MIME_BY_KIND[upload.kind] || 'application/octet-stream',
-        'Content-Disposition': `inline; filename="${String(upload.name).replaceAll('"', '')}"`,
+        'Content-Type': MIME_BY_KIND[upload.kind] || 'application/octet-stream',
+        'Content-Disposition': `inline; filename="${filename}"`,
         'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     };
   },
@@ -1719,14 +1970,18 @@ const handlers = {
     const user = requireUser(ctx);
     const { name, mime, data } = ctx.body;
     if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'BAD_FILE', 'Filen saknar namn.');
-    const ext = path.extname(name).slice(1).toLowerCase();
+    // Kontrolltecken (bland annat CR/LF) får aldrig hamna i namn eller headers.
+    const cleanName = name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+    if (!cleanName) throw new HttpError(400, 'BAD_FILE', 'Filen saknar namn.');
+    const ext = path.extname(cleanName).slice(1).toLowerCase();
     const kind = UPLOAD_TYPES.get(normalizeMime(mime)) || EXT_KINDS.get(ext);
     if (!kind) throw new HttpError(415, 'BAD_TYPE', 'Du kan ladda upp PDF, Word, PowerPoint, text eller bilder.');
     if (typeof data !== 'string' || !data) throw new HttpError(400, 'BAD_FILE', 'Filen kunde inte läsas.');
     const buffer = Buffer.from(data, 'base64');
     if (buffer.length > MAX_UPLOAD) throw new HttpError(413, 'TOO_LARGE', 'Filen är större än 15 MB.');
     if (buffer.length === 0) throw new HttpError(400, 'EMPTY_FILE', 'Filen är tom.');
-    const duplicate = db.prepare('SELECT id FROM uploads WHERE user_id = ? AND name = ? AND size = ?').get(user.id, name.slice(0, 200), buffer.length);
+    const storedMime = MIME_BY_KIND[kind];
+    const duplicate = db.prepare('SELECT id FROM uploads WHERE user_id = ? AND name = ? AND size = ?').get(user.id, cleanName, buffer.length);
     if (duplicate) throw new HttpError(409, 'DUPLICATE', 'Filen är redan uppladdad.');
 
     let extracted = { text: null, pages: null };
@@ -1734,7 +1989,7 @@ const handlers = {
       try {
         extracted = await extractDocument(buffer, kind);
       } catch {
-        throw new HttpError(422, 'EXTRACT_FAILED', `Kunde inte läsa "${name.slice(0, 80)}". Kontrollera att filen inte är skadad eller lösenordsskyddad.`);
+        throw new HttpError(422, 'EXTRACT_FAILED', `Kunde inte läsa "${cleanName.slice(0, 80)}". Kontrollera att filen inte är skadad eller lösenordsskyddad.`);
       }
     }
     const text = extracted.text ? extracted.text.slice(0, 200_000) : null;
@@ -1745,7 +2000,7 @@ const handlers = {
     fs.mkdirSync(path.join(STORAGE_DIR, user.id), { recursive: true });
     fs.writeFileSync(path.join(STORAGE_DIR, filePath), buffer);
     db.prepare('INSERT INTO uploads (id, user_id, name, mime, kind, size, text_content, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, user.id, name.slice(0, 200), String(mime || MIME_BY_KIND[kind]), kind, buffer.length, text, filePath, nowIso());
+      .run(id, user.id, cleanName, storedMime, kind, buffer.length, text, filePath, nowIso());
 
     // Uppladdning ger inga poäng – poäng kommer endast från rätta svar.
     const reward = 0;
@@ -1754,8 +2009,8 @@ const handlers = {
       body: {
         upload: {
           id,
-          name: name.slice(0, 200),
-          mime: String(mime || MIME_BY_KIND[kind]),
+          name: cleanName,
+          mime: storedMime,
           kind,
           size: buffer.length,
           chars: text?.length ?? 0,
@@ -2493,11 +2748,19 @@ const handlers = {
       if (!child) throw new HttpError(404, 'NO_CHILD', 'Barnprofilen hittades inte.');
     }
     if (!ctx.token) throw new HttpError(401, 'UNAUTHENTICATED', 'Sessionen hittades inte.');
-    db.prepare('UPDATE sessions SET active_child_id = ? WHERE token = ?').run(childId, ctx.token);
-    return { body: { activeChildId: childId, child: childId ? (() => {
-      const row = db.prepare('SELECT * FROM children WHERE id = ?').get(childId);
-      return { id: row.id, name: row.name, grade: row.grade, points: childPoints(row.id) };
-    })() : null } };
+    // Privilegiekontexten ändras: ny sessionstoken så att den gamla inte kan
+    // återanvändas i barnläget (eller tillbaka i vuxenläget).
+    const session = rotateSession(ctx.token, user.id, { activeChildId: childId });
+    return {
+      body: {
+        activeChildId: childId,
+        child: childId ? (() => {
+          const row = db.prepare('SELECT * FROM children WHERE id = ?').get(childId);
+          return { id: row.id, name: row.name, grade: row.grade, points: childPoints(row.id) };
+        })() : null,
+      },
+      cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })],
+    };
   },
 
   createChildReward(ctx) {
@@ -2778,6 +3041,9 @@ const ROUTES = [
   ['POST', '/api/auth/register', handlers.register, { public: true }],
   ['POST', '/api/auth/login', handlers.login, { public: true }],
   ['POST', '/api/auth/logout', handlers.logout, { public: true }],
+  ['POST', '/api/auth/forgot', handlers.forgotPassword, { public: true }],
+  ['POST', '/api/auth/reset', handlers.resetPassword, { public: true }],
+  ['GET', '/api/auth/verify', handlers.verifyEmail, { public: true }],
   ['DELETE', '/api/auth/account', handlers.deleteAccount],
   ['GET', '/api/profile', handlers.profile],
   ['PUT', '/api/profile', handlers.updateProfile],
@@ -2871,8 +3137,16 @@ function matchRoute(method, pathname) {
     let ok = true;
     for (let i = 0; i < patternParts.length; i++) {
       const p = patternParts[i];
-      if (p.startsWith(':')) params[p.slice(1)] = decodeURIComponent(pathParts[i]);
-      else if (p !== pathParts[i]) { ok = false; break; }
+        const raw = pathParts[i];
+      if (raw.length > 200 || /[\u0000-\u001f\u007f]/.test(raw)) { ok = false; break; }
+      if (p.startsWith(':')) {
+        try {
+          params[p.slice(1)] = decodeURIComponent(raw);
+        } catch {
+          ok = false;
+          break;
+        }
+      } else if (p !== raw) { ok = false; break; }
     }
     if (ok) return { handler, params, opts };
   }
@@ -2919,9 +3193,27 @@ async function handleStripeWebhook(req, res) {
     json(res, 503, { error: { code: 'WEBHOOK_NOT_CONFIGURED', message: 'STRIPE_WEBHOOK_SECRET saknas.' } });
     return;
   }
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString('utf8');
+  // Avvisa för stora förfrågningar redan på Content-Length, innan kroppen läses.
+  const declared = Number(req.headers['content-length'] || 0);
+  if (Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY) {
+    res.setHeader('Connection', 'close');
+    json(res, 413, { error: { code: 'TOO_LARGE', message: 'Förfrågan är för stor.' } });
+    res.on('finish', () => req.destroy());
+    return;
+  }
+  let rawBuffer;
+  try {
+    rawBuffer = await readRawBody(req, MAX_WEBHOOK_BODY);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 413) {
+      res.setHeader('Connection', 'close');
+      json(res, 413, { error: { code: 'TOO_LARGE', message: 'Förfrågan är för stor.' } });
+      res.on('finish', () => req.destroy());
+      return;
+    }
+    throw error;
+  }
+  const raw = rawBuffer.toString('utf8');
   const header = String(req.headers['stripe-signature'] || '');
   const parts = Object.fromEntries(header.split(',').map((part) => part.split('=')));
   const timestamp = Number(parts.t);
@@ -2965,11 +3257,23 @@ async function handleStripeWebhook(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  applySecurityHeaders(req, res);
+  if (String(req.url || '').length > 8192) {
+    json(res, 414, { error: { code: 'URI_TOO_LONG', message: 'Adressen är för lång.' } });
+    return;
+  }
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
 
   if (pathname === '/api/webhooks/stripe' && req.method === 'POST') {
-    await handleStripeWebhook(req, res);
+    try {
+      await handleStripeWebhook(req, res);
+    } catch (error) {
+      console.error('Stripe webhook:', error?.message || error);
+      if (!res.headersSent) {
+        json(res, 500, { error: { code: 'WEBHOOK_ERROR', message: 'Kunde inte hantera händelsen.' } });
+      }
+    }
     return;
   }
 
@@ -2986,7 +3290,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && !sameOrigin(req)) {
       throw new HttpError(403, 'BAD_ORIGIN', 'Förfrågan kommer från fel ursprung.');
     }
-    const body = req.method === 'GET' ? {} : await readBody(req);
+    if (req.method !== 'GET') {
+      // API:et tar JSON. HTML-formulär och andra innehållstyper avvisas, vilket
+      // stänger ute klassiska cross-site-formulär.
+      const type = String(req.headers['content-type'] || '').toLowerCase();
+      if (type && !type.startsWith('application/json')) {
+        throw new HttpError(415, 'BAD_CONTENT_TYPE', 'Förfrågan måste skickas som JSON.');
+      }
+    }
+    const isUpload = req.method === 'POST' && pathname === '/api/uploads';
+    const body = req.method === 'GET' ? {} : await readBody(req, isUpload ? MAX_BODY : MAX_JSON_BODY);
     const auth = userFromRequest(req);
     const ctx = {
       req, res, body, params: route.params, query: url.searchParams,
@@ -3007,13 +3320,34 @@ const server = http.createServer(async (req, res) => {
     json(res, result?.status ?? 200, payload, result?.cookies ? { 'Set-Cookie': result.cookies } : {});
   } catch (error) {
     if (error instanceof HttpError) {
+      // Vid för stor body är resten av förfrågan oläst: svara och stäng sedan.
+      if (error.status === 413) res.setHeader('Connection', 'close');
       json(res, error.status, { error: { code: error.code, message: error.message, ...error.extra } });
+      if (error.status === 413) res.on('finish', () => req.destroy());
       return;
     }
     console.error('Unhandled error:', error);
     json(res, 500, { error: { code: 'SERVER_ERROR', message: 'Något gick fel på servern. Försök igen.' } });
   }
 });
+
+// Utgångna sessioner städas vid start och därefter var sjätte timme. Rutinen
+// rör bara sessioner som redan är ogiltiga.
+function cleanupExpiredSessions() {
+  try {
+    const removed = deleteExpiredSessions();
+    if (removed) console.log(`Rensade ${removed} utgångna sessioner.`);
+    // Trunkera WAL även när inget städades: gamla sidor kan ligga kvar där.
+    // TRUNCATE kan möta en pågående läsning/skrivning; då hoppar vi över i
+    // stället för att vänta och blockera andra anrop.
+    const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (checkpoint?.busy) console.warn('WAL-checkpoint hoppades över: databasen var upptagen.');
+  } catch (error) {
+    console.error('Sessionsstädning:', error.message);
+  }
+}
+cleanupExpiredSessions();
+setInterval(cleanupExpiredSessions, 6 * 3600_000).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`Study Reward körs på http://${HOST}:${PORT}`);

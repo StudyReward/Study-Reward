@@ -1,6 +1,5 @@
 // Kontosidan: årskursval och kontohantering för grundskolan.
 import { esc, toast } from '../ui.js';
-import { clearToken } from '../api.js';
 
 export async function accountView(ctx) {
   const content = ctx.state.content;
@@ -91,7 +90,6 @@ export async function accountView(ctx) {
     if (!confirm('Vill du radera ditt konto? Alla poäng, quizresultat och belöningar tas bort och går inte att återställa.')) return;
     try {
       await ctx.api.del('/api/auth/account');
-      clearToken();
       ctx.state.user = null;
       toast('Ditt konto är raderat.');
       location.hash = '#/start';

@@ -107,6 +107,7 @@ textarea{resize:vertical;min-height:90px}
 }
 .banner.info{background:#FDE8EF;border-color:var(--line);color:var(--plum)}
 .banner.error{background:#FDECEC;border-color:#F5C2C2;color:#8d2020}
+.banner.success{background:#EAF7EE;border-color:#BFE3C8;color:#1f6b3a}
 .banner b{display:block}
 .empty{padding:26px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:16px;background:#fff}
 .divider{height:1px;background:var(--line);margin:16px 0;border:0}

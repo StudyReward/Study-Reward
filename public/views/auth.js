@@ -1,10 +1,22 @@
-// Inloggning och registrering för grundskolan årskurs 1–9.
+// Inloggning, registrering, lösenordsåterställning och e-postverifiering.
 import { esc } from '../ui.js';
+
+const MODE_TEXT = {
+  login: { title: 'Välkommen tillbaka', sub: 'Logga in för att fortsätta samla poäng.', submit: 'Logga in' },
+  register: { title: 'Skapa ditt konto', sub: 'Det är gratis och tar mindre än en minut.', submit: 'Skapa konto' },
+  forgot: { title: 'Återställ lösenordet', sub: 'Ange din e-postadress så skickar vi en återställningslänk.', submit: 'Skicka länk' },
+  reset: { title: 'Välj ett nytt lösenord', sub: 'Länken kan bara användas en gång.', submit: 'Spara nytt lösenord' },
+};
 
 export function authView(ctx, onAuthed) {
   const el = document.createElement('div');
   el.className = 'auth-page';
-  let mode = 'login';
+
+  const hash = location.hash || '';
+  const token = (/[?&]token=([a-f0-9]{64})/.exec(hash) || [])[1] || '';
+  const isReset = hash.startsWith('#/aterstall') && token;
+  const isVerify = hash.startsWith('#/verifiera') && token;
+  let mode = isReset ? 'reset' : 'login';
 
   el.innerHTML = `
     <section class="auth-brand">
@@ -29,6 +41,7 @@ export function authView(ctx, onAuthed) {
         </div>
         <h2 id="auth-title">Välkommen tillbaka</h2>
         <p class="muted small" id="auth-sub">Logga in för att fortsätta samla poäng.</p>
+        <div id="auth-success" class="banner success hidden" style="margin-bottom:14px"></div>
         <form id="auth-form" novalidate>
           <div class="field" id="name-field" style="display:none">
             <label for="name">Namn</label>
@@ -40,14 +53,20 @@ export function authView(ctx, onAuthed) {
               <select id="reg-grade">${Array.from({ length: 9 }, (_, i) => `<option value="${i + 1}" ${i + 1 === 7 ? 'selected' : ''}>Årskurs ${i + 1}</option>`).join('')}</select>
             </div>
           </div>
-          <div class="field">
+          <div class="field" id="email-field">
             <label for="email">E-postadress</label>
             <input id="email" type="email" autocomplete="email" placeholder="namn@skola.se" required>
           </div>
-          <div class="field">
+          <div class="field" id="password-field">
             <label for="password">Lösenord</label>
             <input id="password" type="password" autocomplete="current-password" placeholder="Minst 8 tecken" required>
           </div>
+          <div class="field" id="confirm-field" style="display:none">
+            <label for="password2">Upprepa lösenordet</label>
+            <input id="password2" type="password" autocomplete="new-password" placeholder="Upprepa lösenordet">
+          </div>
+          <p class="small" id="forgot-row" style="margin:-4px 0 14px;text-align:right"><a href="#" id="forgot-link">Glömt lösenordet?</a></p>
+          <p class="small" id="back-row" style="display:none;margin:-4px 0 14px"><a href="#" id="back-link">← Tillbaka till inloggning</a></p>
           <div id="auth-error" class="banner error hidden" style="margin-bottom:14px"></div>
           <button class="btn btn-primary btn-block" type="submit" id="submit">Logga in</button>
         </form>
@@ -57,39 +76,111 @@ export function authView(ctx, onAuthed) {
 
   const form = el.querySelector('#auth-form');
   const errorBox = el.querySelector('#auth-error');
+  const successBox = el.querySelector('#auth-success');
   const submit = el.querySelector('#submit');
+  const tabs = el.querySelector('.auth-tabs');
   const nameField = el.querySelector('#name-field');
   const levelFields = el.querySelector('#level-fields');
+  const passwordField = el.querySelector('#password-field');
+  const confirmField = el.querySelector('#confirm-field');
+  const forgotRow = el.querySelector('#forgot-row');
+  const backRow = el.querySelector('#back-row');
+  const emailField = el.querySelector('#email-field');
+  const emailInput = el.querySelector('#email');
+  const passwordInput = el.querySelector('#password');
+  const confirmInput = el.querySelector('#password2');
+
+  const showError = (message) => {
+    errorBox.textContent = message;
+    errorBox.classList.remove('hidden');
+  };
+  const showSuccess = (message) => {
+    successBox.textContent = message;
+    successBox.classList.remove('hidden');
+  };
+  const clearMessages = () => {
+    errorBox.classList.add('hidden');
+    successBox.classList.add('hidden');
+  };
 
   const setMode = (next) => {
     mode = next;
+    const isRegister = mode === 'register';
+    tabs.style.display = mode === 'reset' ? 'none' : '';
     el.querySelectorAll('.auth-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-    nameField.style.display = mode === 'register' ? '' : 'none';
-    levelFields.style.display = mode === 'register' ? '' : 'none';
-    el.querySelector('#auth-title').textContent = mode === 'register' ? 'Skapa ditt konto' : 'Välkommen tillbaka';
-    el.querySelector('#auth-sub').textContent = mode === 'register'
-      ? 'Det är gratis och tar mindre än en minut.'
-      : 'Logga in för att fortsätta samla poäng.';
-    submit.textContent = mode === 'register' ? 'Skapa konto' : 'Logga in';
-    el.querySelector('#password').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
-    errorBox.classList.add('hidden');
+    nameField.style.display = isRegister ? '' : 'none';
+    levelFields.style.display = isRegister ? '' : 'none';
+    passwordField.style.display = mode === 'forgot' ? 'none' : '';
+    confirmField.style.display = mode === 'reset' ? '' : 'none';
+    // Vid återställning är e-postadressen redan känd via länken.
+    emailField.style.display = mode === 'reset' ? 'none' : '';
+    emailInput.required = mode !== 'reset';
+    forgotRow.style.display = mode === 'login' ? '' : 'none';
+    backRow.style.display = mode === 'forgot' || mode === 'reset' ? '' : 'none';
+    el.querySelector('#auth-title').textContent = MODE_TEXT[mode].title;
+    el.querySelector('#auth-sub').textContent = MODE_TEXT[mode].sub;
+    submit.textContent = MODE_TEXT[mode].submit;
+    submit.disabled = false;
+    passwordInput.autocomplete = isRegister || mode === 'reset' ? 'new-password' : 'current-password';
+    emailInput.readOnly = mode === 'reset';
+    clearMessages();
   };
 
   el.querySelectorAll('.auth-tabs button').forEach((button) => {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   });
-
+  el.querySelector('#forgot-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    setMode('forgot');
+  });
+  el.querySelector('#back-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    setMode('login');
+  });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    errorBox.classList.add('hidden');
+    clearMessages();
+    const email = emailInput.value.trim();
+    const password = passwordInput.value;
+
+    if (mode === 'reset' && password !== confirmInput.value) {
+      showError('Lösenorden matchar inte.');
+      return;
+    }
+
     submit.disabled = true;
     submit.textContent = 'Väntar …';
     try {
-      const payload = {
-        email: el.querySelector('#email').value.trim(),
-        password: el.querySelector('#password').value,
-      };
+      if (mode === 'forgot') {
+        const data = await ctx.api.post('/api/auth/forgot', { email });
+        if (data.delivery === 'unconfigured') {
+          showSuccess('E-postutskick är inte aktiverat i den här installationen ännu, så ingen länk kan skickas. Kontakta administratören för att återställa lösenordet.');
+        } else {
+          showSuccess('Om adressen finns hos oss har vi skickat en återställningslänk. Kontrollera inkorgen och skräpposten.');
+        }
+        submit.disabled = false;
+        submit.textContent = MODE_TEXT.forgot.submit;
+        return;
+      }
+
+      if (mode === 'reset') {
+        if (!token) {
+          showError('Länken saknar en giltig token. Begär en ny återställning.');
+          submit.disabled = false;
+          submit.textContent = MODE_TEXT.reset.submit;
+          return;
+        }
+        await ctx.api.post('/api/auth/reset', { token, password });
+        history.replaceState(null, '', `${location.pathname}#/start`);
+        setMode('login');
+        passwordInput.value = '';
+        confirmInput.value = '';
+        showSuccess('Lösenordet är ändrat och alla enheter är utloggade. Logga in med ditt nya lösenord.');
+        return;
+      }
+
+      const payload = { email, password };
       if (mode === 'register') {
         payload.name = el.querySelector('#name').value.trim();
         payload.track = 'grund';
@@ -98,12 +189,26 @@ export function authView(ctx, onAuthed) {
       await ctx.api.post(mode === 'register' ? '/api/auth/register' : '/api/auth/login', payload);
       await onAuthed();
     } catch (error) {
-      errorBox.textContent = error.message;
-      errorBox.classList.remove('hidden');
+      showError(error.message);
       submit.disabled = false;
-      submit.textContent = mode === 'register' ? 'Skapa konto' : 'Logga in';
+      submit.textContent = MODE_TEXT[mode].submit;
     }
   });
+
+  if (isReset) setMode('reset');
+
+  if (isVerify) {
+    (async () => {
+      try {
+        await ctx.api.get(`/api/auth/verify?token=${encodeURIComponent(token)}`);
+        history.replaceState(null, '', `${location.pathname}#/start`);
+        showSuccess('Din e-postadress är verifierad. Du kan logga in som vanligt.');
+      } catch (error) {
+        history.replaceState(null, '', `${location.pathname}#/start`);
+        showError(error.message);
+      }
+    })();
+  }
 
   return el;
 }

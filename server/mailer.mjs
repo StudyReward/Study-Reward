@@ -1,0 +1,37 @@
+// E-postutskick för e-postverifiering och lösenordsåterställning.
+//
+// Använder Resend (https://resend.com) över HTTPS, vilket inte kräver någon
+// extra npm-beroende. Konfigureras med RESEND_API_KEY och MAIL_FROM. Utan dem
+// stängs utskicken av: appen fungerar som vanligt men inga mejl skickas, och
+// anropande kod får { sent: false, reason: 'NOT_CONFIGURED' }.
+//
+// Varken mottagare eller token loggas – loggen ska inte kunna användas för att
+// komma åt konton.
+
+const apiKey = () => String(process.env.RESEND_API_KEY || '').trim();
+const fromAddress = () => String(process.env.MAIL_FROM || '').trim();
+
+export const mailConfigured = () => Boolean(apiKey() && fromAddress());
+
+export async function sendMail({ to, subject, text }) {
+  if (!mailConfigured()) return { sent: false, reason: 'NOT_CONFIGURED' };
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ from: fromAddress(), to: [to], subject, text }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      console.error(`E-post: utskicket misslyckades (HTTP ${response.status}).`);
+      return { sent: false, reason: 'FAILED' };
+    }
+    return { sent: true };
+  } catch (error) {
+    console.error('E-post: kunde inte nå tjänsten.', error?.message || error);
+    return { sent: false, reason: 'UNREACHABLE' };
+  }
+}
