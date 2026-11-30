@@ -196,12 +196,136 @@ Sätt `SVIX_API_KEY` (se `.env.example`). Utan nyckel stängs webhooks av och ap
 - AI-nycklar läses endast på servern; `GROQ_API_KEY` skickas aldrig till webbläsaren.
 - Integritetspolicy och villkor finns på `/integritet.html` och `/villkor.html`.
 
+## Säkerhetskopiering och återställning
+
+Sessionscookies lagras endast som SHA-256-hashar i databasen, och databasen körs i WAL-läge. En säkerhetskopia får därför **inte** tas med `cp` eller `tar` på `data/studyreward.db*`: en sådan kopia kan bli inkonsekvent (WAL:en ligger i en separat fil) och kan bära med sig gamla sidor med känsligt innehåll.
+
+Använd det medföljande skriptet, som skapar en konsekvent kopia med `VACUUM INTO`, arkiverar uppladdningarna och skriver `SHA256SUMS`:
+
+```bash
+node scripts/backup.mjs              # data/backups/clean-<tidsstämpel>/
+node scripts/backup.mjs --keep 7     # rapporterar retention mot 7 backuper
+node scripts/backup.mjs --verify data/backups/clean-<tidsstämpel>   # read-only kontroll
+```
+
+Skriptet raderar aldrig något. Retention rapporteras och hanteras manuellt. Kontrollera när som helst att inga råa sessionstoken ligger kvar på disk:
+
+```bash
+node scripts/verify-token-storage.mjs
+```
+
+### Återställning från en säkerhetskopia
+
+**Servern måste vara stoppad under hela återställningen.** SQLite återställer en WAL-fil till den databasfil som ligger bredvid den, utan att kontrollera vilken databas WAL:en kommer från. Ligger `studyreward.db-wal` eller `studyreward.db-shm` kvar när databasen byts ut kan den gamla databasens sidor skrivas in i den återställda kopian, med trasig databas eller återuppståndna rader som följd. Startas servern innan kontrollerna är klara kan den dessutom hinna skriva till en halvåterställd databas.
+
+Kontrollera först att backupen är komplett. Kommandot är read-only: det läser bara kopior i en tillfällig katalog och rör varken live-databasen eller backupkatalogen.
+
+```bash
+node scripts/backup.mjs --verify data/backups/clean-<tidsstämpel>
+```
+
+Det ska sluta med `PASS`. Fortsätt inte vid `FAIL`. Verifieringen avvisar bland annat kvarlämnade `-wal`/`-shm`-filer, dubbletter i `SHA256SUMS`, symlänkar och hårda länkar i arkivet, poster utanför `uploads/`, uppladdningar som saknas i arkivet, felaktiga filantal och databaser som saknar appens tabeller.
+
+Stoppa servern och kör sedan återställningen:
+
+```bash
+node scripts/restore.mjs data/backups/clean-<tidsstämpel> --yes
+```
+
+Ange `--port <port>` om servern använder en annan port än 3000, och `--data-dir <katalog>` om datan ligger någon annanstans än i `./data`. Utan `--yes` gör skriptet ingenting.
+
+Skriptet arbetar i den här ordningen:
+
+1. **Kontrollerar att servern är stoppad.** Porten måste vara ledig, ingen annan process får ha databasen öppen och `data/server.pid` får inte peka på en körande server. Saknas `tar` avbryts återställningen direkt.
+2. **Verifierar backupen** med samma kontroller som `--verify`.
+3. **Tar en pre-restore-backup** av nuvarande databas och uppladdningar (`data/backups/pre-restore-<tidsstämpel>`) och verifierar den. Saknas databasfilen men `data/uploads` finns, sparas uppladdningarna i stället i en egen verifierad arkivkopia (`data/backups/pre-restore-uploads-<tidsstämpel>`), så att de aldrig raderas utan att först ha säkrats.
+4. **Förbereder allt i en privat arbetskatalog** (`data/.restore-<tidsstämpel>`): databasen kopieras och kontrolleras mot backupens SHA-256, uppladdningarna packas upp där, och varje uppladdning i databasen måste finnas i arkivet med rätt storlek.
+5. **Byter in databasen och uppladdningarna med atomiska namnbyten.** Den gamla databasen och de gamla uppladdningarna flyttas undan – de raderas aldrig direkt.
+6. **Verifierar resultatet:** databasens SHA-256 ska vara identisk med backupens, integritet och främmande nycklar ska vara okej, och uppladdningarna ska vara byte-identiska med det verifierade arkivet. Först därefter tas arbetskatalogen bort.
+
+Behörigheterna sätts automatiskt: kataloger 700 och känsliga filer 600.
+
+Misslyckas något steg avbryts återställningen och live-datat lämnas orört. Misslyckas något **efter** att bytet har påbörjats rullas det tillbaka automatiskt, och skriptet kontrollerar att databasen och uppladdningarna är identiska med utgångsläget innan det avslutar med felkod. Dödas processen mitt i bytet (strömavbrott, `kill -9`) ligger en journal kvar i arbetskatalogen, och nästa körning rullar då tillbaka den avbrutna återställningen innan den gör något annat.
+
+Både `backup.mjs` och `restore.mjs` tar ett exklusivt lås (`data/.backup.lock`) medan de arbetar. Startas en säkerhetskopiering eller återställning medan en annan körning pågår avbryts den direkt med ett tydligt fel, i stället för att båda byter ut data under varandra. Låset innehåller pid och processtart; ett lås från en process som inte längre körs tas över automatiskt.
+
+Vid återstart används journalen bara för att avsluta en pågående återställning. Är den markerad som `done` eller `rolled-back` behandlas den som historik och kan aldrig rulla tillbaka eller blockera en senare återställning. Enda undantaget är om databasen saknas eller inte är en SQLite-fil – då läggs kopian i arbetskatalogens `previous/` tillbaka och verifieras mot journalens `beforeDbHash`/`beforeUploadsDigest`. Saknar journalen dessa värden skrivs det uttryckligen ut att verifieringen är ofullständig och att datat måste kontrolleras manuellt. Servern kontrolleras vara stoppad både före och efter recovery.
+
+Recovery körs **innan** den nya backupens sökväg har verifierats. En felstavad sökväg kan därför först avsluta en tidigare avbruten återställning och därefter avbryta med fel. Det är avsiktligt – ett avbrutet byte ska alltid avslutas – men innebär att live-datat kan ha ändrats även när kommandot i övrigt misslyckas.
+
+Kvarlämnade arbetskataloger (`.restore-*`) rapporteras alltid men raderas aldrig automatiskt. Deras storlek redovisas, och de kan städas med:
+
+```bash
+node scripts/restore.mjs --clean-workdirs --yes
+```
+
+Vill du bara se vad som skulle tas bort kör du en skrivskyddad dry-run:
+
+```bash
+node scripts/restore.mjs --clean-workdirs --dry-run
+```
+
+Dry-run kräver inget `--yes`, tar inget lås, kontrollerar inte servern och skriver ingenting i datakatalogen. Saknas datakatalogen avslutar den med beskedet att det inte finns något att städa. Den visar `SKULLE TA BORT` respektive `BEHÅLLEN` med samma verifiering och samma skäl som den riktiga städningen; den enda filskrivningen sker i en privat katalog under `TMPDIR` med databas- och uppladdningskopior.
+
+Den katalogen städas vid normal avslutning, vid `process.exit()` och vid hanterade `SIGINT`/`SIGTERM` (exit 130 respektive 143). `SIGKILL` och plötsliga strömavbrott kan inte fångas – då kan en `studyreward-clean-*`-katalog ligga kvar i `TMPDIR`. Den är 700, innehåller bara kopior av redan existerande data och används aldrig av återställningen; den kan tas bort manuellt. Se [runbooken för backup och återställning](docs/restore-runbook.md).
+
+Städningen kräver att servern är stoppad, att låset kan tas och att `data/studyreward.db` finns och är en giltig SQLite-fil. Utan `--yes` görs ingenting (exit 2). Den raderar bara:
+
+- kataloger **utan** journal där `previous/` är tom (inget att förlora), och
+- kataloger med fas `done` eller `rolled-back` där hela innehållet i `previous/` bevisligen finns i den angivna pre-restore-backupen: `previous/studyreward.db` måste ha samma SHA-256 som journalens `beforeDbHash`, `previous/uploads` samma digest som `beforeUploadsDigest`, och båda måste dessutom motsvara innehållet i den verifierade backupen (databasen jämförs via en deterministisk `VACUUM INTO`-kopia, uppladdningarna fil för fil).
+
+Saknas journal, hashvärden eller en verifierbar backup – eller stämmer något inte – behålls hela katalogen och skälet skrivs ut. Inga backuper och ingen live-data rörs.
+
+Kataloger utan journal kan alltså behandlas olika beroende på `previous/`: är den tom tas katalogen bort som en ofarlig rest, men innehåller den filer behålls den och både återställning och städning stoppar med hänvisning till manuell granskning. En katalog som blir kvar efter ett avbrott mitt under städningen hanteras på samma sätt vid nästa körning: har journalen kvarstått städas den som vanligt, annars gäller regeln ovan. Ta bort en sådan katalog manuellt först när du kontrollerat att innehållet finns i en verifierad backup.
+
+`fsync` av kataloger (`previous/`, `staging/`, `data/`) görs före varje journalanteckning. På filsystem som inte stöder fsync av kataloger (vissa nätverks- och FUSE-filsystem) ignoreras felet: datat är då skrivet, men katalogposternas varaktighet vid ett strömavbrott kan inte garanteras.
+
+Uppladdningar som skapades **efter** backupen finns inte i backupen, men de raderas inte: de finns kvar i pre-restore-backupen och kan plockas fram därifrån om de behövs. Efter en lyckad återställning innehåller `data/uploads` exakt de filer som hör till den återställda databasen, utan föräldralösa filer.
+
+Starta servern först när skriptet har skrivit att återställningen är genomförd och verifierad:
+
+```bash
+node scripts/verify-token-storage.mjs
+npm start
+```
+
+Kör alltid `node scripts/verify-token-storage.mjs` efter en återställning, särskilt av en äldre kopia. Startskriptet kör eventuella migreringar och städar gamla session-sidor med `VACUUM` när en migrering faktiskt genomförts.
+
+### Verifiera alla backuper
+
+```bash
+npm run verify-backups                 # data/backups
+npm run verify-backups -- /väg/till/backuper
+```
+
+Kommandot läser varje backup, rapporterar den separat och avslutar med exit 1 om någon är felaktig. Det använder samma verifiering som `backup.mjs --verify` och `restore.mjs`, och ändrar, reparerar eller raderar aldrig en backup.
+
+### Tester
+
+Återställningslogiken har permanenta tester som körs helt isolerat i en egen katalog under `TMPDIR` – de läser eller kopierar aldrig live-data och kräver ingen befintlig backup:
+
+```bash
+npm run test:restore
+```
+
+Sviten bygger egna fixturdatabaser, kör hela återställningsflödet och täcker glad väg, avbrutna byten i samtliga tio faser, rollback, journalfel, städning, kopplingskontroll, `--dry-run`, `SIGINT`/`SIGTERM`, saknad eller otillgänglig `TMPDIR` och samtidig dry-run och städning. De negativa kontrollerna bygger en kopia av `restore.mjs` med skyddet avstängt och visar att det är skyddet som stoppar raderingen. Backupverifieringen har egna tester, inklusive avsiktligt skadade kopior.
+
+```bash
+npm test              # hela sviten: npm run test:restore && npm run test:backups
+KEEP_TMP=1 npm test   # behåll testernas katalog under TMPDIR för felsökning
+```
+
+Testernas katalog städas automatiskt vid avslut, även vid fel; `KEEP_TMP=1` är enda undantaget.
+
+Testkrokarna (`STUDYREWARD_RESTORE_TEST`) är avstängda om inte `NODE_ENV=test` är satt: en produktionskörning med variabeln satt avbryts innan något rörs.
+
 ## Struktur
 
 ```
 server/        HTTP-server, databas, auth, poängmotor, AI-proxy, fil- och textutdrag
 content/       Lgr22, kataloguppslag, lektioner och frågebanker
 public/        Frontend (vanilla ES-moduler), vyer och stilar
-scripts/       Innehållsvalidering och admin-verktyg
+scripts/       Innehållsvalidering, admin-verktyg, backup och återställning
+docs/          Runbook för backup och återställning
 data/          SQLite-databas (skapas vid start, versionshanteras inte)
 ```

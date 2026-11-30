@@ -12,6 +12,10 @@
     "dev": "node --watch server/index.mjs",
     "seed:admin": "node scripts/make-admin.mjs",
     "seed:premium": "node scripts/dev-premium.mjs",
+    "test": "npm run test:restore && npm run test:backups",
+    "test:restore": "node tests/restore/restore.test.mjs && node tests/restore/negative.test.mjs",
+    "test:backups": "node tests/backup/verify-backups.test.mjs",
+    "verify-backups": "node scripts/verify-backups.mjs",
     "check": "node --check server/index.mjs && node --check public/app.js && node --check public/views/theory.js && node --check public/views/kapitel.js && node --check public/audio.js && node --check public/views/lyssna.js && node --check content/ljud.mjs && node scripts/validate-content.mjs && node scripts/validate-chapters.mjs && node scripts/validate-theory.mjs && node scripts/validate-audio.mjs"
   },
   "dependencies": {
