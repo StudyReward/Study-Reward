@@ -1,0 +1,43 @@
+# Windows-kontroll av DATA_DIR-skyddet (H3.6.18).
+#
+# Projektets vanliga CI kör på IonRift-runners (Ubuntu). Det här jobbet finns
+# bara för de kontroller som kräver ett riktigt Windows-filsystem: drive
+# letters, UNC-sökvägar, skiftlägesokänslighet, symlänkar, junctions, hårdlänkar
+# och STUDYREWARD_ALLOW_SHARED_DATA_DIR tillsammans med NODE_ENV=test.
+#
+# Jobbet är avsiktligt smalt: det kör bara filidentitets- och
+# datakatalogstesterna, inte hela testsviten. Det använder inga hemligheter och
+# gör inga anrop till AI-, Stripe-, Svix- eller e-posttjänster.
+name: Windows DATA_DIR
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-data-dir-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows path och filidentitet
+    runs-on: windows-latest
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Windows-semantik för DATA_DIR
+        run: node tests/security/win32-path-guard.test.mjs
+      - name: Filidentitet och utbytt sökväg
+        run: node tests/security/data-dir-toctou.test.mjs
+      - name: Datakatalogens befintliga skydd
+        run: node tests/security/data-dir-guard.test.mjs

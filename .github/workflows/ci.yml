@@ -1,0 +1,46 @@
+# CI för Study Reward.
+#
+# Jobben körs på IonRift-runners i stället för GitHubs ubuntu-latest. IonRift
+# registrerar en runner per jobb via sin GitHub App, så inga hemligheter eller
+# registervariabler behövs här – bara runner-etiketten. Etiketterna motsvarar
+# ubuntu-24.04 med 2 vCPU och 8 GB, vilket räcker för npm ci och testsviten.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Syntax och innehåll
+    runs-on: ionrift-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+
+  test:
+    name: Testsvit
+    runs-on: ionrift-2vcpu-ubuntu-2404
+    env:
+      # README: testsviten kräver NODE_ENV=test.
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test

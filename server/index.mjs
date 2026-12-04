@@ -5,16 +5,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-import { db, newId, nowIso } from './db.mjs';
+import { db, newId, nowIso, walCheckpoint } from './db.mjs';
 import {
   createUser, getUserByEmail, getUserById, createSession, destroySession, destroyAllSessions,
   sessionCookie, requestIsHttps, deleteExpiredSessions, rotateSession, userFromRequest,
   deleteAccount, SESSION_COOKIE, parseCookies,
-  passwordProblem, passwordNeedsRehash, verifyPasswordOrDummy, setPassword,
+  passwordProblem, passwordNeedsRehash, verifyUserPassword, verifyPasswordOrDummy, setPassword,
   createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified,
   sessionTokenHash,
 } from './auth.mjs';
-import { attempt, checkLimit, recordFailure, resetLimit, clientIp } from './rate-limit.mjs';
+import { attempt, checkLimit, recordFailure, resetLimit, clientIp, rateLimitStoreMode, MAX_TRUST_PROXY_HOPS } from './rate-limit.mjs';
 import { sendMail, mailConfigured } from './mailer.mjs';
 import {
   POINTS, DAILY_CAPS, LEVELS, award, balance, history, levelProgress, isoWeekKey,
@@ -36,18 +36,38 @@ import { getGymQuiz } from '../content/gymnasium/quiz.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
 import { chat, aiStatus, aiConfigured, aiLimits, systemPrompt, AiError } from './ai.mjs';
 import { extractDocument } from './extract.mjs';
-import { publicBaseUrl } from './origin.mjs';
+import { parsePublicOrigin, publicBaseUrl } from './origin.mjs';
 import { emitWebhookEvent } from './webhooks.mjs';
 import {
+  flushOutbox, pendingOutboxRows, deadLetterOutboxRows, outboxOperatorRows, retryOutboxRow,
+} from './outbox.mjs';
+import {
   PLANS, priceList, planById, planSummary, paymentsConfigured, subscriptionFor, isPremium, activate,
-  createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, createPremiumCode, redeemPremiumCode, aiAllowance,
+  createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, expireCheckoutSession,
+  createPremiumCode, redeemPremiumCode, aiAllowance,
   createOrder, orderById, orderPayloadById, userOrders, pendingOrders, allOrders, markOrderPaid, cancelOrder, invoiceInstructions,
-  aiUsageToday, FREE_AI_MESSAGES_PER_DAY,
+  expireOrder, failOrder, expireStaleOrders, noteOrder, appendOrderNote, ORDER_CURRENCY,
+  stripeEventSeen, recordStripeEvent, noteStripeIncident, resolveStripeIncident,
+  orderByPaymentIntent, subscriptionForOrder, pauseSubscription, resumeSubscription, revokeSubscription,
+  recordDispute, closeDispute, recordOrderRefund, recordOrderDispute, paymentIntentOf,
+  recordPendingRefund, pendingRefundForPayment, resolveDisputeIncidentsForPayment, resolvePartialRefundIncidents,
+  orderDisputeSummary, paymentIntentForCharge, orderByChargeId, linkChargeToOrder,
+  lookupChargePaymentIntent, linkPendingChargeEventsToPayment, incidentPaymentEvidence,
+  applyChargeEvidenceToOrder, linkDisputesToOrder, linkRefundsToOrder,
+  enqueueReconciliation, completeReconciliationForEvidence, seedReconciliationTasks,
+  reconcilePendingPayments, reconciliationSummary, paymentEvidenceList,
+  aiUsageToday, FREE_AI_MESSAGES_PER_DAY, reserveAiUsage, releaseAiUsage,
 } from './plans.mjs';
+import {
+  MarketplaceError, studentMarketplace, activateReward, partnerLogo as marketplacePartnerLogo,
+  adminPartners, createPartner, updatePartner, deletePartner, setPartnerLogo, clearPartnerLogo,
+  adminRewards, createReward, updateReward, deleteReward,
+  listCodes, addCodes, parseCodeCsv, setCodeStatus, adminRedemptions, marketplaceStats,
+} from './marketplace.mjs';
 import {
   TIER_LABELS, userLearner, childLearner, recordQuestion, learnerBalance, questionKeyOf,
   grundSubjectBank, gymSubjectBank, bankOverview, bankTotalsBySubject, buildExam, gradeExam, progressOverview,
-  areaProgressFor, chapterProgressOf, buildPlan, MAX_EXAM_MINUTES,
+  areaProgressFor, chapterProgressOf, buildPlan, MAX_EXAM_MINUTES, withTransaction,
 } from './learning.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -56,6 +76,11 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_BODY = 25 * 1024 * 1024;
 const MAX_UPLOAD = 15 * 1024 * 1024;
+// H3.6.11: kvot per konto utöver den enskilda filens storlek. Gränsen gäller
+// sparat material, så ett konto kan inte fylla disken med många små filer.
+const UPLOAD_MAX_FILES = 100;
+const UPLOAD_MAX_BYTES = 200 * 1024 * 1024;
+const UPLOAD_LIMIT_PER_HOUR = 20;
 const TIER_NAMES = { grund: 'Grundläggande', medel: 'Medelsvår', avancerad: 'Avancerad', alla: 'Alla 30' };
 const PREMIUM_QUIZ_COUNTS = [10, 20, 30, 50, 100];
 const PREMIUM_QUIZ_TIERS = [
@@ -64,8 +89,112 @@ const PREMIUM_QUIZ_TIERS = [
   { id: 'avancerad', name: 'Avancerad', points: 3 },
   { id: 'blandad', name: 'Blandad svårighetsgrad', points: null },
 ];
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+// Absolut sökväg även när DATA_DIR anges relativt, så att kontrollen att en
+// fil ligger under lagringskatalogen alltid jämför resolve:ade sökvägar.
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const STORAGE_DIR = path.join(DATA_DIR, 'uploads');
+
+/**
+ * Produktionskonfigurationen kontrolleras innan servern startar. NODE_ENV måste
+ * vara uttryckligen satt – ett saknat eller okänt värde får aldrig tyst ge
+ * svagare skydd än produktion. I drift krävs dessutom en säker publik adress och
+ * en cookie som alltid sätts med Secure (antingen direkt eller via en betrodd
+ * TLS-proxy), så att HSTS och Secure-cookien fungerar tillsammans.
+ */
+const NODE_ENV_VALUES = new Set(['production', 'development', 'test']);
+const SECURE_COOKIE_MODES = new Set(['auto', '1', 'true', 'yes', '0', 'false', 'no']);
+const SECURE_COOKIE_ON = new Set(['1', 'true', 'yes']);
+const SECURE_COOKIE_OFF = new Set(['0', 'false', 'no']);
+
+function validateProductionConfig(env = process.env) {
+  const nodeEnv = String(env.NODE_ENV ?? '').trim();
+  if (!nodeEnv) {
+    // Ett saknat NODE_ENV får inte tyst stänga av produktionsskydden.
+    throw new Error('NODE_ENV saknas. Sätt NODE_ENV=production i drift och NODE_ENV=development lokalt (t.ex. NODE_ENV=development npm run dev). Servern startar inte.');
+  }
+  if (!NODE_ENV_VALUES.has(nodeEnv)) {
+    throw new Error(`Okänt NODE_ENV "${nodeEnv.slice(0, 40)}". Använd production, development eller test. Servern startar inte.`);
+  }
+  if (nodeEnv !== 'production') return;
+
+  const rawOrigin = String(env.APP_ORIGIN ?? '').trim();
+  if (!rawOrigin) {
+    // H3.6.11 (M-02): när e-postverifiering är obligatorisk måste länken i
+    // mejlet kunna byggas. Utan en publik adress skulle nya konton skapas men
+    // aldrig kunna verifieras – därför är APP_ORIGIN inte längre valfri i drift.
+    throw new Error('Ogiltig produktionskonfiguration: APP_ORIGIN saknas. Verifieringslänkar, återställningslänkar och betalningsreturer kan inte byggas utan en publik https-adress. Servern startar inte.');
+  }
+  if (!parsePublicOrigin(rawOrigin, env)) {
+    // Ett kastat fel ger exitkod 1 och skrivs alltid ut i sin helhet, även när
+    // stderr är en pipe – till skillnad från console.error + process.exit().
+    throw new Error(`Ogiltig produktionskonfiguration: APP_ORIGIN måste vara en ren https-adress utan sökväg (fick "${rawOrigin.slice(0, 80)}"). Servern startar inte.`);
+  }
+
+  const cookieMode = String(env.COOKIE_SECURE ?? 'auto').trim().toLowerCase();
+  if (!SECURE_COOKIE_MODES.has(cookieMode)) {
+    throw new Error(`Ogiltig produktionskonfiguration: okänt COOKIE_SECURE "${cookieMode.slice(0, 40)}". Använd 1, auto eller (endast lokalt) 0. Servern startar inte.`);
+  }
+  if (SECURE_COOKIE_OFF.has(cookieMode)) {
+    throw new Error('Ogiltig produktionskonfiguration: COOKIE_SECURE=0 gör att sessionscookien kan skickas i klartext. Använd COOKIE_SECURE=1. Servern startar inte.');
+  }
+  const alwaysSecure = SECURE_COOKIE_ON.has(cookieMode);
+  const proxyTrusted = String(env.TRUST_PROXY ?? '').trim() === '1';
+  if (!alwaysSecure && !proxyTrusted) {
+    throw new Error('Ogiltig produktionskonfiguration: COOKIE_SECURE=auto kräver TRUST_PROXY=1 bakom en betrodd TLS-proxy som sätter X-Forwarded-Proto, annars sätts ingen Secure-cookie. Använd COOKIE_SECURE=1. Servern startar inte.');
+  }
+
+  // M-07: en sessionscookie som skickas mellan sajter eller partitioneras hör
+  // till en inbäddad förhandsvisning, aldrig till drift.
+  const sameSite = String(env.COOKIE_SAMESITE ?? '').trim().toLowerCase();
+  if (sameSite === 'none') {
+    throw new Error('Ogiltig produktionskonfiguration: COOKIE_SAMESITE=none gör sessionscookien användbar från andra sajter. Använd lax (standard) eller strict. Servern startar inte.');
+  }
+  if (sameSite && !['lax', 'strict'].includes(sameSite)) {
+    throw new Error(`Ogiltig produktionskonfiguration: okänt COOKIE_SAMESITE "${sameSite.slice(0, 20)}". Använd lax eller strict. Servern startar inte.`);
+  }
+  if (String(env.COOKIE_PARTITIONED ?? '').trim() === '1') {
+    throw new Error('Ogiltig produktionskonfiguration: COOKIE_PARTITIONED=1 kräver SameSite=None och är bara avsett för inbäddade HTTPS-förhandsvisningar. Kör förhandsvisningen med NODE_ENV=development. Servern startar inte.');
+  }
+
+  // M-01: X-Forwarded-For får bara användas när topologin är uttryckligen
+  // angiven. Utan hoppantal kan servern inte veta vilket värde i kedjan som
+  // den betrodda proxyn själv skrev.
+  if (proxyTrusted) {
+    const hops = String(env.TRUST_PROXY_HOPS ?? '').trim();
+    if (!/^\d+$/.test(hops) || Number(hops) < 1 || Number(hops) > MAX_TRUST_PROXY_HOPS) {
+      throw new Error(`Ogiltig produktionskonfiguration: TRUST_PROXY=1 kräver TRUST_PROXY_HOPS (antal betrodda proxyhopp, 1–${MAX_TRUST_PROXY_HOPS}). Utan det kan X-Forwarded-For inte läsas säkert. Servern startar inte.`);
+    }
+  }
+
+  // M-02: verifierad e-post är obligatoriskt i drift. Annars kan någon
+  // registrera sig med en annans adress och använda kontot.
+  if (String(env.REQUIRE_EMAIL_VERIFICATION ?? '').trim() !== '1') {
+    throw new Error('Ogiltig produktionskonfiguration: REQUIRE_EMAIL_VERIFICATION måste vara 1 i produktion. Servern startar inte.');
+  }
+  if (!String(env.RESEND_API_KEY ?? '').trim() || !String(env.MAIL_FROM ?? '').trim()) {
+    throw new Error('Ogiltig produktionskonfiguration: REQUIRE_EMAIL_VERIFICATION=1 kräver RESEND_API_KEY och MAIL_FROM, annars kan inga konton verifieras och nya konton låses ute. Servern startar inte.');
+  }
+
+  // M-10: räknarna måste delas av alla processer och överleva en omstart.
+  const storeMode = rateLimitStoreMode(env);
+  if (!storeMode) {
+    throw new Error(`Ogiltig produktionskonfiguration: okänt RATE_LIMIT_STORE "${String(env.RATE_LIMIT_STORE ?? '').slice(0, 20)}". Använd sqlite. Servern startar inte.`);
+  }
+  if (storeMode !== 'sqlite') {
+    throw new Error('Ogiltig produktionskonfiguration: RATE_LIMIT_STORE=memory ger en gräns per process som nollställs vid omstart. Använd sqlite (standard). Servern startar inte.');
+  }
+
+  // M-09: en felskrivning får inte tyst stänga av mutabakatet när betalningar
+  // är påslagna.
+  const reconciliation = String(env.PAYMENT_RECONCILIATION ?? 'on').trim().toLowerCase();
+  if (!['on', 'off'].includes(reconciliation)) {
+    throw new Error(`Ogiltig produktionskonfiguration: okänt PAYMENT_RECONCILIATION "${reconciliation.slice(0, 20)}". Använd on eller off. Servern startar inte.`);
+  }
+  if (reconciliation === 'off' && String(env.STRIPE_SECRET_KEY ?? '').trim()) {
+    throw new Error('Ogiltig produktionskonfiguration: PAYMENT_RECONCILIATION=off med Stripe aktiverat gör att återbetalningar och tvister inte stäms av automatiskt. Använd on. Servern startar inte.');
+  }
+}
+validateProductionConfig();
 const UPLOAD_TYPES = new Map([
   ['application/pdf', 'pdf'],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
@@ -94,6 +223,30 @@ const MIME_BY_KIND = {
 };
 const normalizeMime = (mime) => String(mime || '').split(';')[0].trim().toLowerCase();
 const kindFromMime = (mime) => UPLOAD_TYPES.get(normalizeMime(mime)) || null;
+
+/**
+ * H3.6.13 (N-04): filens egen signatur måste stämma med den typ vi kommer att
+ * servera den som. Utan detta kunde HTML eller ett skadat arkiv sparas som
+ * bild. Textfiler har ingen signatur och kontrolleras därför inte här.
+ * Kontrollen är avsiktligt tolerant mot varianter (t.ex. alla ZIP-signaturer
+ * som DOCX/PPTX bygger på) så att giltiga användarfiler aldrig avvisas.
+ */
+const ZIP_SIGNATURE = (buffer) => buffer.length >= 4
+  && buffer[0] === 0x50 && buffer[1] === 0x4b && [0x03, 0x05, 0x07].includes(buffer[2]);
+const FILE_SIGNATURES = {
+  png: (buffer) => buffer.length >= 8
+    && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  jpg: (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
+  webp: (buffer) => buffer.length >= 12
+    && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP',
+  pdf: (buffer) => buffer.length >= 5 && buffer.toString('ascii', 0, 5) === '%PDF-',
+  docx: ZIP_SIGNATURE,
+  pptx: ZIP_SIGNATURE,
+};
+const matchesFileSignature = (kind, buffer) => {
+  const test = FILE_SIGNATURES[kind];
+  return test ? test(buffer) : true;
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -132,6 +285,12 @@ const json = (res, status, data, headers = {}) => {
 const MAX_JSON_BODY = 1024 * 1024;
 // Stripe skickar små händelser. Taket gäller innan något buffras.
 const MAX_WEBHOOK_BODY = 1024 * 1024;
+// H3.6.13 (N-05): bara misslyckade signaturförsök räknas. En giltig Stripe-
+// leverans nollställer räknaren, så Stripe kan retry:a obehindrat även efter
+// en attack från samma adress. Tröskeln är hög eftersom den bara ska stoppa
+// masspam, inte enstaka felkonfigurerade integrationer.
+const WEBHOOK_FAILURE_LIMIT = 120;
+const WEBHOOK_FAILURE_WINDOW_MS = 10 * 60_000;
 
 /**
  * Säkerhetsheaders på alla svar (HTML, API och filer). CSP:n tillåter bara
@@ -251,19 +410,63 @@ const headerHost = (value) => {
   }
 };
 
+// Host-headern är klientdata. Den får bara användas som värde efter validering
+// och aldrig som bas för ett URL-bygge. Ett värde som inte är en giltig värd
+// med valfri port avvisas.
+const HOST_LABEL = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?';
+const HOST_HEADER_RE = new RegExp(`^(?:\\[[0-9a-f:.]+\\]|${HOST_LABEL}(?:\\.${HOST_LABEL})*)(?::\\d{1,5})?$`, 'i');
+
+function validHostHeader(value) {
+  if (typeof value !== 'string') return false;
+  const host = value.trim();
+  if (!host || host.length > 255) return false;
+  return HOST_HEADER_RE.test(host);
+}
+
+/**
+ * Tolkar request-target utan Host-headern. Bara origin-form ("/sökväg?query")
+ * accepteras och basen är en fast platshållare, så klientens värden kan aldrig
+ * påverka vilken adress som byggs. Returnerar null i stället för att kasta.
+ */
+function parseRequestUrl(target) {
+  const value = String(target ?? '');
+  // Bara origin-form. "//värd" är en nätverksform som pekar ut en annan värd och
+  // avvisas därför, liksom allt som inte börjar med ett enda snedstreck.
+  if (!value.startsWith('/') || value.startsWith('//')) return null;
+  try {
+    return new URL(value, 'http://localhost');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * CSRF-skydd: alla anrop som ändrar data måste komma från appens eget ursprung.
  * Origin jämförs med Host (och X-Forwarded-Host bakom proxy). Saknas Origin
  * (ovanligt i moderna webbläsare) används Referer, och Sec-Fetch-Site avvisar
  * allt som webbläsaren själv klassar som cross-site.
  */
+/**
+ * H3.6.13: cookie-autentiserade JSON-anrop utan någon webbläsarattestering
+ * (varken Origin, Referer, Sec-Fetch-Site eller Sec-Fetch-Mode) måste bära
+ * appens egen header. En cross-site form eller ett cross-site fetch kan inte
+ * sätta den utan en CORS-förfrågan, så den fungerar som dubbelt CSRF-skydd
+ * utöver SameSite=Lax. Den egna klienten sätter headern i public/api.js.
+ */
+const CSRF_HEADER = 'x-requested-with';
+const CSRF_HEADER_VALUE = 'studyreward';
+const hasCsrfHeader = (req) => String(req.headers[CSRF_HEADER] || '').trim().toLowerCase() === CSRF_HEADER_VALUE;
+const isMutatingMethod = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(String(method || '').toUpperCase());
+
 const sameOrigin = (req) => {
   const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
-  if (fetchSite === 'cross-site') return false;
+  // Bara same-origin (eller ingen webbläsarkontext alls) accepteras. Särskilt
+  // same-site avvisas: en annan app på samma registrerbara domän är inte appen.
+  if (fetchSite === 'cross-site' || fetchSite === 'same-site') return false;
   // Webbläsaren intygar att anropet görs från appens eget ursprung. Headern
   // sätts av webbläsaren och kan inte förfalskas av en annan sajt, så den
   // fungerar även bakom proxys som skriver om Host.
-  if (fetchSite === 'same-origin') return true;
+  if (fetchSite === 'same-origin' || fetchSite === 'none') return true;
 
   const allowedHosts = new Set(
     [req.headers.host, headerHost(req.headers['x-forwarded-host'])].filter(Boolean)
@@ -283,7 +486,16 @@ const sameOrigin = (req) => {
   const referer = req.headers.referer;
   if (referer) return hostAllowed(referer);
 
-  // Icke-webbläsarklient (curl, API-klient) utan Origin/Referer.
+  // En navigering (formulär eller länk) som varken har Origin eller Referer
+  // har inte intygat något ursprung. Lita inte på den. Andra Sec-Fetch-Mode
+  // (cors, no-cors, same-origin) kan komma från vanliga icke-webbläsarklienter
+  // och avgörs i stället av header-kravet nedan.
+  if (String(req.headers['sec-fetch-mode'] || '').toLowerCase() === 'navigate') return false;
+
+  // Helt utan webbläsarattestering: cookie-autentiserad JSON-mutation kräver
+  // den egna headern. Övriga anrop (t.ex. webhookar utan cookie) påverkas inte.
+  const isJson = String(req.headers['content-type'] || '').toLowerCase().includes('application/json');
+  if (isMutatingMethod(req.method) && req.headers.cookie && isJson) return hasCsrfHeader(req);
   return true;
 };
 
@@ -296,6 +508,13 @@ const publicUser = (user) => ({
   createdAt: user.created_at,
   emailVerified: Boolean(user.email_verified_at),
 });
+
+/**
+ * Kontouppgifterna som hör till den aktiva barnprofilen. I barnläget är det den
+ * enda identiteten som lämnas ut: aldrig förälderns e-post, namn, roll eller
+ * verifieringsstatus.
+ */
+const childUser = (child) => ({ id: child.id, name: child.name, role: 'student' });
 
 // ---------------------------------------------------------------- auth-skydd
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -317,6 +536,52 @@ function enforceAttempt(ctx, key, { limit, windowMs, message }) {
   if (!state.blocked) return;
   ctx.res.setHeader('Retry-After', String(state.retryAfter));
   throw rateError(state.retryAfter, message);
+}
+
+/**
+ * H3.6.11 (M-04): samma AI-kvot gäller för alla anrop som kostar ett AI-svar.
+ * H3.6.17: kontrollen tar nu en atomisk reservation i samma transaktion som
+ * antalet läses (reserveAiUsage). Två samtidiga anrop kan därför inte båda
+ * passera den sista lediga platsen, varken inom en process eller mellan
+ * processer som delar databasen. Reservationen släpps alltid när svaret har
+ * sparats eller anropet har misslyckats; ett misslyckat AI-anrop kostar alltså
+ * fortfarande ingen kvot.
+ */
+function assertAiAllowance(userId, learner = { kind: 'user', id: userId }) {
+  const reservation = reserveAiUsage(userId, learner);
+  if (!reservation.ok) {
+    const allowance = reservation.allowance;
+    if (allowance.remaining <= 0) {
+      throw new HttpError(
+        429,
+        'AI_LIMIT',
+        allowance.premium
+          ? `Du har nått dagens trygghetsgräns (${allowance.limit} svar). Den återställs vid midnatt svensk tid.`
+          : `Du har använt dagens ${FREE_AI_MESSAGES_PER_DAY} gratismeddelanden. Premium ger obegränsad AI-chatt. Gränsen återställs vid midnatt svensk tid.`,
+        allowance.premium ? {} : { upgrade: '/#/premium' },
+      );
+    }
+    throw new HttpError(429, 'AI_RATE', 'Du skickar frågor väldigt snabbt. Vänta en minut och fortsätt sedan.');
+  }
+  return reservation;
+}
+
+/** Antal sparade filer och deras sammanlagda storlek för ett konto. */
+const uploadTotals = (userId) => db.prepare(
+  'SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM uploads WHERE user_id = ?',
+).get(userId);
+
+// Checkout skapar en order – och vid kortbetalning en Stripe-session – per
+// anrop. Tio försök per tio minuter räcker gott för normala omförsök utan att en
+// klient kan skapa obegränsat med ordrar. Fönstret kan bara kortas i testmiljö,
+// så att återställningen kan prövas utan att vänta i tio minuter i drift.
+const CHECKOUT_LIMIT = 10;
+const CHECKOUT_WINDOW_MS = 10 * 60_000;
+function checkoutWindowMs() {
+  if (process.env.NODE_ENV !== 'test') return CHECKOUT_WINDOW_MS;
+  const override = Number(process.env.CHECKOUT_RATE_WINDOW_MS);
+  return Number.isInteger(override) && override >= 1 && override <= CHECKOUT_WINDOW_MS
+    ? override : CHECKOUT_WINDOW_MS;
 }
 
 /** Stoppar förfrågan om nyckeln redan är låst (används före inloggningsförsök). */
@@ -350,25 +615,37 @@ function sendVerificationEmail(user) {
 
 function getProfile(userId) {
   const row = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId);
-  if (!row) return { track: 'grund', scope: '7', year: null };
-  if (row.track === 'gym' && getProgram(row.program)) {
+  if (!row) return { track: 'grund', scope: '7', year: null, accountType: 'student' };
+  const accountType = row.account_type === 'parent' ? 'parent' : 'student';
+  if (row.track === 'gym') {
+    const studyYear = ['GY1', 'GY2', 'GY3'].includes(String(row.study_year)) ? String(row.study_year) : 'GY1';
     const program = getProgram(row.program);
+    // Ett gymnasiekonto kan skapas innan eleven valt program. Profilen är då
+    // fortfarande gymnasiet och programväljaren visas i stället för att kontot
+    // tyst faller tillbaka till grundskolan.
+    if (!program) {
+      return {
+        track: 'gym', scope: studyYear, year: studyYear,
+        program: null, programName: null, inriktning: null, inriktningName: null, accountType,
+      };
+    }
     const inriktning =
       program.inriktningar.find((i) => i.id === row.inriktning) ?? program.inriktningar[0] ?? null;
     return {
       track: 'gym',
-      scope: row.study_year || 'GY1',
-      year: row.study_year || 'GY1',
+      scope: studyYear,
+      year: studyYear,
       program: program.code,
       programName: program.name,
       inriktning: inriktning?.id ?? null,
       inriktningName: inriktning?.name ?? null,
+      accountType,
     };
   }
   if (row.track === 'grund' && /^[1-9]$/.test(String(row.scope))) {
-    return { track: 'grund', scope: String(row.scope), year: null };
+    return { track: 'grund', scope: String(row.scope), year: null, accountType };
   }
-  return { track: 'grund', scope: '7', year: null };
+  return { track: 'grund', scope: '7', year: null, accountType };
 }
 
 /** Validate a grundskole-selection and return the canonical profile values. */
@@ -383,6 +660,19 @@ function resolveSelection(track, scope) {
     throw new HttpError(400, 'BAD_SCOPE', 'Välj årskurs 1–9.');
   }
   return { track: 'grund', scope: String(grade), year: null };
+}
+
+/**
+ * Gymnasieval vid registrering: eleven väljer bara årskurs (Gy 1–3). Program
+ * och inriktning väljs i programväljaren efter första inloggningen, så att
+ * registreringen inte kräver ett programval eleven kanske inte gjort än.
+ */
+function resolveGymYearSelection(year) {
+  const studyYear = String(year ?? 'GY1');
+  if (!['GY1', 'GY2', 'GY3'].includes(studyYear)) {
+    throw new HttpError(400, 'BAD_YEAR', 'Välj Gy 1, Gy 2 eller Gy 3.');
+  }
+  return { track: 'gym', scope: studyYear, year: studyYear, program: null, inriktning: null };
 }
 
 /** Validera ett gymnasieval: program, inriktning och studieår enligt Gy25. */
@@ -560,10 +850,9 @@ function chapterPool(chapter) {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
-function studyDaysThisWeek(userId) {
-  const week = isoWeekKey();
+function studyDaysThisWeek(learner) {
   const rows = db.prepare(`SELECT DISTINCT substr(started_at, 1, 10) AS day FROM study_sessions
-    WHERE user_id = ? AND started_at >= ?`).all(userId, weekStartIso());
+    WHERE learner_kind = ? AND learner_id = ? AND started_at >= ?`).all(learner.kind, learner.id, weekStartIso());
   return rows.map((r) => r.day);
 }
 
@@ -574,23 +863,33 @@ function weekStartIso() {
   return monday.toISOString().slice(0, 10);
 }
 
-function maybeAwardFiveDays(userId) {
-  const days = studyDaysThisWeek(userId);
+/** Poäng till rätt mottagare: barnets egen liggare eller kontots. */
+function awardLearner(learner, delta, reason, detail, dedupeKey) {
+  if (learner.kind === 'child') {
+    const result = db.prepare(`INSERT OR IGNORE INTO child_points_ledger (id, child_id, delta, reason, detail, dedupe_key, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(newId(), learner.id, delta, reason, detail ?? null, dedupeKey, nowIso());
+    return { awarded: result.changes > 0, delta: result.changes > 0 ? delta : 0 };
+  }
+  return award(learner.id, delta, reason, detail, dedupeKey);
+}
+
+function maybeAwardFiveDays(learner) {
+  const days = studyDaysThisWeek(learner);
   if (days.length < 5) return { awarded: false, days: days.length };
-  const result = award(userId, POINTS.fiveStudyDays, 'Studerat fem dagar samma vecka', `${days.length} studiedagar`, `week5:${isoWeekKey()}`);
+  const result = awardLearner(learner, POINTS.fiveStudyDays, 'Studerat fem dagar samma vecka', `${days.length} studiedagar`, `week5:${isoWeekKey()}`);
   return { awarded: result.awarded, days: days.length };
 }
 
-function recordSession(userId, startedAt, endedAt, seconds, areaKeyValue, subjectId, { completed = false } = {}) {
+function recordSession(learner, ownerUserId, startedAt, endedAt, seconds, areaKeyValue, subjectId, { completed = false } = {}) {
   const id = newId();
-  db.prepare(`INSERT INTO study_sessions (id, user_id, area_key, subject_id, started_at, ended_at, seconds, completed_at, points_awarded)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`)
-    .run(id, userId, areaKeyValue ?? null, subjectId ?? null, startedAt, endedAt, seconds, completed ? nowIso() : null);
+  db.prepare(`INSERT INTO study_sessions (id, user_id, learner_kind, learner_id, area_key, subject_id, started_at, ended_at, seconds, completed_at, points_awarded)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+    .run(id, ownerUserId, learner.kind, learner.id, areaKeyValue ?? null, subjectId ?? null, startedAt, endedAt, seconds, completed ? nowIso() : null);
   return id;
 }
 
-function timerStats(userId) {
-  const rows = db.prepare(`SELECT started_at, seconds FROM study_sessions WHERE user_id = ? ORDER BY started_at DESC`).all(userId);
+function timerStats(learner) {
+  const rows = db.prepare(`SELECT started_at, seconds FROM study_sessions WHERE learner_kind = ? AND learner_id = ? ORDER BY started_at DESC`).all(learner.kind, learner.id);
   const today = todayKey();
   const weekStart = weekStartIso();
   let todaySeconds = 0;
@@ -620,7 +919,7 @@ function timerStats(userId) {
     weekMinutes: Math.round(weekSeconds / 60),
     totalMinutes: Math.round(totalSeconds / 60),
     chart,
-    studyDaysThisWeek: studyDaysThisWeek(userId).length,
+    studyDaysThisWeek: studyDaysThisWeek(learner).length,
   };
 }
 
@@ -634,6 +933,9 @@ function theoryLevelsFor(profile) {
 
 /** Nivå-id i teorins format: g6–g9 för grundskolan, nyb1–fordj3 för gymnasiet. */
 function theoryLevelFor(profile, requested) {
+  // En barnprofil är låst till sin egen årskurs. En begäran om en högre nivå
+  // får aldrig öppna innehåll som hör till en senare årskurs.
+  if (profile.child) return `g${profile.child.grade}`;
   const options = theoryLevelsFor(profile);
   const picked = options.find((option) => option.id === String(requested || ''))
     ?? options.find((option) => option.id === String(profile.scope))
@@ -646,20 +948,124 @@ function requireUser(ctx) {
   return ctx.user;
 }
 
+/**
+ * Löser upp vem som studerar i den här requesten – en gång. Resultatet sparas
+ * på ctx, så att varje handler i samma request ser exakt samma elev. Ingen
+ * handler kan få olika svar på frågan om det är barnet eller kontot.
+ *
+ * En session som pekar på en barnprofil som inte längre finns, eller som
+ * tillhör ett annat konto, är ogiltig. Den får aldrig tyst falla tillbaka till
+ * förälderns learner.
+ */
+function resolveLearner(ctx) {
+  if (ctx.learner) return ctx.learner;
+  const user = requireUser(ctx);
+  let child = null;
+  if (ctx.token) {
+    const session = db.prepare('SELECT active_child_id FROM sessions WHERE token_hash = ?').get(sessionTokenHash(ctx.token));
+    if (session?.active_child_id) {
+      child = db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?')
+        .get(session.active_child_id, user.id) ?? null;
+      if (!child) {
+        throw new HttpError(401, 'INVALID_SESSION', 'Sessionen gäller en barnprofil som inte längre finns. Logga in igen.');
+      }
+    }
+  }
+  ctx.learner = child
+    ? { ...childLearner(child.id), child }
+    : { ...userLearner(user.id), child: null };
+  return ctx.learner;
+}
+
 /** Aktiv barnprofil i sessionen, om föräldern har växlat till ett barn. */
 function activeChild(ctx) {
-  if (!ctx.user || !ctx.token) return null;
-  const row = db.prepare('SELECT active_child_id FROM sessions WHERE token_hash = ?').get(sessionTokenHash(ctx.token));
-  if (!row?.active_child_id) return null;
-  return db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?')
-    .get(row.active_child_id, ctx.user.id) ?? null;
+  if (!ctx.user) return null;
+  return resolveLearner(ctx).child;
 }
 
 /** Vem som studerar just nu: kontot eller en barnprofil. */
 function learnerFor(ctx) {
-  const child = activeChild(ctx);
-  if (child) return { ...childLearner(child.id), child };
-  return { ...userLearner(ctx.user.id), child: null };
+  return resolveLearner(ctx);
+}
+
+/**
+ * Sessionen måste fortfarande finnas och tillhöra samma konto. Används efter
+ * ett await som föregår en skrivning: under väntan kan kontot ha raderats.
+ */
+function assertUserActive(ctx) {
+  const user = requireUser(ctx);
+  if (!ctx.token) throw new HttpError(401, 'UNAUTHENTICATED', 'Sessionen hittades inte.');
+  const session = db.prepare('SELECT user_id, active_child_id, expires_at FROM sessions WHERE token_hash = ?')
+    .get(sessionTokenHash(ctx.token));
+  // Utgångstiden kontrolleras igen: sessionen kan ha gått ut medan ett AI- eller
+  // betalningsanrop väntade, även om den var giltig när requesten började.
+  if (!session || session.user_id !== user.id || session.expires_at <= nowIso()) {
+    throw new HttpError(401, 'UNAUTHENTICATED', 'Sessionen har gått ut. Logga in igen.');
+  }
+  return { user, session };
+}
+
+/**
+ * En learner som löstes upp före ett await kan ha raderats medan requesten
+ * väntade (t.ex. på AI-svaret). Kontrollen verifierar sessionen och
+ * barnprofilen igen och nekar med 401 om identiteten inte längre är aktiv.
+ * Inget svar och ingen studieplan får sparas med den gamla identiteten.
+ */
+function assertLearnerActive(ctx, learner) {
+  const user = requireUser(ctx);
+  const session = ctx.token
+    ? db.prepare('SELECT user_id, active_child_id, expires_at FROM sessions WHERE token_hash = ?').get(sessionTokenHash(ctx.token))
+    : null;
+  if (!session || session.user_id !== user.id) {
+    // Barnsessioner avslutas när barnprofilen raderas. Då är det barnprofilen
+    // som är borta, inte kontot, och svaret ska säga det.
+    throw learner.kind === 'child'
+      ? new HttpError(401, 'INVALID_SESSION', 'Sessionen gäller en barnprofil som inte längre finns. Logga in igen.')
+      : new HttpError(401, 'UNAUTHENTICATED', 'Sessionen har gått ut. Logga in igen.');
+  }
+  if (session.expires_at <= nowIso()) {
+    throw new HttpError(401, 'UNAUTHENTICATED', 'Sessionen har gått ut. Logga in igen.');
+  }
+  if (learner.kind === 'child') {
+    if (session.active_child_id !== learner.id) {
+      throw new HttpError(401, 'INVALID_SESSION', 'Sessionen gäller inte längre den här barnprofilen. Logga in igen.');
+    }
+    const child = db.prepare('SELECT 1 FROM children WHERE id = ? AND parent_user_id = ?').get(learner.id, user.id);
+    if (!child) {
+      throw new HttpError(401, 'INVALID_SESSION', 'Sessionen gäller en barnprofil som inte längre finns. Logga in igen.');
+    }
+  } else if (session.active_child_id) {
+    // Sessionen har växlat till en barnprofil medan requesten väntade.
+    throw new HttpError(401, 'INVALID_SESSION', 'Sessionen gäller inte längre kontot. Logga in igen.');
+  }
+  return learner;
+}
+
+/**
+ * Avbryter en Checkout-session som skapats hos Stripe men inte kunde sparas
+ * lokalt. Anropet är en kompensationsåtgärd utanför SQLite-transaktionen:
+ * misslyckas det får sessionen löpa ut av sig själv, och en sen betalning
+ * hanteras som en avstämningspost i webhooken.
+ */
+async function compensateCheckoutSession(sessionId) {
+  const result = await expireCheckoutSession(sessionId);
+  if (!result.expired) {
+    console.error('Stripe-sessionen kunde inte avbrytas:', result.reason || 'okänt fel');
+  }
+  return result;
+}
+
+/**
+ * Prov som tillhör aktiv elev. Uppslaget är learner-scopat även i
+ * föräldraläget: ett prov som hör till en barnprofil kan varken läsas eller
+ * ändras genom förälderns learner-kontext, och tvärtom.
+ */
+function examAttemptFor(ctx) {
+  const user = requireUser(ctx);
+  const learner = learnerFor(ctx);
+  return db.prepare(`SELECT * FROM exam_attempts
+    WHERE id = ? AND learner_kind = ? AND learner_id = ? AND owner_user_id = ?`)
+    .get(ctx.params.id, learner.kind, learner.id, user.id) ?? null;
 }
 
 /** Profilen som styr årskurs och innehåll – barnprofilen har egen årskurs. */
@@ -796,10 +1202,158 @@ function childPoints(childId) {
   return db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM child_points_ledger WHERE child_id = ?').get(childId).total;
 }
 
+/** Poänghistorik för aktiv elev – barnets egen liggare eller kontots. */
+function learnerHistory(learner, limit = 50) {
+  if (learner.kind === 'child') {
+    return db.prepare('SELECT delta, reason, detail, created_at FROM child_points_ledger WHERE child_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(learner.id, limit);
+  }
+  return history(learner.id, limit);
+}
+
 function requireAdmin(ctx) {
   const user = requireUser(ctx);
   if (user.role !== 'admin') throw new HttpError(403, 'FORBIDDEN', 'Endast administratörer har åtkomst.');
   return user;
+}
+
+/**
+ * Ordern som hör till en avstämningspost, i den form adminvyn behöver. Ingen
+ * e-postadress, Stripe-session eller betalningsreferens ingår – bara orderns
+ * mänskliga referens och de uppgifter som behövs för att bedöma ärendet.
+ */
+function incidentOrderSummary(orderId) {
+  if (!orderId) return null;
+  const order = orderById(orderId);
+  if (!order) return null;
+  return {
+    reference: order.reference,
+    planId: order.plan_id,
+    months: order.months,
+    amountOre: order.amount_ore,
+    method: order.method,
+    status: order.status,
+    createdAt: order.created_at,
+    refundState: order.refund_state ?? 'none',
+    disputeState: order.dispute_state ?? 'none',
+  };
+}
+
+/** Visningsnamn för den administratör som utfört en åtgärd. Aldrig e-post. */
+function incidentActorName(userId) {
+  if (!userId) return null;
+  return db.prepare('SELECT display_name FROM users WHERE id = ?').get(userId)?.display_name || 'Administratör';
+}
+
+function incidentSummary(row) {
+  return {
+    eventId: row.event_id,
+    eventType: row.event_type,
+    reason: row.reason,
+    status: row.status ?? 'open',
+    receivedAt: row.received_at,
+    resolvedAt: row.resolved_at,
+    amountOre: row.amount_ore,
+    currency: row.currency,
+    order: incidentOrderSummary(row.order_id),
+  };
+}
+
+function incidentSubscription(row) {
+  if (!row.order_id) return null;
+  const subscription = subscriptionForOrder(row.order_id);
+  if (!subscription) return null;
+  return {
+    id: subscription.id,
+    planId: subscription.plan_id,
+    months: subscription.months,
+    status: subscription.status,
+    startsAt: subscription.starts_at,
+    expiresAt: subscription.expires_at,
+    statusNote: subscription.status_note ?? null,
+    updatedAt: subscription.status_updated_at ?? null,
+  };
+}
+
+function incidentDetail(row) {
+  return {
+    ...incidentSummary(row),
+    eventCreatedAt: row.event_created_at,
+    resolutionNote: row.resolution_note ?? null,
+    resolvedByName: incidentActorName(row.resolved_by),
+    subscription: incidentSubscription(row),
+  };
+}
+
+/** Sparar en granskningsrad för en adminåtgärd. Raderna raderas aldrig. */
+function noteIncidentAction({ eventId, action, fromStatus = null, toStatus = null, note, actorUserId = null }) {
+  db.prepare(`INSERT INTO stripe_incident_events
+    (id, event_id, action, from_status, to_status, note, actor_user_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    newId(), eventId, action, fromStatus, toStatus,
+    String(note ?? '').slice(0, 300), actorUserId, nowIso(),
+  );
+}
+
+/** Granskningshistoriken för en post. Append-only, nyast först är inte nödvändigt. */
+function incidentHistory(eventId) {
+  return db.prepare(`SELECT action, from_status, to_status, note, actor_user_id, created_at
+    FROM stripe_incident_events WHERE event_id = ? ORDER BY created_at, id LIMIT 100`).all(eventId)
+    .map((row) => ({
+      action: row.action,
+      fromStatus: row.from_status,
+      toStatus: row.to_status,
+      note: row.note,
+      actorName: incidentActorName(row.actor_user_id),
+      createdAt: row.created_at,
+    }));
+}
+
+/** Skickar köade abonnemangshändelser utan att blockera svaret. */
+function drainOutbox() {
+  flushOutbox().catch((error) => console.error('Webhook-outbox:', error?.message || error));
+}
+
+// ------------------------------------------------- H3.6 mutabakatsarbetare
+// Arbetaren kör en begränsad omgång då och då. Den gör inga anrop när Stripe
+// saknas, tar aldrig en post som en annan process äger och kan inte starta en
+// ny omgång medan den förra pågår.
+const RECONCILIATION_INTERVAL_MS = Math.max(
+  60_000,
+  Number(process.env.PAYMENT_RECONCILIATION_INTERVAL_MS) || 5 * 60_000,
+);
+let reconciliationBusy = false;
+
+/** M-09: mutabakatet är påslaget om det inte uttryckligen stängts av. */
+const reconciliationEnabled = () =>
+  String(process.env.PAYMENT_RECONCILIATION || 'on').toLowerCase() !== 'off';
+
+async function runReconciliationTick({ limit = 20, actorUserId = null } = {}) {
+  if (reconciliationBusy) return { checked: 0, applied: 0, skipped: 1, reason: 'BUSY' };
+  reconciliationBusy = true;
+  try {
+    // M-08: kön fylls på i varje omgång i stället för bara vid uppstart, så att
+    // bevis som kommit medan servern kört också får en post. Seedningen läser
+    // alla obundna rader i batchar och rör inga befintliga poster.
+    let seeded = 0;
+    try {
+      seeded = seedReconciliationTasks();
+    } catch (error) {
+      console.error('Mutabakat: kunde inte fylla kön:', error?.message || error);
+    }
+    if (!paymentsConfigured()) {
+      return { checked: 0, applied: 0, skipped: 1, seeded, reason: 'NOT_CONFIGURED' };
+    }
+    const summary = await reconcilePendingPayments({
+      limit,
+      owner: actorUserId ? `admin:${actorUserId}` : `recon:${process.pid}`,
+      actorUserId,
+    });
+    if (summary.applied > 0) drainOutbox();
+    return { ...summary, seeded };
+  } finally {
+    reconciliationBusy = false;
+  }
 }
 
 // ---------------------------------------------------------------- handlers
@@ -826,6 +1380,21 @@ const handlers = {
     const security = { mailConfigured: mailConfigured(), emailVerificationRequired: emailVerificationRequired() };
     if (!ctx.user) return { user: null, profile: null, ai, premium: false, plans: priceList(), security };
     const child = activeChild(ctx);
+    if (child) {
+      // Barnläget: bara barnets egen identitet och den funktionsbehörighet som
+      // behövs. Ingen e-post, roll, verifieringsstatus eller abonnemangsdetaljer.
+      const premium = isPremium(ctx.user.id);
+      return {
+        user: childUser(child),
+        profile: profileFor(ctx),
+        ai,
+        subscription: { premium },
+        premium,
+        plans: priceList(),
+        child: { id: child.id, name: child.name, grade: child.grade },
+        childMode: true,
+      };
+    }
     return {
       user: publicUser(ctx.user),
       profile: getProfile(ctx.user.id),
@@ -835,28 +1404,45 @@ const handlers = {
       aiAllowance: aiAllowance(ctx.user.id),
       plans: priceList(),
       security,
-      child: child ? { id: child.id, name: child.name, grade: child.grade } : null,
+      child: null,
     };
   },
 
   register(ctx) {
-    const { email, password, name, track = 'grund', scope = '7' } = ctx.body;
+    const { email, password, name, track = 'grund', scope = '7', accountType = 'student' } = ctx.body;
     const normalized = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (normalized.length > 254 || !EMAIL_RE.test(normalized)) {
       throw new HttpError(400, 'BAD_EMAIL', 'Ange en giltig e-postadress.');
     }
     const problem = passwordProblem(password);
     if (problem) throw new HttpError(400, 'WEAK_PASSWORD', problem);
+    const accountRole = String(accountType);
+    if (!['student', 'parent'].includes(accountRole)) {
+      throw new HttpError(400, 'BAD_ACCOUNT_TYPE', 'Välj Elev eller Förälder.');
+    }
     enforceAttempt(ctx, `register:ip:${clientIp(ctx.req)}`, {
       limit: 10,
       windowMs: 10 * 60_000,
       message: 'För många konton skapas just nu. Vänta {seconds} sekunder och försök igen.',
     });
-    const selection = track === 'gym' ? resolveGymSelection(ctx.body) : resolveSelection(track, scope);
+    // Ett föräldrakonto har ingen årskurs. Profilen får grundskolans standardvärde
+    // för kompatibilitet, men kontotypen gör att appen visar föräldravyn.
+    const selection = accountRole === 'parent'
+      ? { track: 'grund', scope: '7', year: null }
+      : track === 'gym'
+        ? (ctx.body.program ? resolveGymSelection(ctx.body) : resolveGymYearSelection(ctx.body.year))
+        : resolveSelection(track, scope);
     if (getUserByEmail(normalized)) throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
     const user = createUser(normalized, password, typeof name === 'string' ? name.slice(0, 60) : null);
     saveProfile(user.id, selection);
-    const session = createSession(user.id);
+    if (accountRole === 'parent') {
+      db.prepare("UPDATE profiles SET account_type = 'parent' WHERE user_id = ?").run(user.id);
+    }
+    // M-02: när verifiering krävs får registreringen ingen session. Annars
+    // kunde ett overifierat konto använda appen direkt och kravet vore
+    // verkningslöst. Sessionen skapas först vid inloggning efter verifiering.
+    const verificationRequired = emailVerificationRequired();
+    const session = verificationRequired ? null : createSession(user.id);
     const verification = sendVerificationEmail(user);
     emitWebhookEvent(user.id, 'user.registered', {
       user: { id: user.id, email: user.email, name: user.display_name },
@@ -866,9 +1452,11 @@ const handlers = {
       body: {
         user: publicUser(user),
         profile: getProfile(user.id),
-        emailVerification: { required: emailVerificationRequired(), delivery: verification.delivery },
+        emailVerification: { required: verificationRequired, delivery: verification.delivery },
       },
-      cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })],
+      ...(session
+        ? { cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })] }
+        : {}),
     };
   },
 
@@ -978,6 +1566,20 @@ const handlers = {
 
   deleteAccount(ctx) {
     const user = requireUser(ctx);
+    // Raderingen går inte att ångra och kräver därför lösenordet igen, så att
+    // en kvarglömd eller stulen session inte ensam kan radera kontot.
+    enforceAttempt(ctx, `delete:user:${user.id}`, {
+      limit: 5,
+      windowMs: 15 * 60_000,
+      message: 'För många försök. Vänta {seconds} sekunder och försök igen.',
+    });
+    const password = typeof ctx.body.password === 'string' ? ctx.body.password : '';
+    if (!password) {
+      throw new HttpError(400, 'PASSWORD_REQUIRED', 'Bekräfta raderingen med ditt lösenord.');
+    }
+    if (!verifyUserPassword(user.id, password)) {
+      throw new HttpError(401, 'BAD_PASSWORD', 'Lösenordet stämmer inte.');
+    }
     // Ta bort elevens uppladdade originalfiler innan databaskontot raderas.
     const userDir = path.resolve(STORAGE_DIR, user.id);
     if (userDir.startsWith(`${STORAGE_DIR}${path.sep}`)) {
@@ -998,21 +1600,31 @@ const handlers = {
   profile(ctx) {
     const user = requireUser(ctx);
     const profile = profileFor(ctx);
-    return { body: { user: publicUser(user), profile, subjects: subjectsForProfile(profile), subscription: subscriptionFor(user.id) } };
+    const child = activeChild(ctx);
+    const base = { profile, subjects: subjectsForProfile(profile) };
+    if (child) {
+      // Barnets profil, men aldrig förälderns user- eller abonnemangsuppgifter.
+      return { body: { ...base, user: childUser(child), subscription: { premium: isPremium(user.id) }, childMode: true } };
+    }
+    return { body: { user: publicUser(user), ...base, subscription: subscriptionFor(user.id) } };
   },
 
   home(ctx) {
     const user = requireUser(ctx);
-    const profile = getProfile(user.id);
-    const total = balance(user.id);
-    const selected = db.prepare('SELECT area_key, selected_at FROM progress WHERE user_id = ? ORDER BY selected_at DESC').all(user.id);
-    const quizzes = db.prepare('SELECT COUNT(*) AS n, COALESCE(AVG(correct_count * 1.0 / total), 0) AS avg FROM quiz_attempts WHERE user_id = ? AND submitted_at IS NOT NULL').get(user.id);
+    const child = activeChild(ctx);
+    // I barnläget gäller barnets profil och aldrig förälderns identitet,
+    // aktivitet eller abonnemangsdetaljer.
+    const learner = learnerFor(ctx);
+    const profile = profileFor(ctx);
+    const total = learnerBalance(learner);
+    const selected = db.prepare('SELECT area_key, selected_at FROM progress WHERE learner_kind = ? AND learner_id = ? ORDER BY selected_at DESC').all(learner.kind, learner.id);
+    const quizzes = db.prepare('SELECT COUNT(*) AS n, COALESCE(AVG(correct_count * 1.0 / total), 0) AS avg FROM quiz_attempts WHERE learner_kind = ? AND learner_id = ? AND submitted_at IS NOT NULL').get(learner.kind, learner.id);
     return {
       body: {
-        user: publicUser(user),
+        user: child ? childUser(child) : publicUser(user),
         profile,
         subjects: subjectsForProfile(profile),
-        points: { total, ...levelProgress(total), history: history(user.id, 8) },
+        points: { total, ...levelProgress(total), history: learnerHistory(learner, 8) },
         progress: {
           selectedAreas: selected.length,
           recentAreas: selected.slice(0, 4).map((row) => {
@@ -1021,10 +1633,10 @@ const handlers = {
           }).filter(Boolean),
         },
         quizzes: { count: quizzes.n, average: Math.round(quizzes.avg * 100) },
-        timer: timerStats(user.id),
+        timer: timerStats(learner),
         ai: aiStatus(),
-        subscription: subscriptionFor(user.id),
-        aiAllowance: aiAllowance(user.id),
+        subscription: child ? { premium: isPremium(user.id) } : subscriptionFor(user.id),
+        ...(child ? {} : { aiAllowance: aiAllowance(user.id) }),
       },
     };
   },
@@ -1058,7 +1670,9 @@ const handlers = {
 
   gymSelection(ctx) {
     const user = requireUser(ctx);
-    return { body: gymSelectionPayload(user.id) };
+    // Barnläget har alltid grundskoleprofil (årskurs 1–6) och ska aldrig se
+    // förälderns program, inriktning eller ämnesval.
+    return { body: gymSelectionPayload(user.id, profileFor(ctx)) };
   },
 
   /** Program, inriktning och studieår – valet sparas på kontot. */
@@ -1113,6 +1727,7 @@ const handlers = {
   },
 
   gymChapter(ctx) {
+    if (activeChild(ctx)) throw new HttpError(403, 'CHILD_MODE', 'Gymnasieinnehåll är inte tillgängligt i barnläget.');
     const subjectId = ctx.query.get('subject');
     const levelId = ctx.query.get('level');
     const slug = ctx.query.get('chapter');
@@ -1122,6 +1737,7 @@ const handlers = {
   },
 
   gymQuiz(ctx) {
+    if (activeChild(ctx)) throw new HttpError(403, 'CHILD_MODE', 'Gymnasieinnehåll är inte tillgängligt i barnläget.');
     const quiz = getGymQuiz(ctx.query.get('subject') ?? '', ctx.query.get('level') ?? '', ctx.query.get('chapter') ?? '');
     if (!quiz) throw new HttpError(404, 'NO_CHAPTER', 'Kapitlet finns inte.');
     const tier = ctx.query.get('tier') ?? 'alla';
@@ -1151,6 +1767,7 @@ const handlers = {
   gymQuizSubmit(ctx) {
     const user = requireUser(ctx);
     const learner = learnerFor(ctx);
+    if (learner.child) throw new HttpError(403, 'CHILD_MODE', 'Gymnasieinnehåll är inte tillgängligt i barnläget.');
     const { subject, level, chapter, tier = 'alla', answers } = ctx.body ?? {};
     if (!Array.isArray(answers)) throw new HttpError(400, 'BAD_ANSWERS', 'Svaren saknas.');
     const quiz = getGymQuiz(subject ?? '', level ?? '', chapter ?? '');
@@ -1165,7 +1782,7 @@ const handlers = {
     const byTier = {};
     const areaKey = `gym:${subject}:${level}:${chapter}`;
     const subjectName = quiz.subject?.name ?? String(subject);
-    const results = set.map((q, index) => {
+    const results = withTransaction(() => set.map((q, index) => {
       const answer = Number.isInteger(answers[index]) ? answers[index] : null;
       const ok = answer === q.correctIndex;
       if (ok) correct++;
@@ -1196,7 +1813,7 @@ const handlers = {
         pointsAwarded: reward.points,
         ...(q.figure ? { figure: q.figure } : {}),
       };
-    });
+    }));
     return {
       body: {
         result: {
@@ -1241,14 +1858,15 @@ const handlers = {
     // Moderna språk har flera nivåer. Eleven kan välja en annan nivå än den
     // förväntade årskursen, och nivå-id:t är då årskursen för områdena.
     const requestedLevel = String(ctx.query.get('level') || '');
-    const levelId = requestedLevel && subject.levels?.length > 1 && subject.levels.some((item) => item.id === requestedLevel)
+    // Barnprofilen är låst till sin årskurs även när ämnet har flera nivåer.
+    const levelId = !profile.child && requestedLevel && subject.levels?.length > 1 && subject.levels.some((item) => item.id === requestedLevel)
       ? requestedLevel
       : String(profile.scope);
     const gradeForSubject = Number(levelId) || Number(profile.scope);
     const areas = getAreas(profile.track, String(gradeForSubject), subjectId, levelId) ?? [];
     const learner = learnerFor(ctx);
     const areaProgress = areaProgressFor(learner, subjectId);
-    const selected = new Set(db.prepare('SELECT area_key FROM progress WHERE user_id = ?').all(user.id).map((r) => r.area_key));
+    const selected = new Set(db.prepare('SELECT area_key FROM progress WHERE learner_kind = ? AND learner_id = ?').all(learner.kind, learner.id).map((r) => r.area_key));
     const requestedArea = ctx.query.get('area');
     const detailArea = requestedArea
       ? areas.find((area) => area.slug === requestedArea || area.key === requestedArea)
@@ -1316,8 +1934,9 @@ const handlers = {
     const language = theoryLanguage(ctx.params.subjectId);
     if (!language) throw new HttpError(404, 'NO_THEORY', 'Det finns ingen teoridel för det ämnet.');
     const levelId = theoryLevelFor(profile, ctx.query.get('level'));
+    const learner = learnerFor(ctx);
     const rows = db.prepare(`SELECT lesson_key, correct, total, completed_at FROM theory_progress
-      WHERE user_id = ? AND language_id = ?`).all(user.id, language.id);
+      WHERE learner_kind = ? AND learner_id = ? AND language_id = ?`).all(learner.kind, learner.id, language.id);
     return {
       body: {
         profile,
@@ -1336,8 +1955,9 @@ const handlers = {
     const data = getTheoryLesson(language.id, levelId, ctx.params.lessonId);
     if (!data) throw new HttpError(404, 'NO_LESSON', 'Lektionen finns inte.');
     const lessonKey = `sprak:${language.id}:${data.lesson.id}`;
+    const learner = learnerFor(ctx);
     const saved = db.prepare(`SELECT correct, total, completed_at FROM theory_progress
-      WHERE user_id = ? AND lesson_key = ?`).get(user.id, lessonKey) ?? null;
+      WHERE learner_kind = ? AND learner_id = ? AND lesson_key = ?`).get(learner.kind, learner.id, lessonKey) ?? null;
     return {
       body: {
         profile,
@@ -1359,16 +1979,17 @@ const handlers = {
     const correct = Math.min(total, Math.max(0, Math.round(Number(ctx.body.correct) || 0)));
     const lessonKey = `sprak:${language.id}:${lesson.id}`;
     const ts = nowIso();
+    const learner = learnerFor(ctx);
     db.prepare(`INSERT INTO theory_progress
-        (id, user_id, lesson_key, language_id, level_id, correct, total, completed_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id, lesson_key) DO UPDATE SET
+        (id, user_id, learner_kind, learner_id, lesson_key, language_id, level_id, correct, total, completed_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(learner_kind, learner_id, lesson_key) DO UPDATE SET
         level_id = excluded.level_id,
         correct = excluded.correct,
         total = excluded.total,
         completed_at = COALESCE(theory_progress.completed_at, excluded.completed_at),
         updated_at = excluded.updated_at`)
-      .run(newId(), user.id, lessonKey, language.id, levelId, correct, total, ts, ts);
+      .run(newId(), user.id, learner.kind, learner.id, lessonKey, language.id, levelId, correct, total, ts, ts);
     // Teorin ger inga poäng; poängen kommer från de kopplade övningarna.
     return {
       body: {
@@ -1378,20 +1999,21 @@ const handlers = {
         total,
         completedAt: ts,
         pointsAwarded: 0,
-        balance: balance(user.id),
+        balance: learnerBalance(learner),
       },
     };
   },
 
   selectArea(ctx) {
     const user = requireUser(ctx);
-    const profile = getProfile(user.id);
+    const learner = learnerFor(ctx);
+    const profile = profileFor(ctx);
     const area = areaInProfile(profile, ctx.body.key);
     if (!area) throw new HttpError(400, 'BAD_AREA', 'Studieområdet matchar inte din valda nivå.');
-    const existing = db.prepare('SELECT 1 FROM progress WHERE user_id = ? AND area_key = ?').get(user.id, area.key);
+    const existing = db.prepare('SELECT 1 FROM progress WHERE learner_kind = ? AND learner_id = ? AND area_key = ?').get(learner.kind, learner.id, area.key);
     if (!existing) {
-      db.prepare('INSERT INTO progress (user_id, area_key, subject_id, selected_at) VALUES (?, ?, ?, ?)')
-        .run(user.id, area.key, area.subject.id, nowIso());
+      db.prepare('INSERT INTO progress (user_id, learner_kind, learner_id, area_key, subject_id, selected_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(user.id, learner.kind, learner.id, area.key, area.subject.id, nowIso());
     }
     // Att välja eller läsa ett område ger inga poäng; poängen kommer från frågor.
     return {
@@ -1399,25 +2021,27 @@ const handlers = {
         area: { key: area.key, title: area.area.title, summary: area.area.summary, concepts: area.area.concepts },
         pointsAwarded: 0,
         alreadySelected: Boolean(existing),
-        balance: balance(user.id),
+        balance: learnerBalance(learner),
       },
     };
   },
 
   startSession(ctx) {
     const user = requireUser(ctx);
-    const profile = getProfile(user.id);
+    const learner = learnerFor(ctx);
+    const profile = profileFor(ctx);
     const area = ctx.body.key ? areaInProfile(profile, ctx.body.key) : null;
     if (ctx.body.key && !area) throw new HttpError(400, 'BAD_AREA', 'Studieområdet matchar inte din valda nivå.');
     const id = newId();
-    db.prepare(`INSERT INTO study_sessions (id, user_id, area_key, subject_id, started_at, seconds) VALUES (?, ?, ?, ?, ?, 0)`)
-      .run(id, user.id, area?.key ?? null, area?.subject.id ?? null, nowIso());
+    db.prepare(`INSERT INTO study_sessions (id, user_id, learner_kind, learner_id, area_key, subject_id, started_at, seconds) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`)
+      .run(id, user.id, learner.kind, learner.id, area?.key ?? null, area?.subject.id ?? null, nowIso());
     return { body: { id, startedAt: nowIso() }, status: 201 };
   },
 
   completeSession(ctx) {
-    const user = requireUser(ctx);
-    const session = db.prepare('SELECT * FROM study_sessions WHERE id = ? AND user_id = ?').get(ctx.body.id, user.id);
+    requireUser(ctx);
+    const learner = learnerFor(ctx);
+    const session = db.prepare('SELECT * FROM study_sessions WHERE id = ? AND learner_kind = ? AND learner_id = ?').get(ctx.body.id, learner.kind, learner.id);
     if (!session) throw new HttpError(404, 'NO_SESSION', 'Studiepasset hittades inte.');
     if (session.completed_at) throw new HttpError(409, 'ALREADY_COMPLETED', 'Studiepasset är redan slutfört.');
     const seconds = Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000);
@@ -1428,12 +2052,12 @@ const handlers = {
     db.prepare('UPDATE study_sessions SET ended_at = ?, seconds = ?, completed_at = ? WHERE id = ?')
       .run(nowIso(), seconds, nowIso(), session.id);
     // Studietid registreras men ger inga poäng; poäng kommer endast från rätta svar.
-    return { body: { pointsAwarded: 0, capped: false, seconds, balance: balance(user.id), timer: timerStats(user.id) } };
+    return { body: { pointsAwarded: 0, capped: false, seconds, balance: learnerBalance(learner), timer: timerStats(learner) } };
   },
 
   timerStats(ctx) {
-    const user = requireUser(ctx);
-    return { body: timerStats(user.id) };
+    requireUser(ctx);
+    return { body: timerStats(learnerFor(ctx)) };
   },
 
   saveTimer(ctx) {
@@ -1443,14 +2067,15 @@ const handlers = {
       throw new HttpError(400, 'BAD_DURATION', 'Studietiden måste vara mellan 10 sekunder och 12 timmar.');
     }
     let area = null;
+    const learner = learnerFor(ctx);
     if (ctx.body.key) {
-      area = areaInProfile(getProfile(user.id), ctx.body.key);
+      area = areaInProfile(profileFor(ctx), ctx.body.key);
       if (!area) throw new HttpError(400, 'BAD_AREA', 'Studieområdet matchar inte din valda nivå.');
     }
     const ended = new Date();
     const started = new Date(ended.getTime() - seconds * 1000);
-    recordSession(user.id, started.toISOString(), ended.toISOString(), Math.round(seconds), area?.key ?? null, area?.subject.id ?? null);
-    return { body: { ok: true, timer: timerStats(user.id) } };
+    recordSession(learner, user.id, started.toISOString(), ended.toISOString(), Math.round(seconds), area?.key ?? null, area?.subject.id ?? null);
+    return { body: { ok: true, timer: timerStats(learner) } };
   },
 
   quizStandard(ctx) {
@@ -1511,50 +2136,55 @@ const handlers = {
 
   submitQuiz(ctx) {
     const user = requireUser(ctx);
-    const attempt = db.prepare('SELECT * FROM quiz_attempts WHERE id = ? AND user_id = ?').get(ctx.params.id, user.id);
+    const learner = learnerFor(ctx);
+    const attempt = db.prepare('SELECT * FROM quiz_attempts WHERE id = ? AND learner_kind = ? AND learner_id = ?').get(ctx.params.id, learner.kind, learner.id);
     if (!attempt) throw new HttpError(404, 'NO_QUIZ', 'Quizet hittades inte.');
     if (attempt.submitted_at) throw new HttpError(409, 'ALREADY_SUBMITTED', 'Quizet är redan rättat.');
     const answers = Array.isArray(ctx.body.answers) ? ctx.body.answers : [];
     const questions = JSON.parse(attempt.questions);
     if (answers.length !== questions.length) throw new HttpError(400, 'BAD_ANSWERS', 'Du måste svara på alla frågor.');
-    const learner = attempt.learner_kind === 'child' && attempt.learner_id
-      ? { kind: 'child', id: attempt.learner_id }
-      : { kind: 'user', id: user.id };
     const areaInfo = resolveAreaKey(attempt.area_key);
-    let correct = 0;
-    let earned = 0;
-    const results = questions.map((q, i) => {
-      const answer = Number.isInteger(answers[i]) ? answers[i] : -1;
-      const isCorrect = answer === q.correctIndex;
-      if (isCorrect) correct++;
-      const tier = q.tier ?? 'grund';
-      const reward = recordQuestion({
-        learner,
-        ownerUserId: user.id,
-        // Premiumfrågor har redan en stabil nyckel; teorifrågor får sin av området.
-        questionKey: q.key ?? questionKeyOf(attempt.area_key, q),
-        areaKey: q.areaKey ?? attempt.area_key,
-        subjectId: q.subjectId ?? attempt.subject_id,
-        subjectName: q.subjectName ?? areaInfo?.subject?.name ?? attempt.subject_id,
-        grade: q.grade ?? attempt.grade ?? null,
-        tier,
-        correct: isCorrect,
-        source: 'quiz',
+    // Hela rättningen – alla försök, belöningar och quizradens resultat – skrivs
+    // i en transaktion. Misslyckas något steg rullas allt tillbaka.
+    const { correct, earned, results } = withTransaction(() => {
+      let correct = 0;
+      let earned = 0;
+      const results = questions.map((q, i) => {
+        const answer = Number.isInteger(answers[i]) ? answers[i] : -1;
+        const isCorrect = answer === q.correctIndex;
+        if (isCorrect) correct++;
+        const tier = q.tier ?? 'grund';
+        const reward = recordQuestion({
+          learner,
+          ownerUserId: user.id,
+          // Premiumfrågor har redan en stabil nyckel; teorifrågor får sin av området.
+          questionKey: q.key ?? questionKeyOf(attempt.area_key, q),
+          areaKey: q.areaKey ?? attempt.area_key,
+          subjectId: q.subjectId ?? attempt.subject_id,
+          subjectName: q.subjectName ?? areaInfo?.subject?.name ?? attempt.subject_id,
+          grade: q.grade ?? attempt.grade ?? null,
+          tier,
+          correct: isCorrect,
+          source: 'quiz',
+        });
+        earned += reward.points;
+        return {
+          id: q.id,
+          tier,
+          correct: isCorrect,
+          answer: answer >= 0 ? answer : null,
+          correctIndex: q.correctIndex,
+          explanation: q.explanation,
+          optionExplanations: q.optionExplanations ?? [],
+          pointsAwarded: reward.points,
+          firstCorrect: reward.firstCorrect,
+          areaTitle: q.areaTitle ?? areaInfo?.area?.title ?? null,
+          ...(q.figure ? { figure: q.figure } : {}),
+        };
       });
-      earned += reward.points;
-      return {
-        id: q.id,
-        tier,
-        correct: isCorrect,
-        answer: answer >= 0 ? answer : null,
-        correctIndex: q.correctIndex,
-        explanation: q.explanation,
-        optionExplanations: q.optionExplanations ?? [],
-        pointsAwarded: reward.points,
-        firstCorrect: reward.firstCorrect,
-        areaTitle: q.areaTitle ?? areaInfo?.area?.title ?? null,
-        ...(q.figure ? { figure: q.figure } : {}),
-      };
+      db.prepare('UPDATE quiz_attempts SET answers = ?, correct_count = ?, points_awarded = ?, submitted_at = ? WHERE id = ?')
+        .run(JSON.stringify(answers), correct, earned, nowIso(), attempt.id);
+      return { correct, earned, results };
     });
     // Resultat per kunskapsområde så eleven ser vad som behöver tränas mer.
     const areaMap = new Map();
@@ -1568,8 +2198,6 @@ const handlers = {
     const areas = [...areaMap.values()]
       .map((entry) => ({ ...entry, percent: Math.round((entry.correct / entry.total) * 100) }))
       .sort((a, b) => a.percent - b.percent);
-    db.prepare('UPDATE quiz_attempts SET answers = ?, correct_count = ?, points_awarded = ?, submitted_at = ? WHERE id = ?')
-      .run(JSON.stringify(answers), correct, earned, nowIso(), attempt.id);
     emitWebhookEvent(user.id, 'quiz.completed', {
       user: { id: user.id },
       quiz: {
@@ -1587,17 +2215,18 @@ const handlers = {
       body: {
         result: { correct, wrong: questions.length - correct, total: questions.length, pointsAwarded: earned, results, areas },
         balance: learnerBalance(learner),
-        learner,
+        // Bara identiteten – aldrig barnraden med förälderns id.
+        learner: { kind: learner.kind, id: learner.id },
       },
     };
   },
 
   quizHistory(ctx) {
-    const user = requireUser(ctx);
+    const learner = learnerFor(ctx);
     return {
       body: {
         attempts: db.prepare(`SELECT id, area_key, chapter_title, correct_count, total, points_awarded, created_at, submitted_at
-          FROM quiz_attempts WHERE user_id = ? AND submitted_at IS NOT NULL ORDER BY created_at DESC LIMIT 25`).all(user.id)
+          FROM quiz_attempts WHERE learner_kind = ? AND learner_id = ? AND submitted_at IS NOT NULL ORDER BY created_at DESC LIMIT 25`).all(learner.kind, learner.id)
           .map((row) => {
             const area = resolveAreaKey(row.area_key);
             return {
@@ -1731,6 +2360,28 @@ const handlers = {
 
   rewards(ctx) {
     const user = requireUser(ctx);
+    const learner = learnerFor(ctx);
+    // Barnet ser bara sin egen poäng, sina egna belöningar och sina egna
+    // begäranden. Förälderns inlösta koder lämnas aldrig ut i barnläget.
+    if (learner.child) {
+      const total = learnerBalance(learner);
+      return {
+        body: {
+          childMode: true,
+          balance: total,
+          levels: LEVELS.map((l) => ({ ...l, reached: total >= l.points, pointsToGo: Math.max(0, l.points - total) })),
+          offers: [],
+          redemptions: [],
+          rewards: db.prepare('SELECT * FROM child_rewards WHERE child_id = ? AND parent_user_id = ? AND active = 1 ORDER BY points_cost ASC')
+            .all(learner.id, user.id)
+            .map((r) => ({ id: r.id, name: r.name, description: r.description, pointsCost: r.points_cost })),
+          requests: db.prepare(`SELECT r.id, r.reward_id, r.status, r.points_spent, r.created_at, r.decided_at, w.name, w.description
+            FROM child_reward_requests r JOIN child_rewards w ON w.id = r.reward_id
+            WHERE r.child_id = ? AND r.parent_user_id = ? ORDER BY r.created_at DESC`).all(learner.id, user.id)
+            .map((r) => ({ id: r.id, rewardId: r.reward_id, status: r.status, pointsSpent: r.points_spent, createdAt: r.created_at, decidedAt: r.decided_at, name: r.name, description: r.description })),
+        },
+      };
+    }
     const total = balance(user.id);
     return {
       body: {
@@ -1781,9 +2432,16 @@ const handlers = {
 
   chatHistory(ctx) {
     const user = requireUser(ctx);
-    const rows = db.prepare('SELECT id, role, content, created_at FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').all(user.id).reverse();
+    // Historiken är learner-scoped: barnet ser bara sin egen konversation och
+    // föräldern ser aldrig barnets. Äldre rader har learner_kind 'user' och
+    // learner_id = user_id, så de tillhör fortsatt kontot.
+    const learner = learnerFor(ctx);
+    const rows = db.prepare('SELECT id, role, content, created_at FROM chat_messages WHERE learner_kind = ? AND learner_id = ? ORDER BY created_at DESC LIMIT 20').all(learner.kind, learner.id).reverse();
     const ids = rows.map((m) => m.id);
-    const links = ids.length
+    // Bilagor hör till ett uppladdat material. I barnläget visas aldrig namn på
+    // filer som kan tillhöra förälderns konto.
+    const child = learner.child;
+    const links = !child && ids.length
       ? db.prepare(`SELECT cmu.message_id, u.id, u.name, u.kind FROM chat_message_uploads cmu
           JOIN uploads u ON u.id = cmu.upload_id WHERE cmu.message_id IN (${ids.map(() => '?').join(',')})`).all(...ids)
       : [];
@@ -1801,7 +2459,7 @@ const handlers = {
           attachments: byMessage.get(m.id) || [],
         })),
         ai: aiStatus(),
-        allowance: aiAllowance(user.id),
+        allowance: aiAllowance(user.id, learner),
       },
     };
   },
@@ -1811,13 +2469,21 @@ const handlers = {
     const message = String(ctx.body.message ?? '').trim();
     if (!message) throw new HttpError(400, 'EMPTY', 'Skriv en fråga först.');
     if (message.length > 4000) throw new HttpError(400, 'TOO_LONG', 'Frågan är för lång. Max 4000 tecken.');
-    const profile = getProfile(user.id);
+    // Kontext och profil följer aktiv elev. Ett barns frågor skickas aldrig
+    // med förälderns historik eller profil.
+    const learner = learnerFor(ctx);
+    const profile = profileFor(ctx);
     let area = null;
     if (ctx.body.key) area = areaInProfile(profile, ctx.body.key);
 
     const ids = Array.isArray(ctx.body.uploadIds)
       ? [...new Set(ctx.body.uploadIds.filter((id) => typeof id === 'string'))].slice(0, 5)
       : [];
+    // Uppladdat material tillhör förälderns konto. Ett barn i barnläget får
+    // varken bifoga eller få innehållet återberättat via AI-svaret.
+    if (activeChild(ctx) && ids.length) {
+      throw new HttpError(403, 'CHILD_MODE', 'Bilagor är avstängda i barnläget. Ställ frågan med text i stället.');
+    }
     const attachments = ids
       .map((id) => db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, user.id))
       .filter(Boolean);
@@ -1834,84 +2500,81 @@ const handlers = {
     if (imageCount > limits.maxImages) {
       throw new HttpError(422, 'AI_IMAGE_LIMIT', `AI-coachen kan just nu läsa högst ${limits.maxImages} bild per fråga. Ta bort ${imageCount - limits.maxImages} bild(er) och försök igen.`);
     }
-    const allowance = aiAllowance(user.id);
-    if (allowance.remaining <= 0) {
-      throw new HttpError(
-        429,
-        'AI_LIMIT',
-        allowance.premium
-          ? `Du har nått dagens trygghetsgräns (${allowance.limit} svar). Den återställs vid midnatt svensk tid.`
-          : `Du har använt dagens ${FREE_AI_MESSAGES_PER_DAY} gratismeddelanden. Premium ger obegränsad AI-chatt. Gränsen återställs vid midnatt svensk tid.`,
-        allowance.premium ? {} : { upgrade: '/#/premium' },
-      );
-    }
-    if (allowance.lastMinute >= allowance.perMinute) {
-      throw new HttpError(429, 'AI_RATE', 'Du skickar frågor väldigt snabbt. Vänta en minut och fortsätt sedan.');
-    }
-
-    const messageId = newId();
-    db.prepare('INSERT INTO chat_messages (id, user_id, role, content, area_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(messageId, user.id, 'user', message, area?.key ?? null, nowIso());
-    for (const attachment of attachments) {
-      db.prepare('INSERT OR IGNORE INTO chat_message_uploads (message_id, upload_id) VALUES (?, ?)').run(messageId, attachment.id);
-    }
-
-    // Poäng ges endast för rätta svar på frågor – att chatta ger inga poäng.
-    const reward = 0;
-
-    const context = db.prepare('SELECT role, content FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT ?').all(user.id, limits.maxHistory).reverse();
-    if (context.length && context[context.length - 1].role === 'user') context.pop();
-
-    const imageParts = [];
-    for (const attachment of attachments.filter((a) => IMAGE_KINDS.has(a.kind))) {
-      if (!attachment.file_path) continue;
-      const file = path.resolve(STORAGE_DIR, attachment.file_path);
-      if (!file.startsWith(`${STORAGE_DIR}${path.sep}`) || !fs.existsSync(file)) continue;
-      imageParts.push({
-        type: 'image_url',
-        image_url: { url: `data:${MIME_BY_KIND[attachment.kind] || attachment.mime};base64,${fs.readFileSync(file).toString('base64')}` },
-      });
-    }
-    const materialBudget = imageParts.length ? limits.imageMaterialChars : limits.materialChars;
-    const materialText = attachments
-      .filter((a) => a.text_content)
-      .map((a) => `--- ${a.name} ---\n${a.text_content.slice(0, 20_000)}`)
-      .join('\n\n')
-      .slice(0, materialBudget);
-
-    const prompt = [
-      { role: 'system', content: `${systemPrompt(profile, area)}${attachments.length ? ` Eleven har bifogat ${attachments.length} fil(er): ${attachments.map((a) => a.name).join(', ')}.` : ''}` },
-    ];
-    if (materialText) {
-      prompt.push({ role: 'system', content: `Material som eleven har bifogat. Använd det som primär källa och citera korta utdrag när det hjälper:\n\n${materialText}` });
-    }
-    prompt.push(...context.map((m) => ({ role: m.role, content: String(m.content).slice(0, limits.maxMessageChars) })));
-    prompt.push({
-      role: 'user',
-      content: imageParts.length ? [{ type: 'text', text: message }, ...imageParts] : message,
-    });
-
-    let reply;
+    const reservation = assertAiAllowance(user.id, learner);
     try {
-      reply = await chat(prompt, { maxTokens: 1200, hasImages: imageParts.length > 0 });
-    } catch (error) {
-      if (error instanceof AiError) {
-        throw new HttpError(error.status, error.code, error.message);
+      const messageId = newId();
+      db.prepare('INSERT INTO chat_messages (id, user_id, learner_kind, learner_id, role, content, area_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(messageId, user.id, learner.kind, learner.id, 'user', message, area?.key ?? null, nowIso());
+      for (const attachment of attachments) {
+        db.prepare('INSERT OR IGNORE INTO chat_message_uploads (message_id, upload_id) VALUES (?, ?)').run(messageId, attachment.id);
       }
-      throw error;
+
+      // Poäng ges endast för rätta svar på frågor – att chatta ger inga poäng.
+      const reward = 0;
+
+      const context = db.prepare('SELECT role, content FROM chat_messages WHERE learner_kind = ? AND learner_id = ? ORDER BY created_at DESC LIMIT ?').all(learner.kind, learner.id, limits.maxHistory).reverse();
+      if (context.length && context[context.length - 1].role === 'user') context.pop();
+
+      const imageParts = [];
+      for (const attachment of attachments.filter((a) => IMAGE_KINDS.has(a.kind))) {
+        if (!attachment.file_path) continue;
+        const file = path.resolve(STORAGE_DIR, attachment.file_path);
+        if (!file.startsWith(`${STORAGE_DIR}${path.sep}`) || !fs.existsSync(file)) continue;
+        imageParts.push({
+          type: 'image_url',
+          image_url: { url: `data:${MIME_BY_KIND[attachment.kind] || attachment.mime};base64,${fs.readFileSync(file).toString('base64')}` },
+        });
+      }
+      const materialBudget = imageParts.length ? limits.imageMaterialChars : limits.materialChars;
+      const materialText = attachments
+        .filter((a) => a.text_content)
+        .map((a) => `--- ${a.name} ---\n${a.text_content.slice(0, 20_000)}`)
+        .join('\n\n')
+        .slice(0, materialBudget);
+
+      const prompt = [
+        { role: 'system', content: `${systemPrompt(profile, area)}${attachments.length ? ` Eleven har bifogat ${attachments.length} fil(er): ${attachments.map((a) => a.name).join(', ')}.` : ''}` },
+      ];
+      if (materialText) {
+        prompt.push({ role: 'system', content: `Material som eleven har bifogat. Använd det som primär källa och citera korta utdrag när det hjälper:\n\n${materialText}` });
+      }
+      prompt.push(...context.map((m) => ({ role: m.role, content: String(m.content).slice(0, limits.maxMessageChars) })));
+      prompt.push({
+        role: 'user',
+        content: imageParts.length ? [{ type: 'text', text: message }, ...imageParts] : message,
+      });
+
+      let reply;
+      try {
+        reply = await chat(prompt, { maxTokens: 1200, hasImages: imageParts.length > 0 });
+      } catch (error) {
+        if (error instanceof AiError) {
+          throw new HttpError(error.status, error.code, error.message);
+        }
+        throw error;
+      }
+      // AI-anropet är den enda väntan mellan learner-upplösningen och svaret. Om
+      // barnprofilen raderades under tiden får svaret aldrig sparas.
+      assertLearnerActive(ctx, learner);
+      db.prepare('INSERT INTO chat_messages (id, user_id, learner_kind, learner_id, role, content, area_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(newId(), user.id, learner.kind, learner.id, 'assistant', reply, area?.key ?? null, nowIso());
+      // Svaret är sparat och räknas nu som använt. Släpp reservationen före
+      // kvoten rapporteras, annars räknas samma meddelande två gånger (raden +
+      // den ännu aktiva reservationen). finally nedan är idempotent.
+      releaseAiUsage(reservation.id);
+      return {
+        body: {
+          reply,
+          pointsAwarded: reward,
+          balance: learnerBalance(learner),
+          ai: aiStatus(),
+          allowance: aiAllowance(user.id, learner),
+          attachments: attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind })),
+        },
+      };
+    } finally {
+      releaseAiUsage(reservation.id);
     }
-    db.prepare('INSERT INTO chat_messages (id, user_id, role, content, area_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(newId(), user.id, 'assistant', reply, area?.key ?? null, nowIso());
-    return {
-      body: {
-        reply,
-        pointsAwarded: reward,
-        balance: balance(user.id),
-        ai: aiStatus(),
-        allowance: aiAllowance(user.id),
-        attachments: attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind })),
-      },
-    };
   },
 
   listUploads(ctx) {
@@ -1968,6 +2631,21 @@ const handlers = {
 
   async uploadMaterial(ctx) {
     const user = requireUser(ctx);
+    // M-03: takten och kvoten gäller per konto och kontrolleras innan filen
+    // tolkas eller skrivs. Utan dem kunde ett konto fylla disken med filer som
+    // var och en ligger under den enskilda storleksgränsen.
+    enforceAttempt(ctx, `upload:user:${user.id}`, {
+      limit: UPLOAD_LIMIT_PER_HOUR,
+      windowMs: 60 * 60_000,
+      message: 'För många uppladdningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const totals = uploadTotals(user.id);
+    if (totals.files >= UPLOAD_MAX_FILES) {
+      throw new HttpError(413, 'UPLOAD_QUOTA', `Du kan spara högst ${UPLOAD_MAX_FILES} filer. Radera något gammalt material först.`);
+    }
+    if (totals.bytes >= UPLOAD_MAX_BYTES) {
+      throw new HttpError(413, 'UPLOAD_QUOTA', `Ditt material får vara högst ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB. Radera något gammalt material först.`);
+    }
     const { name, mime, data } = ctx.body;
     if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'BAD_FILE', 'Filen saknar namn.');
     // Kontrolltecken (bland annat CR/LF) får aldrig hamna i namn eller headers.
@@ -1980,6 +2658,10 @@ const handlers = {
     const buffer = Buffer.from(data, 'base64');
     if (buffer.length > MAX_UPLOAD) throw new HttpError(413, 'TOO_LARGE', 'Filen är större än 15 MB.');
     if (buffer.length === 0) throw new HttpError(400, 'EMPTY_FILE', 'Filen är tom.');
+    // N-04: innehållet, inte bara namn/mime, avgör om filen får sparas.
+    if (!matchesFileSignature(kind, buffer)) {
+      throw new HttpError(415, 'BAD_TYPE', 'Filen innehåller inte den filtyp som anges. Kontrollera filen och försök igen.');
+    }
     const storedMime = MIME_BY_KIND[kind];
     const duplicate = db.prepare('SELECT id FROM uploads WHERE user_id = ? AND name = ? AND size = ?').get(user.id, cleanName, buffer.length);
     if (duplicate) throw new HttpError(409, 'DUPLICATE', 'Filen är redan uppladdad.');
@@ -1988,19 +2670,40 @@ const handlers = {
     if (!IMAGE_KINDS.has(kind)) {
       try {
         extracted = await extractDocument(buffer, kind);
-      } catch {
+      } catch (error) {
+        // Tolkningen kan vara tillfälligt otillgänglig (fullt, timeout eller
+        // saknad worker). Det är ett serverfel som går att försöka igen, inte
+        // ett fel på filen – och ska därför inte rapporteras som 422.
+        const reason = String(error?.message || '');
+        if (reason === 'EXTRACT_BUSY' || reason === 'EXTRACT_TIMEOUT' || reason === 'EXTRACT_WORKER_MISSING' || reason.startsWith('EXTRACT_WORKER_EXIT')) {
+          ctx.res.setHeader('Retry-After', '30');
+          throw new HttpError(503, 'EXTRACT_UNAVAILABLE', 'Dokumenttolkningen är tillfälligt upptagen. Försök igen om en stund eller ladda upp en bild.');
+        }
         throw new HttpError(422, 'EXTRACT_FAILED', `Kunde inte läsa "${cleanName.slice(0, 80)}". Kontrollera att filen inte är skadad eller lösenordsskyddad.`);
       }
     }
     const text = extracted.text ? extracted.text.slice(0, 200_000) : null;
+    // Dokumenttolkningen kan ta tid. Har kontot raderats under tiden får filen
+    // inte sparas – kontrollen ger 401 i stället för ett databasfel.
+    assertUserActive(ctx);
     const hash = crypto.createHash('sha256').update(buffer).digest('hex');
     const id = newId();
     const storedName = `${id}.${EXT_KINDS.has(ext) ? (ext === 'jpeg' ? 'jpg' : ext) : kind}`;
     const filePath = path.join(user.id, storedName);
-    fs.mkdirSync(path.join(STORAGE_DIR, user.id), { recursive: true });
-    fs.writeFileSync(path.join(STORAGE_DIR, filePath), buffer);
-    db.prepare('INSERT INTO uploads (id, user_id, name, mime, kind, size, text_content, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, user.id, cleanName, storedMime, kind, buffer.length, text, filePath, nowIso());
+    // Kvoten prövas en gång till i samma transaktion som raden skrivs, så att
+    // två samtidiga uppladdningar inte båda kan ta den sista lediga platsen.
+    const stored = withTransaction(() => {
+      const current = uploadTotals(user.id);
+      if (current.files + 1 > UPLOAD_MAX_FILES || current.bytes + buffer.length > UPLOAD_MAX_BYTES) return false;
+      fs.mkdirSync(path.join(STORAGE_DIR, user.id), { recursive: true });
+      fs.writeFileSync(path.join(STORAGE_DIR, filePath), buffer);
+      db.prepare('INSERT INTO uploads (id, user_id, name, mime, kind, size, text_content, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, user.id, cleanName, storedMime, kind, buffer.length, text, filePath, nowIso());
+      return true;
+    });
+    if (!stored) {
+      throw new HttpError(413, 'UPLOAD_QUOTA', `Ditt material får vara högst ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB och ${UPLOAD_MAX_FILES} filer. Radera något gammalt material först.`);
+    }
 
     // Uppladdning ger inga poäng – poäng kommer endast från rätta svar.
     const reward = 0;
@@ -2039,33 +2742,40 @@ const handlers = {
 
   async materialQuestions(ctx) {
     const user = requireUser(ctx);
-    const upload = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(ctx.params.id, user.id);
-    if (!upload) throw new HttpError(404, 'NO_UPLOAD', 'Materialet hittades inte.');
-    if (!upload.text_content) {
-      throw new HttpError(422, 'NO_TEXT', 'Materialet innehåller ingen läsbar text. Ladda upp en textbaserad fil, eller bifoga bilden i chatten och ställ frågan där.');
-    }
-    const profile = getProfile(user.id);
-    const limits = aiLimits();
-    const prompt = [
-      { role: 'system', content: `${systemPrompt(profile, null)} Du ska skapa exakt fem flervalsfrågor (fyra alternativ) som bara bygger på det material eleven laddat upp. Svara ENDAST med JSON i formatet {"questions":[{"prompt":"...","options":["..","..","..",".."],"correctIndex":0,"explanation":"..."}]}.` },
-      { role: 'user', content: `Materialet "${upload.name}":\n\n${upload.text_content.slice(0, limits.materialChars)}` },
-    ];
-    let raw;
+    // M-04: frågesetet är ett AI-svar och räknas i samma kvot som chatten.
+    const reservation = assertAiAllowance(user.id);
     try {
-      raw = await chat(prompt, { temperature: 0.2, maxTokens: 1600, hasImages: false });
-    } catch (error) {
-      if (error instanceof AiError) throw new HttpError(error.status, error.code, error.message);
-      throw error;
+      const upload = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(ctx.params.id, user.id);
+      if (!upload) throw new HttpError(404, 'NO_UPLOAD', 'Materialet hittades inte.');
+      if (!upload.text_content) {
+        throw new HttpError(422, 'NO_TEXT', 'Materialet innehåller ingen läsbar text. Ladda upp en textbaserad fil, eller bifoga bilden i chatten och ställ frågan där.');
+      }
+      const profile = getProfile(user.id);
+      const limits = aiLimits();
+      const prompt = [
+        { role: 'system', content: `${systemPrompt(profile, null)} Du ska skapa exakt fem flervalsfrågor (fyra alternativ) som bara bygger på det material eleven laddat upp. Svara ENDAST med JSON i formatet {"questions":[{"prompt":"...","options":["..","..","..",".."],"correctIndex":0,"explanation":"..."}]}.` },
+        { role: 'user', content: `Materialet "${upload.name}":\n\n${upload.text_content.slice(0, limits.materialChars)}` },
+      ];
+      let raw;
+      try {
+        raw = await chat(prompt, { temperature: 0.2, maxTokens: 1600, hasImages: false });
+      } catch (error) {
+        if (error instanceof AiError) throw new HttpError(error.status, error.code, error.message);
+        throw error;
+      }
+      const parsed = parseQuestions(raw);
+      if (!parsed) throw new HttpError(502, 'AI_BAD_JSON', 'AI:n kunde inte skapa frågor från materialet. Försök igen.');
+      assertUserActive(ctx);
+      const id = newId();
+      db.prepare('INSERT INTO material_question_sets (id, user_id, upload_id, area_key, questions, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, user.id, upload.id, ctx.body?.key ?? null, JSON.stringify(parsed), nowIso());
+      return {
+        status: 201,
+        body: { id, questions: parsed.map((q) => ({ id: q.id, prompt: q.prompt, options: q.options })) },
+      };
+    } finally {
+      releaseAiUsage(reservation.id);
     }
-    const parsed = parseQuestions(raw);
-    if (!parsed) throw new HttpError(502, 'AI_BAD_JSON', 'AI:n kunde inte skapa frågor från materialet. Försök igen.');
-    const id = newId();
-    db.prepare('INSERT INTO material_question_sets (id, user_id, upload_id, area_key, questions, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, user.id, upload.id, ctx.body?.key ?? null, JSON.stringify(parsed), nowIso());
-    return {
-      status: 201,
-      body: { id, questions: parsed.map((q) => ({ id: q.id, prompt: q.prompt, options: q.options })) },
-    };
   },
 
   submitMaterialQuestions(ctx) {
@@ -2104,6 +2814,11 @@ const handlers = {
 
   subscription(ctx) {
     const user = requireUser(ctx);
+    // Ordrar, fakturainstruktioner, bankgiro, Swish och betalningsreferenser är
+    // förälderns uppgifter. Ett barn i barnläget får dem aldrig.
+    if (activeChild(ctx)) {
+      throw new HttpError(403, 'CHILD_MODE', 'Betalning och ordrar hanteras av en vuxen. Växla till vuxens konto för att se dem.');
+    }
     return {
       body: {
         subscription: subscriptionFor(user.id),
@@ -2130,30 +2845,72 @@ const handlers = {
         'Kortbetalningar är inte aktiverade i den här installationen. Lägg till STRIPE_SECRET_KEY som projektets hemlighet – eller välj faktura och få en betalningsreferens direkt.',
       );
     }
-    // En ny order varje gång; gamla obetalda ordrar städas bort nedan.
-    for (const old of pendingOrders(user.id)) cancelOrder(old.id, user.id);
+    // Varje försök skapar en order och, vid kortbetalning, en Checkout-session
+    // hos Stripe. Gränsen skyddar Stripe-kvoten och databasen och gäller per
+    // konto – inte per IP – så att en delad skola inte stänger ute varandra.
+    enforceAttempt(ctx, `checkout:user:${user.id}`, {
+      limit: CHECKOUT_LIMIT,
+      windowMs: checkoutWindowMs(),
+      message: 'För många betalningsförsök. Vänta {seconds} sekunder och försök igen.',
+    });
+    // En ny order varje gång, men äldre obetalda ordrar avbryts inte: en
+    // Stripe-session som kunden fortfarande har öppen kan betalas senare och
+    // måste då ge Premium. Ordrar vars giltighetstid passerat markeras som
+    // utgångna i stället för att raderas.
+    expireStaleOrders(user.id);
+    // Returadressen byggs aldrig från Host-headern, som klienten kontrollerar.
+    const origin = method === 'stripe' ? publicBaseUrl() : null;
+    if (method === 'stripe' && !origin) {
+      throw new HttpError(503, 'ORIGIN_NOT_CONFIGURED', 'Betalningar kräver APP_ORIGIN i den här installationen.');
+    }
     const order = createOrder(user.id, plan.id, method);
     if (method === 'invoice') {
       return { status: 201, body: { order, invoice: invoiceInstructions(), plan: planSummary(plan), payment: { method: 'invoice' } } };
     }
-    const origin = (() => {
-      const header = ctx.req.headers.origin;
-      if (header) return header.replace(/\/$/, '');
-      return `http://${ctx.req.headers.host || 'localhost'}`;
-    })();
+    let session;
     try {
-      const session = await stripeCheckout(user.id, plan.id, origin, user.email, order.id);
-      db.prepare('UPDATE payment_orders SET provider_ref = ? WHERE id = ?').run(session.id, order.id);
-      return { body: { url: session.url, sessionId: session.id, plan: planSummary(plan), order: orderPayloadById(order.id) } };
+      session = await stripeCheckout(user.id, plan.id, origin, user.email, order.id);
     } catch (error) {
       console.error('Stripe checkout:', error.message);
       cancelOrder(order.id, user.id);
       throw new HttpError(502, 'PAYMENT_ERROR', 'Betalningssteget kunde inte öppnas. Försök igen om en stund.');
     }
+    // Mellan Stripe-anropet och skrivningen kan kontot ha raderats eller
+    // sessionen gått ut. Sessionen finns då bara hos Stripe och måste avbrytas
+    // där; en lokal SQLite-transaktion kan aldrig rulla tillbaka ett externt
+    // betalsteg.
+    try {
+      assertUserActive(ctx);
+    } catch (error) {
+      await compensateCheckoutSession(session.id);
+      cancelOrder(order.id);
+      throw error;
+    }
+    try {
+      // Skrivningen kräver fortfarande att ordern tillhör samma konto. Om kontot
+      // raderades under väntan blir user_id NULL och uppdateringen träffar inga
+      // rader, även om en annan process hann emellan.
+      const saved = db.prepare('UPDATE payment_orders SET provider_ref = ? WHERE id = ? AND user_id = ?')
+        .run(session.id, order.id, user.id);
+      if (!saved.changes) {
+        await compensateCheckoutSession(session.id);
+        cancelOrder(order.id);
+        throw new HttpError(409, 'ORDER_GONE', 'Ordern är inte längre aktiv. Ingen betalning har genomförts.');
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      await compensateCheckoutSession(session.id);
+      cancelOrder(order.id);
+      console.error('Stripe checkout: sessionen kunde inte sparas:', error.message);
+      throw new HttpError(502, 'PAYMENT_ERROR', 'Betalningssteget kunde inte slutföras. Försök igen om en stund.');
+    }
+    return { body: { url: session.url, sessionId: session.id, plan: planSummary(plan), order: orderPayloadById(order.id) } };
   },
 
   orders(ctx) {
     const user = requireUser(ctx);
+    // Utgångna ordrar visas som utgångna i stället för att ligga kvar som väntande.
+    expireStaleOrders(user.id);
     return { body: { orders: userOrders(user.id), invoice: invoiceInstructions(), paymentsConfigured: paymentsConfigured() } };
   },
 
@@ -2166,11 +2923,30 @@ const handlers = {
 
   async subscriptionConfirm(ctx) {
     const user = requireUser(ctx);
+    // M-05: varje bekräftelse gör ett Stripe-anrop med timeout. Utan gräns kan
+    // ett inloggat konto tära på Stripe-kvoten med många samtidiga förfrågningar.
+    enforceAttempt(ctx, `confirm:user:${user.id}`, {
+      limit: 10,
+      windowMs: 10 * 60_000,
+      message: 'För många bekräftelser. Vänta {seconds} sekunder och försök igen.',
+    });
     if (!paymentsConfigured()) throw new HttpError(503, 'PAYMENTS_NOT_CONFIGURED', 'Betalningar är inte aktiverade ännu.');
     try {
-      const result = await stripeConfirm(user.id, String(ctx.body.sessionId ?? ''));
+      const result = await stripeConfirm(user.id, String(ctx.body.sessionId ?? ''), {
+        // Körs efter Stripe-anropet och före varje lokal skrivning: ett konto som
+        // raderats eller en session som gått ut under väntan får inte aktivera
+        // Premium efteråt.
+        beforeLocalWrite: () => assertUserActive(ctx),
+      });
       return { body: { ...result, paymentsConfigured: true } };
     } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (error?.code === 'PAYMENT_VERIFICATION_PENDING') {
+        // En tidigare återbetalning/tvist kunde inte verifieras mot Stripe.
+        // Ingen Premium har aktiverats; kunden kan försöka igen.
+        throw new HttpError(503, 'PAYMENT_VERIFICATION_PENDING',
+          'Betalningen kunde inte verifieras mot Stripe just nu. Försök igen om en stund – ingen Premium har aktiverats.');
+      }
       console.error('Stripe confirm:', error.message);
       throw new HttpError(502, 'PAYMENT_ERROR', 'Betalningen kunde inte bekräftas. Kontakta support om beloppet har dragits.');
     }
@@ -2178,7 +2954,15 @@ const handlers = {
 
   redeemCode(ctx) {
     const user = requireUser(ctx);
+    // Koder är korta nog att gissa sig igenom; varje konto får bara ett fåtal
+    // försök per kvart. Gränsen gäller även felaktiga koder.
+    enforceAttempt(ctx, `redeem:user:${user.id}`, {
+      limit: 10,
+      windowMs: 15 * 60_000,
+      message: 'För många aktiveringsförsök. Vänta {seconds} sekunder och försök igen.',
+    });
     const result = redeemPremiumCode(user.id, ctx.body.code);
+    if (result.ok) drainOutbox();
     if (!result.ok) {
       throw new HttpError(
         400,
@@ -2260,7 +3044,7 @@ const handlers = {
     const answers = Array.isArray(ctx.body.answers) ? ctx.body.answers.slice(0, 20) : [];
     if (!answers.length) throw new HttpError(400, 'BAD_ANSWERS', 'Svaren saknas.');
     let points = 0;
-    const results = answers.map((entry) => {
+    const results = withTransaction(() => answers.map((entry) => {
       const question = lookup.get(String(entry?.key ?? ''));
       if (!question) return null;
       const answer = Number.isInteger(entry.answer) ? entry.answer : -1;
@@ -2277,7 +3061,7 @@ const handlers = {
         explanation: question.explanation, optionExplanations: question.optionExplanations ?? [],
         pointsAwarded: reward.points,
       };
-    }).filter(Boolean);
+    }).filter(Boolean));
     return { body: { results, pointsAwarded: points, balance: learnerBalance(learner) } };
   },
 
@@ -2288,13 +3072,17 @@ const handlers = {
     requirePremium(ctx);
     const profile = profileFor(ctx);
     const mode = profile.track === 'gym' ? 'gym' : 'grund';
-    const grades = mode === 'grund'
-      ? lgr22.grades.map((grade) => ({ id: String(grade.grade), name: grade.label }))
-      : [];
     const requestedGrade = String(ctx.query.get('grade') ?? '');
+    // En barnprofil får bara välja sin egen årskurs; query-parametern kan
+    // aldrig öppna en annan årskurs.
     const grade = mode === 'grund'
-      ? (/^[1-9]$/.test(requestedGrade) ? requestedGrade : profile.scope)
+      ? (profile.child ? String(profile.child.grade) : (/^[1-9]$/.test(requestedGrade) ? requestedGrade : profile.scope))
       : null;
+    const grades = mode === 'grund'
+      ? lgr22.grades
+        .filter((item) => !profile.child || String(item.grade) === grade)
+        .map((item) => ({ id: String(item.grade), name: item.label }))
+      : [];
     const subjects = mode === 'grund' ? grundQuizSubjects(grade) : gymQuizSubjects(profile);
     const base = {
       premium: true,
@@ -2389,7 +3177,9 @@ const handlers = {
         title = `Hela ${chosen.name} ${chosen.levelName}`;
       }
     } else {
-      const grade = /^[1-9]$/.test(String(ctx.body.grade ?? '')) ? String(ctx.body.grade) : profile.scope;
+      const grade = profile.child
+        ? String(profile.child.grade)
+        : (/^[1-9]$/.test(String(ctx.body.grade ?? '')) ? String(ctx.body.grade) : profile.scope);
       const subjectId = String(ctx.body.subject ?? '');
       const subjectDef = getSubjects('grund', grade).find((subject) => subject.id === subjectId);
       if (!subjectDef) throw new HttpError(400, 'BAD_SUBJECT', 'Välj ett ämne som finns i årskursen.');
@@ -2544,7 +3334,7 @@ const handlers = {
   getExam(ctx) {
     const user = requireUser(ctx);
     requirePremium(ctx);
-    const attempt = db.prepare('SELECT * FROM exam_attempts WHERE id = ? AND owner_user_id = ?').get(ctx.params.id, user.id);
+    const attempt = examAttemptFor(ctx);
     if (!attempt) throw new HttpError(404, 'NO_EXAM', 'Provet hittades inte.');
     const questions = JSON.parse(attempt.questions);
     const elapsed = Math.floor((Date.now() - new Date(attempt.started_at).getTime()) / 1000);
@@ -2570,7 +3360,7 @@ const handlers = {
   saveExam(ctx) {
     const user = requireUser(ctx);
     requirePremium(ctx);
-    const attempt = db.prepare('SELECT * FROM exam_attempts WHERE id = ? AND owner_user_id = ?').get(ctx.params.id, user.id);
+    const attempt = examAttemptFor(ctx);
     if (!attempt) throw new HttpError(404, 'NO_EXAM', 'Provet hittades inte.');
     if (attempt.submitted_at) throw new HttpError(409, 'ALREADY_SUBMITTED', 'Provet är redan inlämnat.');
     const answers = Array.isArray(ctx.body.answers) ? ctx.body.answers : [];
@@ -2582,7 +3372,7 @@ const handlers = {
   submitExam(ctx) {
     const user = requireUser(ctx);
     requirePremium(ctx);
-    const attempt = db.prepare('SELECT * FROM exam_attempts WHERE id = ? AND owner_user_id = ?').get(ctx.params.id, user.id);
+    const attempt = examAttemptFor(ctx);
     if (!attempt) throw new HttpError(404, 'NO_EXAM', 'Provet hittades inte.');
     if (attempt.submitted_at) throw new HttpError(409, 'ALREADY_SUBMITTED', 'Provet är redan inlämnat.');
     const questions = JSON.parse(attempt.questions);
@@ -2596,9 +3386,14 @@ const handlers = {
     const learner = attempt.learner_kind === 'child'
       ? childLearner(attempt.learner_id)
       : userLearner(attempt.owner_user_id);
-    const result = gradeExam(attempt, answers, { learner, ownerUserId: user.id });
-    db.prepare(`UPDATE exam_attempts SET answers = ?, score = ?, points_awarded = ?, submitted_at = ?, auto_submitted = ? WHERE id = ?`)
-      .run(JSON.stringify(answers), result.correct, result.pointsAwarded, nowIso(), expired ? 1 : 0, attempt.id);
+    // Proven rättas och sparas som en enhet: antingen finns alla försök,
+    // belöningar och provradens resultat, eller ingenting.
+    const result = withTransaction(() => {
+      const graded = gradeExam(attempt, answers, { learner, ownerUserId: user.id });
+      db.prepare(`UPDATE exam_attempts SET answers = ?, score = ?, points_awarded = ?, submitted_at = ?, auto_submitted = ? WHERE id = ?`)
+        .run(JSON.stringify(answers), graded.correct, graded.pointsAwarded, nowIso(), expired ? 1 : 0, attempt.id);
+      return graded;
+    });
     return {
       body: {
         result: { ...result, autoSubmitted: expired, minutesUsed: Math.round(elapsed / 60) },
@@ -2610,9 +3405,10 @@ const handlers = {
   // ------------------------------------------------------------ studieplan
 
   studyPlan(ctx) {
-    const user = requireUser(ctx);
+    requireUser(ctx);
     requirePremium(ctx);
-    const row = db.prepare('SELECT * FROM study_plans WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1').get(user.id);
+    const learner = learnerFor(ctx);
+    const row = db.prepare('SELECT * FROM study_plans WHERE learner_kind = ? AND learner_id = ? ORDER BY updated_at DESC LIMIT 1').get(learner.kind, learner.id);
     return {
       body: {
         plan: row ? { id: row.id, source: row.source, updatedAt: row.updated_at, ...JSON.parse(row.plan) } : null,
@@ -2633,25 +3429,44 @@ const handlers = {
     };
     let plan = buildPlan({ profile, stats, ...settings });
     let source = 'regel';
-    if (aiConfigured()) {
-      try {
-        const prompt = [
-          { role: 'system', content: 'Du är StudyRewards studieplanerare för svenska elever. Svara ENDAST med JSON: {"summary":"...","goal":"...","focus":[{"subject":"...","area":"...","why":"..."}],"week":[{"day":"Måndag","minutes":30,"focus":"...","area":"...","tasks":["...","..."]}],"nextStep":"..."}. Planen ska vara realistisk, uppmuntrande och bygga på statistiken.' },
-          { role: 'user', content: JSON.stringify({ elev: { arskurs: profile.scope, program: profile.program ?? null, namn: ctx.user.display_name ?? null }, mal: settings.goal, tidPerDag: settings.minutesPerDay, dagarPerVecka: settings.daysPerWeek, provdatum: settings.examDate, statistik: { procent: stats.percent, besvarade: stats.answered, svagast: stats.weakest, starkast: stats.strongest } }) },
-        ];
-        const raw = await chat(prompt, { temperature: 0.3, maxTokens: 1400 });
-        const parsed = parseStudyPlan(raw, plan);
-        if (parsed) { plan = parsed; source = 'ai'; }
-      } catch (error) {
-        console.error('Studieplan AI:', error.message);
+    // H3.6.18: studieplanen är ett AI-svar och använder samma kvot och samma
+    // atomiska reservation som chatten och frågeseten. Reservationen tas först
+    // när AI faktiskt är konfigurerat, så en regelbaserad plan kostar inget.
+    let reservation = null;
+    try {
+      if (aiConfigured()) {
+        reservation = assertAiAllowance(user.id, learner);
+        try {
+          const prompt = [
+            { role: 'system', content: 'Du är StudyRewards studieplanerare för svenska elever. Svara ENDAST med JSON: {"summary":"...","goal":"...","focus":[{"subject":"...","area":"...","why":"..."}],"week":[{"day":"Måndag","minutes":30,"focus":"...","area":"...","tasks":["...","..."]}],"nextStep":"..."}. Planen ska vara realistisk, uppmuntrande och bygga på statistiken.' },
+            { role: 'user', content: JSON.stringify({ elev: { arskurs: profile.scope, program: profile.program ?? null, namn: learner.child?.name ?? ctx.user.display_name ?? null }, mal: settings.goal, tidPerDag: settings.minutesPerDay, dagarPerVecka: settings.daysPerWeek, provdatum: settings.examDate, statistik: { procent: stats.percent, besvarade: stats.answered, svagast: stats.weakest, starkast: stats.strongest } }) },
+          ];
+          const raw = await chat(prompt, { temperature: 0.3, maxTokens: 1400 });
+          const parsed = parseStudyPlan(raw, plan);
+          if (parsed) { plan = parsed; source = 'ai'; }
+        } catch (error) {
+          console.error('Studieplan AI:', error.message);
+        }
       }
+      // Samma kontroll som i sendChat: AI-anropet är den enda väntan före den
+      // här skrivningen.
+      assertLearnerActive(ctx, learner);
+      const id = newId();
+      const ts = nowIso();
+      // Planen och reservationen skrivs i samma transaktion. Kvoten ser därför
+      // aldrig både planraden och reservationen (ingen dubbelräkning), och ett
+      // avbrutet sparande lämnar ingen förbrukad kvot. Ett misslyckat AI-anrop
+      // behåller source='regel' och drar därför ingen kvot.
+      withTransaction(() => {
+        db.prepare(`INSERT INTO study_plans (id, user_id, learner_kind, learner_id, goal, minutes_per_day, days_per_week, next_exam_date, plan, source, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, user.id, learner.kind, learner.id, settings.goal, plan.minutesPerDay, plan.daysPerWeek, settings.examDate, JSON.stringify({ ...plan, source, updatedAt: ts }), source, ts, ts);
+        if (reservation) releaseAiUsage(reservation.id);
+      });
+      return { status: 201, body: { plan: { id, ...plan, source, updatedAt: ts } } };
+    } finally {
+      if (reservation) releaseAiUsage(reservation.id);
     }
-    const id = newId();
-    const ts = nowIso();
-    db.prepare(`INSERT INTO study_plans (id, user_id, goal, minutes_per_day, days_per_week, next_exam_date, plan, source, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, user.id, settings.goal, plan.minutesPerDay, plan.daysPerWeek, settings.examDate, JSON.stringify({ ...plan, source, updatedAt: ts }), source, ts, ts);
-    return { status: 201, body: { plan: { id, ...plan, source, updatedAt: ts } } };
   },
 
   // ------------------------------------------------------------ utveckling
@@ -2731,21 +3546,65 @@ const handlers = {
     const user = requireParentMode(ctx);
     const child = db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?').get(ctx.params.id, user.id);
     if (!child) throw new HttpError(404, 'NO_CHILD', 'Barnprofilen hittades inte.');
-    db.prepare('DELETE FROM children WHERE id = ?').run(child.id);
-    db.prepare('UPDATE sessions SET active_child_id = NULL WHERE active_child_id = ?').run(child.id);
+    // Tabeller som lagrar elevens egna aktiviteter via learner-kolumnerna.
+    const learnerTables = ['chat_messages', 'study_sessions', 'study_plans', 'quiz_attempts',
+      'exam_attempts', 'progress', 'theory_progress', 'question_attempts', 'question_rewards'];
+    // Hela raderingen är en transaktion: antingen försvinner profilen med alla
+    // sina aktiviteter, eller så ändras ingenting.
+    db.exec('BEGIN');
+    try {
+      // Sessioner som sitter i barnläget avslutas i stället för att släppas
+      // tillbaka till föräldern. Den gamla token blir ogiltig direkt, så en
+      // kvarglömd flik kan aldrig fortsätta som förälder.
+      db.prepare('DELETE FROM sessions WHERE active_child_id = ?').run(child.id);
+      for (const table of learnerTables) {
+        db.prepare(`DELETE FROM ${table} WHERE learner_kind = 'child' AND learner_id = ?`).run(child.id);
+      }
+      // Barnets egna belöningar, begäranden och poäng. Andra barns rader och
+      // förälderns egna uppgifter rörs inte.
+      db.prepare('DELETE FROM child_reward_requests WHERE child_id = ?').run(child.id);
+      db.prepare('DELETE FROM child_rewards WHERE child_id = ?').run(child.id);
+      db.prepare('DELETE FROM child_points_ledger WHERE child_id = ?').run(child.id);
+      db.prepare('DELETE FROM children WHERE id = ? AND parent_user_id = ?').run(child.id, user.id);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+      throw error;
+    }
+    // Först när raderingen är committad får WAL trunkeras. Datat är då redan
+    // borta logiskt; checkpointen tar bort sidorna ur WAL-filen också. Är
+    // databasen upptagen skjuts städningen upp utan att raderingen påverkas.
+    walCheckpoint('radering av barnprofil');
     return { body: { ok: true } };
   },
 
   activeChild(ctx) {
     const user = requireUser(ctx);
+    const current = activeChild(ctx);
     const childId = ctx.body.childId ? String(ctx.body.childId) : null;
     // Ett barn får lämna sin profil men inte byta till en syskons profil.
-    if (childId && activeChild(ctx)) {
+    if (childId && current) {
       throw new HttpError(403, 'CHILD_MODE', 'Byt till vuxens konto för att välja en annan barnprofil.');
     }
     if (childId) {
       const child = db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?').get(childId, user.id);
       if (!child) throw new HttpError(404, 'NO_CHILD', 'Barnprofilen hittades inte.');
+    }
+    // Att lämna barnläget ger full tillgång till föräldrakontot. Den som sitter
+    // i barnläget måste därför bekräfta med förälderns lösenord, kontrollerat på
+    // servern och med spärr mot upprepade gissningar.
+    if (!childId && current) {
+      const key = `child-exit:user:${user.id}`;
+      guardLocked(ctx, key, 'För många försök att lämna barnläget. Vänta {seconds} sekunder och försök igen.');
+      const password = typeof ctx.body.password === 'string' ? ctx.body.password : '';
+      if (!password) {
+        throw new HttpError(400, 'PASSWORD_REQUIRED', 'Bekräfta med förälderns lösenord för att lämna barnläget.');
+      }
+      if (!verifyUserPassword(user.id, password)) {
+        recordFailure(key, { limit: 5, windowMs: 15 * 60_000 });
+        throw new HttpError(401, 'BAD_PASSWORD', 'Lösenordet stämmer inte.');
+      }
+      resetLimit(key);
     }
     if (!ctx.token) throw new HttpError(401, 'UNAUTHENTICATED', 'Sessionen hittades inte.');
     // Privilegiekontexten ändras: ny sessionstoken så att den gamla inte kan
@@ -2850,9 +3709,19 @@ const handlers = {
   },
 
   markOrderPaidHandler(ctx) {
-    requireAdmin(ctx);
+    const admin = requireAdmin(ctx);
+    // H3.6.8 (A2): samma skyddsnivå som de andra adminåtgärderna på ordrar.
+    // Gränsen är generös och påverkar inte en normal arbetsdag.
+    enforceAttempt(ctx, `admin:order-paid:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
     try {
-      const result = markOrderPaid(ctx.params.id, { note: String(ctx.body.note ?? '').slice(0, 200) || 'Betalning bekräftad av administratör' });
+      const result = markOrderPaid(ctx.params.id, {
+        note: String(ctx.body.note ?? '').slice(0, 200) || 'Betalning bekräftad av administratör',
+        adminActorId: admin.id,
+      });
+      drainOutbox();
       return { body: { order: result.order, already: result.already } };
     } catch (error) {
       if (error.code === 'ORDER_NOT_FOUND') throw new HttpError(404, 'NO_ORDER', 'Ordern hittades inte.');
@@ -2865,6 +3734,624 @@ const handlers = {
     const order = cancelOrder(ctx.params.id);
     if (!order) throw new HttpError(404, 'NO_ORDER', 'Ordern hittades inte.');
     return { body: { order } };
+  },
+
+  /**
+   * H3.6: ändrar Premium för exakt den period som hör till en order. Används
+   * när Stripe inte kan nås eller när en avvikelse saknar egen periodkoppling.
+   * Åtgärden rör aldrig betalningen, återbetalningen eller Stripes data – bara
+   * appens åtkomst – och sparas append-only i payment_admin_actions.
+   */
+  adminOrderPremium(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:order-premium:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const order = orderById(ctx.params.id);
+    if (!order) throw new HttpError(404, 'NO_ORDER', 'Ordern hittades inte.');
+    const requested = ctx.body.subscriptionId ? String(ctx.body.subscriptionId) : null;
+    const action = String(ctx.body.action ?? '').trim().toLowerCase();
+    if (!['revoke', 'pause', 'resume'].includes(action)) {
+      throw new HttpError(400, 'BAD_ACTION', 'Ange revoke, pause eller resume.');
+    }
+    const reason = String(ctx.body.reason ?? '').trim().slice(0, 300);
+    if (!reason) throw new HttpError(400, 'REASON_REQUIRED', 'Ange varför Premium ändras.');
+    const target = { revoke: 'revoked', pause: 'paused', resume: 'active' }[action];
+    const allowedFrom = { revoke: ['active', 'paused'], pause: ['active'], resume: ['paused'] }[action];
+    let premium;
+    let confirmed;
+    let blocked = false;
+    // H3.6.2: perioden läses om inuti transaktionen. BEGIN IMMEDIATE gör att
+    // två samtidiga adminåtgärder körs efter varandra, så den andra ser den
+    // första åtgärdens status i stället för ett värde som lästes före den.
+    // Granskningsraden skrivs bara när statusen faktiskt ändras, och
+    // from_status kommer från raden som lästes i transaktionen.
+    withTransaction(() => {
+      const current = subscriptionForOrder(order.id);
+      if (!current) {
+        throw new HttpError(409, 'NO_SUBSCRIPTION', 'Ordern har ingen period att ändra.');
+      }
+      if (requested && requested !== current.id) {
+        throw new HttpError(409, 'SUBSCRIPTION_MISMATCH', 'Perioden hör inte till ordern.');
+      }
+      confirmed = current;
+      if (current.status === target) {
+        // Idempotent: samma åtgärd en gång till ger samma svar, ingen ny rad och
+        // ingen ny utgående händelse.
+        premium = { action, already: true, status: current.status };
+        return;
+      }
+      if (!allowedFrom.includes(current.status)) {
+        throw new HttpError(409, 'INVALID_TRANSITION',
+          `Perioden är ${current.status} och kan inte ändras till ${target}.`);
+      }
+      const note = `Premium ${target}: ${reason}`.slice(0, 300);
+      const updated = action === 'revoke' ? revokeSubscription(current.id, note)
+        : action === 'pause' ? pauseSubscription(current.id, note)
+        : resumeSubscription(current.id, note);
+      blocked = updated?.resumeBlocked === 'EXPIRED';
+      // Radens verkliga status efter åtgärden, inte det efterfrågade målet.
+      const actualStatus = updated?.status ?? current.status;
+      const auditReason = blocked
+        ? `${reason} Avvisad: perioden har gått ut.`.slice(0, 300)
+        : reason;
+      // En avvisad återupptagning lämnar perioden pausad: den sparas som en
+      // avvisningsrad (från = till), aldrig som en övergång. En riktig
+      // övergång kräver att statusen faktiskt ändrades.
+      if (blocked || actualStatus !== current.status) {
+        db.prepare(`INSERT INTO payment_admin_actions
+          (id, order_id, subscription_id, incident_event_id, action, from_status, to_status, reason, actor_user_id, created_at)
+          VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`).run(
+          newId(), order.id, current.id,
+          blocked ? 'premium-resume-rejected' : `premium-${action}`,
+          current.status, actualStatus, auditReason, admin.id, nowIso(),
+        );
+      }
+      premium = { action, already: false, status: actualStatus };
+    });
+    if (blocked) {
+      throw new HttpError(409, 'SUBSCRIPTION_EXPIRED',
+        'Perioden har gått ut och kan inte återupptas. Skapa en ny period i stället.');
+    }
+    if (!premium.already) drainOutbox();
+    return {
+      body: {
+        order: { id: order.id, reference: order.reference },
+        subscription: { id: confirmed.id, status: premium.status },
+        premium,
+      },
+    };
+  },
+
+  /**
+   * H3.6: bevis som ännu inte hör till en order, med könstatus. Bara belopp,
+   * tider, orsaker och orderreferenser – aldrig e-post, kortdata eller rå
+   * payload.
+   */
+  adminPaymentEvidence(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:evidence:list:${admin.id}`, {
+      limit: 120, windowMs: 15 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const rawLimit = Number(ctx.query.get('limit') ?? 20);
+    const rawOffset = Number(ctx.query.get('offset') ?? 0);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20;
+    const offset = Number.isFinite(rawOffset) ? Math.min(10_000, Math.max(0, Math.floor(rawOffset))) : 0;
+    return {
+      body: {
+        ...paymentEvidenceList({ limit, offset }),
+        reconciliation: { ...reconciliationSummary(), enabled: reconciliationEnabled() },
+        paymentsConfigured: paymentsConfigured(),
+      },
+    };
+  },
+
+  /** Kör en begränsad mutabakatomgång manuellt. Kräver Stripe-nyckel. */
+  async adminRunReconciliation(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:reconciliation:run:${admin.id}`, {
+      limit: 10, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    if (!paymentsConfigured()) {
+      throw new HttpError(503, 'PAYMENTS_NOT_CONFIGURED', 'Stripe är inte konfigurerat i den här installationen.');
+    }
+    const rawLimit = Number(ctx.body.limit ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.min(20, Math.max(1, Math.floor(rawLimit))) : 20;
+    const summary = await runReconciliationTick({ limit, actorUserId: admin.id });
+    return {
+      body: {
+        reconciliation: summary,
+        status: { ...reconciliationSummary(), enabled: reconciliationEnabled() },
+      },
+    };
+  },
+
+  // -------------------------------------------------- betalningsavvikelser
+
+  adminStripeIncidents(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:list:${admin.id}`, {
+      limit: 120, windowMs: 15 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const status = String(ctx.query.get('status') ?? 'open').trim().toLowerCase();
+    if (!['open', 'reviewed', 'resolved', 'all'].includes(status)) {
+      throw new HttpError(400, 'BAD_STATUS', 'Ange open, reviewed, resolved eller all.');
+    }
+    // Sidstorleken är begränsad så att ett enda anrop aldrig kan läsa hela
+    // tabellen, och offset kan inte bli oändligt stort.
+    const rawLimit = Number(ctx.query.get('limit') ?? 20);
+    const rawOffset = Number(ctx.query.get('offset') ?? 0);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20;
+    const requestedOffset = Number.isFinite(rawOffset) ? Math.min(10_000, Math.max(0, Math.floor(rawOffset))) : 0;
+    const where = status === 'all' ? '' : 'WHERE status = ?';
+    const params = status === 'all' ? [] : [status];
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM stripe_incidents ${where}`).get(...params).n;
+    // Om listan krympt (t.ex. efter att sista posten på sidan lösts) flyttas
+    // offset tillbaka till sista giltiga sida i stället för att visa en tom
+    // sida med felaktig räknare.
+    const offset = requestedOffset >= total
+      ? Math.max(0, Math.floor(Math.max(0, total - 1) / limit) * limit)
+      : requestedOffset;
+    const rows = db.prepare(`SELECT * FROM stripe_incidents ${where}
+      ORDER BY received_at DESC, event_id DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    return {
+      body: {
+        incidents: rows.map(incidentSummary),
+        total,
+        limit,
+        offset,
+        hasMore: offset + rows.length < total,
+        statuses: ['open', 'reviewed', 'resolved'],
+      },
+    };
+  },
+
+  adminStripeIncident(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:detail:${admin.id}`, {
+      limit: 240, windowMs: 15 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const row = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(ctx.params.eventId);
+    if (!row) throw new HttpError(404, 'NO_INCIDENT', 'Avvikelsen hittades inte.');
+    return { body: { incident: incidentDetail(row), history: incidentHistory(row.event_id) } };
+  },
+
+  adminResolveIncident(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:resolve:${admin.id}`, {
+      limit: 60, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const row = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(ctx.params.eventId);
+    if (!row) throw new HttpError(404, 'NO_INCIDENT', 'Avvikelsen hittades inte.');
+    const status = String(ctx.body.status ?? '').trim().toLowerCase();
+    if (!['open', 'reviewed', 'resolved'].includes(status)) {
+      throw new HttpError(400, 'BAD_STATUS', 'Ange open, reviewed eller resolved.');
+    }
+    const note = String(ctx.body.note ?? '').trim().slice(0, 300);
+    if (!note) throw new HttpError(400, 'NOTE_REQUIRED', 'Skriv en kort anteckning om åtgärden.');
+    const ts = nowIso();
+    // Statusen och granskningsraden skrivs i samma transaktion. Posten raderas
+    // aldrig: historiken är spåret bakåt även när anteckningen ändras.
+    withTransaction(() => {
+      db.prepare(`UPDATE stripe_incidents SET status = ?, resolution_note = ?, resolved_by = ?, resolved_at = ?
+        WHERE event_id = ?`).run(status, note, admin.id, status === 'resolved' ? ts : null, row.event_id);
+      db.prepare(`INSERT INTO stripe_incident_events
+        (id, event_id, action, from_status, to_status, note, actor_user_id, created_at)
+        VALUES (?, ?, 'review', ?, ?, ?, ?, ?)`)
+        .run(newId(), row.event_id, row.status ?? 'open', status, note, admin.id, ts);
+    });
+    const updated = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(row.event_id);
+    return { body: { incident: incidentDetail(updated), history: incidentHistory(row.event_id) } };
+  },
+
+  /**
+   * Rätta appens Premium för en period som hör till en avvikelse. Åtgärden
+   * ändrar aldrig betalningen hos Stripe, gör ingen återbetalning och stänger
+   * inte ärendet: ett ärende som kräver en ekonomisk bedömning ligger kvar som
+   * öppet. Bara en faktisk statusövergång skriver en ny granskningsrad.
+   */
+  async adminIncidentPremium(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:premium:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const row = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(ctx.params.eventId);
+    if (!row) throw new HttpError(404, 'NO_INCIDENT', 'Avvikelsen hittades inte.');
+    const action = String(ctx.body.action ?? '').trim().toLowerCase();
+    if (!['revoke', 'pause', 'resume'].includes(action)) {
+      throw new HttpError(400, 'BAD_ACTION', 'Ange revoke, pause eller resume.');
+    }
+    const reason = String(ctx.body.reason ?? '').trim().slice(0, 300);
+    if (!reason) throw new HttpError(400, 'REASON_REQUIRED', 'Ange varför Premium ändras.');
+    const subscription = row.order_id ? subscriptionForOrder(row.order_id) : null;
+    if (!subscription) {
+      throw new HttpError(409, 'NO_SUBSCRIPTION', 'Avvikelsen har ingen period att ändra.');
+    }
+    // En klient får inte peka ut en annan period än den som hör till ärendet.
+    const requested = ctx.body.subscriptionId ? String(ctx.body.subscriptionId) : null;
+    if (requested && requested !== subscription.id) {
+      throw new HttpError(409, 'SUBSCRIPTION_MISMATCH', 'Perioden hör inte till avvikelsen.');
+    }
+    const target = { revoke: 'revoked', pause: 'paused', resume: 'active' }[action];
+    const allowedFrom = { revoke: ['active', 'paused'], pause: ['active'], resume: ['paused'] }[action];
+    let premium;
+    if (subscription.status === target) {
+      // Idempotent: samma åtgärd en gång till ger samma svar, ingen ny rad och
+      // ingen ny utgående händelse.
+      premium = { action, already: true, status: subscription.status };
+    } else if (!allowedFrom.includes(subscription.status)) {
+      // T.ex. resume av en återkallad period: Premium får aldrig återuppstå här.
+      throw new HttpError(409, 'INVALID_TRANSITION',
+        `Perioden är ${subscription.status} och kan inte ändras till ${target}.`);
+    } else {
+      const note = `Premium ${target}: ${reason} [${row.event_id}]`.slice(0, 300);
+      let updated;
+      let blocked = false;
+      // Statusen, granskningsraden och den utgående händelsen skrivs i samma
+      // transaktion. Händelsen skickas först efter commit. En resume av en
+      // period som redan gått ut ändrar ingen status och köar ingen händelse;
+      // avvisningen sparas ändå i historiken med det faktiska utfallet.
+      withTransaction(() => {
+        updated = action === 'revoke' ? revokeSubscription(subscription.id, note)
+          : action === 'pause' ? pauseSubscription(subscription.id, note)
+          : resumeSubscription(subscription.id, note);
+        blocked = updated?.resumeBlocked === 'EXPIRED';
+        const actualStatus = blocked ? (updated?.status ?? subscription.status) : (updated?.status ?? target);
+        const auditNote = blocked
+          ? `${note} Avvisad: perioden har gått ut.`.slice(0, 300)
+          : note;
+        db.prepare(`INSERT INTO stripe_incident_events
+          (id, event_id, action, from_status, to_status, note, actor_user_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          newId(), row.event_id, blocked ? 'premium-resume-rejected' : `premium-${action}`,
+          subscription.status, actualStatus, auditNote, admin.id, nowIso(),
+        );
+      });
+      if (blocked) {
+        throw new HttpError(409, 'SUBSCRIPTION_EXPIRED',
+          'Perioden har gått ut och kan inte återupptas. Skapa en ny period i stället.');
+      }
+      premium = { action, already: false, status: updated?.status ?? target };
+      drainOutbox();
+    }
+    const current = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(row.event_id);
+    return { body: { incident: incidentDetail(current), history: incidentHistory(row.event_id), premium } };
+  },
+
+  /**
+   * Kopplar en avvikelse till en order. Kopplingen ändrar aldrig Premium och
+   * stänger aldrig ärendet – den bara dokumenterar vilken order bevisen hör
+   * till, så att en omkörning kan göras utan att någon rör databasen för hand.
+   *
+   * Skydden: ordern måste finnas och ha ett konto; charge-id och betalnings-id
+   * får inte motsäga avvikelsens sparade bevis; ett charge-id som hör till flera
+   * ordrar avvisas; och en betalning som redan hör till en annan order avvisas.
+   * Saknar ordern helt sparat charge-/betalnings-id krävs en uttrycklig
+   * bekräftelse, och åtgärden loggas alltid med administratörens id.
+   */
+  async adminLinkIncident(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:link:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const row = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(ctx.params.eventId);
+    if (!row) throw new HttpError(404, 'NO_INCIDENT', 'Avvikelsen hittades inte.');
+    if (row.resolved_at) {
+      throw new HttpError(409, 'INCIDENT_RESOLVED', 'Avvikelsen är redan löst. Återöppna den innan den kopplas.');
+    }
+    const orderId = String(ctx.body.orderId ?? '').trim();
+    if (!orderId) throw new HttpError(400, 'ORDER_REQUIRED', 'Ange vilken order avvikelsen hör till.');
+    const order = orderById(orderId);
+    if (!order) throw new HttpError(404, 'NO_ORDER', 'Ordern hittades inte.');
+    if (!order.user_id) {
+      throw new HttpError(409, 'ORDER_WITHOUT_USER', 'Ordern saknar konto och kan inte kopplas till en avvikelse.');
+    }
+
+    const evidence = incidentPaymentEvidence(row.event_id, { sessionId: row.session_id });
+    const requestedCharge = ctx.body.chargeId ? String(ctx.body.chargeId).trim() : null;
+    const requestedIntent = ctx.body.paymentIntent ? String(ctx.body.paymentIntent).trim() : null;
+    // H3.5: bara sparade uppgifter är bevis. Det klienten skickar används för
+    // att kontrollera mot beviset – aldrig som bevis i sig och aldrig för att
+    // göra en koppling "verifierad".
+    const storedCharge = evidence.chargeId ?? null;
+    const storedIntent = evidence.paymentIntent
+      ?? (typeof row.payment_reference === 'string' ? row.payment_reference : null);
+    let chargeId = storedCharge ?? requestedCharge ?? null;
+    let paymentIntent = storedIntent;
+    if (!chargeId && !paymentIntent) {
+      throw new HttpError(409, 'UNVERIFIED_LINK',
+        'Avvikelsen saknar sparat charge-id och betalnings-id. Ett id som bara skickas i anropet räknas inte som bevis.');
+    }
+    if (storedCharge && requestedCharge && storedCharge !== requestedCharge) {
+      throw new HttpError(409, 'CHARGE_MISMATCH', 'Charge-id:t stämmer inte med avvikelsens sparade uppgifter.');
+    }
+    if (storedIntent && requestedIntent && storedIntent !== requestedIntent) {
+      throw new HttpError(409, 'PAYMENT_MISMATCH', 'Betalnings-id:t stämmer inte med avvikelsens sparade uppgifter.');
+    }
+
+    if (chargeId) {
+      const candidates = db.prepare('SELECT id FROM payment_orders WHERE charge_id = ?').all(chargeId);
+      if (candidates.length > 1) {
+        throw new HttpError(409, 'AMBIGUOUS_CHARGE',
+          'Charge-id:t hör till flera ordrar. Kopplingen kan inte avgöras automatiskt.');
+      }
+      if (candidates.length === 1 && candidates[0].id !== order.id) {
+        throw new HttpError(409, 'CHARGE_ORDER_MISMATCH', 'Charge-id:t hör till en annan order.');
+      }
+      if (order.charge_id && order.charge_id !== chargeId) {
+        throw new HttpError(409, 'CHARGE_ORDER_MISMATCH', 'Ordern har ett annat charge-id.');
+      }
+    }
+    if (paymentIntent) {
+      if (order.payment_intent && order.payment_intent !== paymentIntent) {
+        throw new HttpError(409, 'PAYMENT_MISMATCH', 'Ordern har ett annat betalnings-id.');
+      }
+      const owner = orderByPaymentIntent(paymentIntent);
+      if (owner && owner.id !== order.id) {
+        throw new HttpError(409, 'PAYMENT_MISMATCH', 'Betalningen hör till en annan order.');
+      }
+    }
+
+    // Stripe är källan till sanningen för charge-id:t. Svaret får aldrig gissa:
+    // en annan betalning än den sparade avvisas.
+    if (chargeId) {
+      const verified = await lookupChargePaymentIntent(chargeId);
+      if (verified.ok) {
+        if (paymentIntent && verified.paymentIntent !== paymentIntent) {
+          throw new HttpError(409, 'PAYMENT_MISMATCH', 'Stripe kopplar charge-id:t till en annan betalning.');
+        }
+        paymentIntent = verified.paymentIntent;
+        const owner = orderByPaymentIntent(paymentIntent);
+        if (owner && owner.id !== order.id) {
+          throw new HttpError(409, 'PAYMENT_MISMATCH', 'Stripe kopplar betalningen till en annan order.');
+        }
+      } else if (!paymentIntent) {
+        // H3.5: går charge-id:t inte att verifiera mot Stripe finns ingen
+        // teknisk bekräftelse alls. Då får ingen koppling skrivas – inte ens
+        // med confirm – eftersom den skulle kunna binda en annan kunds
+        // återbetalning till ordern. Avvikelsen ligger kvar för uppföljning.
+        noteIncidentAction({
+          eventId: row.event_id, action: 'link-rejected', fromStatus: row.status ?? 'open',
+          toStatus: row.status ?? 'open', actorUserId: admin.id,
+          note: `Charge-id:t kunde inte verifieras (${lookupIncidentReason(verified)}).`,
+        });
+        throw new HttpError(verified.retryable ? 503 : 409, 'UNVERIFIED_LINK',
+          'Charge-id:t kunde inte verifieras mot Stripe. Kopplingen sparades inte.');
+      }
+    }
+    // Ett betalnings-id som bara finns i anropet får aldrig motsäga det som
+    // Stripe eller den sparade posten visar.
+    if (requestedIntent && paymentIntent && requestedIntent !== paymentIntent) {
+      throw new HttpError(409, 'PAYMENT_MISMATCH',
+        'Betalnings-id:t i anropet stämmer inte med det verifierade betalnings-id:t.');
+    }
+
+    // Utan ett sparat charge-/betalnings-id på ordern finns ingen teknisk
+    // bekräftelse av kopplingen. Då krävs ett uttryckligt medgivande, och
+    // åtgärden sparas i historiken med administratörens id.
+    // Bara ett sparat bevis som styrks av ordern (eller av Stripe) får kallas
+    // verifierat. Annars krävs ett uttryckligt medgivande, och historiken
+    // skiljer "verifierad" från "manuellt bekräftad".
+    const hasStoredEvidence = Boolean(storedCharge || storedIntent);
+    const evidenceMatchesOrder = Boolean(hasStoredEvidence && (
+      (paymentIntent && order.payment_intent === paymentIntent)
+      || (chargeId && order.charge_id === chargeId)
+    ));
+    if (!evidenceMatchesOrder && ctx.body.confirm !== true) {
+      throw new HttpError(409, 'LINK_CONFIRMATION_REQUIRED',
+        'Ordern saknar ett sparat charge-/betalnings-id som styrker kopplingen. Skicka confirm: true för att koppla manuellt.');
+    }
+
+    withTransaction(() => {
+      db.prepare('UPDATE stripe_incidents SET order_id = ? WHERE event_id = ?').run(order.id, row.event_id);
+      if (row.event_id) {
+        db.prepare(`UPDATE payment_refunds SET order_id = ?,
+            payment_intent = COALESCE(payment_intent, ?) WHERE event_id = ?`)
+          .run(order.id, paymentIntent, row.event_id);
+      }
+      if (row.session_id) {
+        db.prepare(`UPDATE payment_disputes SET order_id = ?,
+            payment_intent = COALESCE(payment_intent, ?) WHERE dispute_id = ?`)
+          .run(order.id, paymentIntent, row.session_id);
+      }
+      // Övriga rader för samma betalning hör till samma order. Bara rader som
+      // saknar order binds; en rad som redan hör till en annan order rörs inte.
+      if (paymentIntent) {
+        linkRefundsToOrder(paymentIntent, order.id);
+        linkDisputesToOrder(paymentIntent, order.id);
+      }
+      // Historiken namnger orderns mänskliga referens och om kopplingen var
+      // tekniskt verifierad. Inga Stripe-id:n skrivs i svaret; de finns redan i
+      // avvikelsens egna kolumner och i Stripe.
+      noteIncidentAction({
+        eventId: row.event_id, action: 'link', fromStatus: row.status ?? 'open',
+        toStatus: row.status ?? 'open', actorUserId: admin.id,
+        note: `Kopplad till order ${order.reference}${evidenceMatchesOrder ? ' (verifierad)' : ' (manuellt bekräftad)'}.`,
+      });
+      // H3.6: adminflödet tar över beviset. Kön får inte tillämpa det på egen
+      // hand efter en manuell koppling.
+      completeReconciliationForEvidence(row.event_id, row.session_id);
+    });
+    const current = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(row.event_id);
+    return {
+      body: {
+        incident: incidentDetail(current),
+        history: incidentHistory(row.event_id),
+        link: { orderReference: order.reference, verified: evidenceMatchesOrder },
+      },
+    };
+  },
+
+  /**
+   * Kör om en avvikelse mot den order den är kopplad till.
+   *
+   * Bevisen verifieras först mot Stripe (charge-id → betalnings-id). Först
+   * därefter tillämpas återbetalningen/tvisten i en transaktion, och Premium
+   * återkallas/pausas/återupptas genom samma funktioner som webhooken använder
+   * – inklusive outbox-raden. Avvikelsen stängs först när åtgärden lyckats.
+   * Upprepade omkörningar är idempotenta: lägena är monotona och en redan gjord
+   * statusövergång köar ingen ny händelse.
+   */
+  async adminReprocessIncident(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:incidents:reprocess:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const row = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(ctx.params.eventId);
+    if (!row) throw new HttpError(404, 'NO_INCIDENT', 'Avvikelsen hittades inte.');
+    if (!row.order_id) {
+      throw new HttpError(409, 'NO_ORDER_LINKED', 'Koppla avvikelsen till en order innan den körs om.');
+    }
+    const order = orderById(row.order_id);
+    if (!order) {
+      throw new HttpError(409, 'ORDER_MISSING', 'Ordern som avvikelsen är kopplad till finns inte längre.');
+    }
+    const evidence = incidentPaymentEvidence(row.event_id, { sessionId: row.session_id });
+    if (!evidence.refund && !evidence.dispute) {
+      throw new HttpError(409, 'NO_EVIDENCE', 'Det finns ingen sparad återbetalning eller tvist att köra om.');
+    }
+    const chargeId = evidence.chargeId ?? order.charge_id ?? null;
+    let paymentIntent = evidence.paymentIntent ?? order.payment_intent ?? null;
+    let verified = { ok: false, kind: 'no_charge', retryable: false };
+    if (chargeId) {
+      verified = await lookupChargePaymentIntent(chargeId);
+      if (verified.ok) {
+        if (order.payment_intent && order.payment_intent !== verified.paymentIntent) {
+          noteIncidentAction({
+            eventId: row.event_id, action: 'reprocess-rejected', fromStatus: row.status ?? 'open',
+            toStatus: row.status ?? 'open', actorUserId: admin.id,
+            note: 'Charge-id:t hör till en annan betalning än orderns.',
+          });
+          throw new HttpError(409, 'PAYMENT_MISMATCH',
+            'Charge-id:t hör till en annan betalning än orderns. Ingen åtgärd gjordes.');
+        }
+        paymentIntent = verified.paymentIntent;
+      }
+    }
+    // En omkörning får bara ske mot färsk, verifierad Stripe-data. Till
+    // skillnad från länken (som bara dokumenterar en relation) ändrar
+    // omkörningen Premium, och då räcker inte sparade uppgifter som inte går
+    // att bekräfta just nu.
+    if ((chargeId && !verified.ok) || (!chargeId && !paymentIntent)) {
+      noteIncidentAction({
+        eventId: row.event_id, action: 'reprocess-failed', fromStatus: row.status ?? 'open',
+        toStatus: row.status ?? 'open', actorUserId: admin.id,
+        note: `Stripe-verifieringen misslyckades (${lookupIncidentReason(verified)}).`,
+      });
+      throw new HttpError(verified.retryable ? 503 : 409, 'STRIPE_UNAVAILABLE',
+        'Stripe-verifieringen misslyckades. Avvikelsen ligger kvar som öppen.');
+    }
+
+    const result = applyChargeEvidenceToOrder(order.id, {
+      paymentIntent, chargeId, eventId: row.event_id, disputeId: row.session_id,
+    });
+    if (!result.ok) {
+      noteIncidentAction({
+        eventId: row.event_id, action: 'reprocess-failed', fromStatus: row.status ?? 'open',
+        toStatus: row.status ?? 'open', actorUserId: admin.id,
+        note: 'Omkörningen kunde inte genomföras.',
+      });
+      throw new HttpError(409, 'REPROCESS_FAILED',
+        'Omkörningen kunde inte genomföras. Avvikelsen ligger kvar som öppen.');
+    }
+    const applied = [...result.actions, result.applied].filter(Boolean).join(', ').slice(0, 160);
+    withTransaction(() => {
+      noteIncidentAction({
+        eventId: row.event_id, action: 'reprocess', fromStatus: row.status ?? 'open',
+        toStatus: 'resolved', actorUserId: admin.id,
+        note: `Omkörd mot order ${order.reference}: ${applied}.`,
+      });
+      resolveStripeIncident(row.event_id,
+        `Löst efter manuell omkörning mot order ${order.reference}.`);
+      completeReconciliationForEvidence(row.event_id, row.session_id);
+    });
+    drainOutbox();
+    const current = db.prepare('SELECT * FROM stripe_incidents WHERE event_id = ?').get(row.event_id);
+    return {
+      body: {
+        incident: incidentDetail(current),
+        history: incidentHistory(row.event_id),
+        reprocess: {
+          actions: result.actions,
+          applied: result.applied,
+          orderPaid: result.orderPaid,
+          hasSubscription: result.hasSubscription,
+        },
+      },
+    };
+  },
+
+  /**
+   * Operatörslista för webhook-outboxen. Bara admin, och bara leveransmetadata:
+   * ingen payload, inget användar-id och inga betalningsuppgifter.
+   */
+  adminOutbox(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:outbox:list:${admin.id}`, {
+      limit: 240, windowMs: 15 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const cursor = ctx.query.get('cursor');
+    if (cursor !== null && !/^\d+$/.test(cursor)) {
+      throw new HttpError(400, 'BAD_CURSOR', 'Cursor måste vara ett positivt heltal.');
+    }
+    const limit = Number(ctx.query.get('limit') ?? 50);
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new HttpError(400, 'BAD_LIMIT', 'Limit måste vara ett positivt heltal.');
+    }
+    const page = outboxOperatorRows({ limit, beforeSeq: cursor });
+    return {
+      body: {
+        events: page.events,
+        nextCursor: page.nextCursor,
+        pending: pendingOutboxRows(),
+        deadLetters: deadLetterOutboxRows(),
+      },
+    };
+  },
+
+  /** Köar om en dead-letter-rad manuellt. Redan levererade rader rörs inte. */
+  adminRetryOutbox(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:outbox:retry:${admin.id}`, {
+      limit: 60, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const result = retryOutboxRow(String(ctx.params.id ?? ''), admin.id);
+    if (!result.ok) {
+      if (result.reason === 'NOT_FOUND') {
+        throw new HttpError(404, 'NO_OUTBOX_EVENT', 'Händelsen hittades inte i outboxen.');
+      }
+      // En gammal händelse får inte återställa ett läge som redan ersatts.
+      return {
+        status: 409,
+        body: {
+          error: {
+            code: result.reason,
+            message: result.reason === 'NEWER_EVENT_DELIVERED'
+              ? 'En nyare händelse för samma period har redan levererats. Att köa om den här skulle återställa ett inaktuellt läge.'
+              : 'Händelsen beskriver ett läge som inte längre gäller för perioden. Köa inte om den; använd periodens aktuella status i stället.',
+          },
+          currentStatus: result.currentStatus ?? null,
+          eventStatus: result.eventStatus ?? null,
+          newerEventType: result.newerEventType ?? null,
+        },
+      };
+    }
+    if (!result.alreadySent) drainOutbox();
+    return {
+      status: result.alreadySent ? 200 : 202,
+      body: { retried: !result.alreadySent, alreadySent: Boolean(result.alreadySent) },
+    };
   },
 
   adminPremiumCodes(ctx) {
@@ -2926,6 +4413,158 @@ const handlers = {
     requireAdmin(ctx);
     db.prepare('DELETE FROM offers WHERE id = ?').run(ctx.params.id);
     return { body: { ok: true } };
+  },
+
+  // ------------------------------------------------------- partner-marknad
+  // Elevens marknad. I barnläget visas ingen partnerdata: barnets belöningar
+  // hanteras av en vuxen på Förälder-sidan, precis som de befintliga
+  // erbjudandena.
+  marketplace(ctx) {
+    const user = requireUser(ctx);
+    const learner = learnerFor(ctx);
+    if (learner.child) {
+      return { body: { childMode: true, balance: learnerBalance(learner), partners: [], rewards: [], redemptions: [] } };
+    }
+    return { body: studentMarketplace(user.id) };
+  },
+
+  unlockMarketplaceReward(ctx) {
+    const user = requireUser(ctx);
+    if (activeChild(ctx)) {
+      throw new HttpError(403, 'CHILD_MODE', 'I barnläget används belöningarna på Förälder-sidan. Be en vuxen godkänna inlösen.');
+    }
+    const result = activateReward(user, ctx.params.id);
+    if (!result.alreadyClaimed) {
+      emitWebhookEvent(user.id, 'reward.redeemed', {
+        user: { id: user.id },
+        reward: {
+          redemptionId: result.redemption.id,
+          partner: result.redemption.partnerName,
+          title: result.redemption.rewardTitle,
+          pointsSpent: result.redemption.pointsSpent,
+        },
+      }, { key: `marketplace-redemption-${result.redemption.id}` });
+    }
+    return { status: result.alreadyClaimed ? 200 : 201, body: result };
+  },
+
+  // Logotypen ligger i databasen och serveras bara till inloggade konton. Ett
+  // <img>-element skickar samma sessionscookie, så ingen publik URL behövs.
+  partnerLogo(ctx) {
+    requireUser(ctx);
+    const logo = marketplacePartnerLogo(ctx.params.id);
+    if (!logo) throw new HttpError(404, 'NO_LOGO', 'Företaget har ingen logotyp.');
+    return {
+      raw: true,
+      body: logo.data,
+      headers: {
+        'Content-Type': logo.mime,
+        'Content-Length': String(logo.data.length),
+        'Cache-Control': 'private, max-age=300',
+      },
+    };
+  },
+
+  adminPartners(ctx) {
+    requireAdmin(ctx);
+    return { body: { partners: adminPartners(), stats: marketplaceStats() } };
+  },
+
+  createPartner(ctx) {
+    requireAdmin(ctx);
+    return { status: 201, body: { partner: createPartner(ctx.body) } };
+  },
+
+  updatePartner(ctx) {
+    requireAdmin(ctx);
+    return { body: { partner: updatePartner(ctx.params.id, ctx.body) } };
+  },
+
+  deletePartner(ctx) {
+    requireAdmin(ctx);
+    return { body: deletePartner(ctx.params.id) };
+  },
+
+  setPartnerLogo(ctx) {
+    requireAdmin(ctx);
+    const raw = String(ctx.body.dataUrl ?? '');
+    const match = /^data:(image\/(?:png|jpe?g));base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+    if (!match) throw new HttpError(415, 'BAD_LOGO_TYPE', 'Välj en PNG- eller JPEG-bild.');
+    const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    setPartnerLogo(ctx.params.id, mime, buffer);
+    return { body: { ok: true } };
+  },
+
+  clearPartnerLogo(ctx) {
+    requireAdmin(ctx);
+    return { body: clearPartnerLogo(ctx.params.id) };
+  },
+
+  adminRewards(ctx) {
+    requireAdmin(ctx);
+    const partnerId = ctx.query.get('partnerId') || null;
+    return { body: { rewards: adminRewards(partnerId) } };
+  },
+
+  createReward(ctx) {
+    requireAdmin(ctx);
+    const partnerId = String(ctx.body.partnerId ?? '');
+    if (!partnerId) throw new HttpError(400, 'NO_PARTNER', 'Välj ett företag.');
+    return { status: 201, body: { reward: createReward(partnerId, ctx.body) } };
+  },
+
+  updateReward(ctx) {
+    requireAdmin(ctx);
+    return { body: { reward: updateReward(ctx.params.id, ctx.body) } };
+  },
+
+  deleteReward(ctx) {
+    requireAdmin(ctx);
+    return { body: deleteReward(ctx.params.id) };
+  },
+
+  adminRewardCodes(ctx) {
+    requireAdmin(ctx);
+    return {
+      body: listCodes({
+        rewardId: ctx.query.get('rewardId') || null,
+        status: ctx.query.get('status') || null,
+        limit: Number(ctx.query.get('limit')) || 100,
+        offset: Number(ctx.query.get('offset')) || 0,
+      }),
+    };
+  },
+
+  // Tar emot en lista med koder och/eller innehållet i en CSV-fil. Alla koder
+  // läggs till i samma transaktion; dubbletter, även i andra pooler, hoppas
+  // över och rapporteras i svaret.
+  addRewardCodes(ctx) {
+    requireAdmin(ctx);
+    const rewardId = String(ctx.body.rewardId ?? '');
+    if (!rewardId) throw new HttpError(400, 'NO_REWARD', 'Välj en belöning.');
+    const values = [];
+    if (Array.isArray(ctx.body.codes)) values.push(...ctx.body.codes);
+    if (typeof ctx.body.csv === 'string' && ctx.body.csv.trim()) values.push(...parseCodeCsv(ctx.body.csv));
+    if (!values.length) throw new HttpError(400, 'NO_CODES', 'Ange minst en kod.');
+    if (values.length > 5000) throw new HttpError(413, 'TOO_MANY_CODES', 'Högst 5 000 koder per uppladdning.');
+    return { status: 201, body: addCodes(rewardId, values) };
+  },
+
+  setRewardCodeStatus(ctx) {
+    requireAdmin(ctx);
+    return { body: { code: setCodeStatus(ctx.params.id, String(ctx.body.status ?? '')) } };
+  },
+
+  adminRedemptions(ctx) {
+    requireAdmin(ctx);
+    return {
+      body: adminRedemptions({
+        partnerId: ctx.query.get('partnerId') || null,
+        limit: Number(ctx.query.get('limit')) || 100,
+        offset: Number(ctx.query.get('offset')) || 0,
+      }),
+    };
   },
 };
 
@@ -3044,15 +4683,15 @@ const ROUTES = [
   ['POST', '/api/auth/forgot', handlers.forgotPassword, { public: true }],
   ['POST', '/api/auth/reset', handlers.resetPassword, { public: true }],
   ['GET', '/api/auth/verify', handlers.verifyEmail, { public: true }],
-  ['DELETE', '/api/auth/account', handlers.deleteAccount],
+  ['DELETE', '/api/auth/account', handlers.deleteAccount, { parentOnly: true }],
   ['GET', '/api/profile', handlers.profile],
-  ['PUT', '/api/profile', handlers.updateProfile],
+  ['PUT', '/api/profile', handlers.updateProfile, { parentOnly: true }],
   ['GET', '/api/gym/programs', handlers.gymPrograms],
   ['GET', '/api/gym/programs/:code', handlers.gymProgram],
   ['GET', '/api/gym/selection', handlers.gymSelection],
-  ['PUT', '/api/gym/selection', handlers.updateGymSelection],
-  ['PUT', '/api/gym/subjects', handlers.gymSubjectChoice],
-  ['PUT', '/api/gym/favorites', handlers.gymFavorite],
+  ['PUT', '/api/gym/selection', handlers.updateGymSelection, { parentOnly: true }],
+  ['PUT', '/api/gym/subjects', handlers.gymSubjectChoice, { parentOnly: true }],
+  ['PUT', '/api/gym/favorites', handlers.gymFavorite, { parentOnly: true }],
   ['GET', '/api/gym/chapter', handlers.gymChapter],
   ['GET', '/api/gym/quiz', handlers.gymQuiz],
   ['POST', '/api/gym/quiz/submit', handlers.gymQuizSubmit],
@@ -3079,26 +4718,40 @@ const ROUTES = [
   ['POST', '/api/rewards/redeem', handlers.redeem],
   ['GET', '/api/chat/history', handlers.chatHistory],
   ['POST', '/api/chat', handlers.sendChat],
-  ['GET', '/api/uploads', handlers.listUploads],
-  ['POST', '/api/uploads', handlers.uploadMaterial],
-  ['GET', '/api/uploads/:id', handlers.getUpload],
-  ['GET', '/api/uploads/:id/file', handlers.uploadFile],
-  ['DELETE', '/api/uploads/:id', handlers.deleteUpload],
-  ['POST', '/api/uploads/:id/questions', handlers.materialQuestions],
-  ['POST', '/api/uploads/:id/questions/:setId/submit', handlers.submitMaterialQuestions],
+  // Uppladdat material tillhör förälderns konto. Alla rutter som listar, läser,
+  // hämtar, laddar upp, raderar eller skapar frågor kräver föräldraläget, så att
+  // ett barn i barnläget inte kommer åt materialet ens via direkta API-anrop.
+  ['GET', '/api/uploads', handlers.listUploads, { parentOnly: true }],
+  ['POST', '/api/uploads', handlers.uploadMaterial, { parentOnly: true }],
+  ['GET', '/api/uploads/:id', handlers.getUpload, { parentOnly: true }],
+  ['GET', '/api/uploads/:id/file', handlers.uploadFile, { parentOnly: true }],
+  ['DELETE', '/api/uploads/:id', handlers.deleteUpload, { parentOnly: true }],
+  ['POST', '/api/uploads/:id/questions', handlers.materialQuestions, { parentOnly: true }],
+  ['POST', '/api/uploads/:id/questions/:setId/submit', handlers.submitMaterialQuestions, { parentOnly: true }],
   ['GET', '/api/plans', handlers.plans, { public: true }],
   ['GET', '/api/subscription', handlers.subscription],
-  ['POST', '/api/subscription/checkout', handlers.checkout],
-  ['POST', '/api/subscription/confirm', handlers.subscriptionConfirm],
-  ['POST', '/api/subscription/redeem', handlers.redeemCode],
-  ['GET', '/api/subscription/orders', handlers.orders],
-  ['POST', '/api/subscription/orders/:id/cancel', handlers.cancelOrder],
-  ['GET', '/api/admin/orders', handlers.adminOrders],
-  ['POST', '/api/admin/orders/:id/paid', handlers.markOrderPaidHandler],
-  ['POST', '/api/admin/orders/:id/cancel', handlers.adminCancelOrder],
+  ['POST', '/api/subscription/checkout', handlers.checkout, { parentOnly: true }],
+  ['POST', '/api/subscription/confirm', handlers.subscriptionConfirm, { parentOnly: true }],
+  ['POST', '/api/subscription/redeem', handlers.redeemCode, { parentOnly: true }],
+  ['GET', '/api/subscription/orders', handlers.orders, { parentOnly: true }],
+  ['POST', '/api/subscription/orders/:id/cancel', handlers.cancelOrder, { parentOnly: true }],
+  ['GET', '/api/admin/orders', handlers.adminOrders, { parentOnly: true }],
+  ['POST', '/api/admin/orders/:id/paid', handlers.markOrderPaidHandler, { parentOnly: true }],
+  ['POST', '/api/admin/orders/:id/cancel', handlers.adminCancelOrder, { parentOnly: true }],
+  ['POST', '/api/admin/orders/:id/premium', handlers.adminOrderPremium, { parentOnly: true }],
+  ['GET', '/api/admin/payment-evidence', handlers.adminPaymentEvidence, { parentOnly: true }],
+  ['POST', '/api/admin/reconciliation/run', handlers.adminRunReconciliation, { parentOnly: true }],
+  ['GET', '/api/admin/stripe-incidents', handlers.adminStripeIncidents, { parentOnly: true }],
+  ['GET', '/api/admin/stripe-incidents/:eventId', handlers.adminStripeIncident, { parentOnly: true }],
+  ['POST', '/api/admin/stripe-incidents/:eventId/status', handlers.adminResolveIncident, { parentOnly: true }],
+  ['POST', '/api/admin/stripe-incidents/:eventId/premium', handlers.adminIncidentPremium, { parentOnly: true }],
+  ['POST', '/api/admin/stripe-incidents/:eventId/link', handlers.adminLinkIncident, { parentOnly: true }],
+  ['POST', '/api/admin/stripe-incidents/:eventId/reprocess', handlers.adminReprocessIncident, { parentOnly: true }],
+  ['GET', '/api/admin/webhook-outbox', handlers.adminOutbox, { parentOnly: true }],
+  ['POST', '/api/admin/webhook-outbox/:id/retry', handlers.adminRetryOutbox, { parentOnly: true }],
   ['GET', '/api/premium/overview', handlers.premiumOverview, { public: true }],
-  ['GET', '/api/premium/bank', handlers.premiumBank],
-  ['POST', '/api/premium/bank/submit', handlers.premiumBankSubmit],
+  ['GET', '/api/premium/bank', handlers.premiumBank, { parentOnly: true }],
+  ['POST', '/api/premium/bank/submit', handlers.premiumBankSubmit, { parentOnly: true }],
   ['GET', '/api/premium/quiz/options', handlers.premiumQuizOptions],
   ['POST', '/api/premium/quiz/start', handlers.premiumQuizStart],
   ['GET', '/api/exams', handlers.exams],
@@ -3109,22 +4762,47 @@ const ROUTES = [
   ['GET', '/api/study-plan', handlers.studyPlan],
   ['POST', '/api/study-plan', handlers.generateStudyPlan],
   ['GET', '/api/progress', handlers.progress],
+  // Barnläget får bara växla tillbaka (active-child) och begära belöningar
+  // (requests); resten av föräldraverktygen kräver föräldraläget.
+  // Barnets egen sida renderas av samma svar (childMode + activeChild), så GET
+  // måste vara tillgänglig i barnläget. Svaret är redan begränsat till det
+  // aktiva barnet; mutationerna nedan kräver föräldraläge.
   ['GET', '/api/parent', handlers.parent],
-  ['POST', '/api/parent/children', handlers.createChild],
-  ['PUT', '/api/parent/children/:id', handlers.updateChild],
-  ['DELETE', '/api/parent/children/:id', handlers.deleteChild],
+  ['POST', '/api/parent/children', handlers.createChild, { parentOnly: true }],
+  ['PUT', '/api/parent/children/:id', handlers.updateChild, { parentOnly: true }],
+  ['DELETE', '/api/parent/children/:id', handlers.deleteChild, { parentOnly: true }],
   ['POST', '/api/parent/active-child', handlers.activeChild],
-  ['POST', '/api/parent/rewards', handlers.createChildReward],
-  ['PUT', '/api/parent/rewards/:id', handlers.updateChildReward],
-  ['DELETE', '/api/parent/rewards/:id', handlers.deleteChildReward],
+  ['POST', '/api/parent/rewards', handlers.createChildReward, { parentOnly: true }],
+  ['PUT', '/api/parent/rewards/:id', handlers.updateChildReward, { parentOnly: true }],
+  ['DELETE', '/api/parent/rewards/:id', handlers.deleteChildReward, { parentOnly: true }],
   ['POST', '/api/parent/requests', handlers.requestChildReward],
-  ['POST', '/api/parent/requests/:id/decide', handlers.decideChildReward],
-  ['GET', '/api/admin/premium-codes', handlers.adminPremiumCodes],
-  ['POST', '/api/admin/premium-codes', handlers.createPremiumCodeHandler],
-  ['GET', '/api/admin/offers', handlers.adminOffers],
-  ['POST', '/api/admin/offers', handlers.createOffer],
-  ['PUT', '/api/admin/offers/:id', handlers.updateOffer],
-  ['DELETE', '/api/admin/offers/:id', handlers.deleteOffer],
+  ['POST', '/api/parent/requests/:id/decide', handlers.decideChildReward, { parentOnly: true }],
+  ['GET', '/api/admin/premium-codes', handlers.adminPremiumCodes, { parentOnly: true }],
+  ['POST', '/api/admin/premium-codes', handlers.createPremiumCodeHandler, { parentOnly: true }],
+  ['GET', '/api/admin/offers', handlers.adminOffers, { parentOnly: true }],
+  ['POST', '/api/admin/offers', handlers.createOffer, { parentOnly: true }],
+  ['PUT', '/api/admin/offers/:id', handlers.updateOffer, { parentOnly: true }],
+  ['DELETE', '/api/admin/offers/:id', handlers.deleteOffer, { parentOnly: true }],
+  // Partner- och belöningsmarknad. Läskedjan kräver inloggning; alla
+  // adminrutter kräver dessutom rollen admin (kontrolleras i handlern) och
+  // föräldraläge, så ett barn i barnläget aldrig når administrationen.
+  ['GET', '/api/marketplace', handlers.marketplace],
+  ['POST', '/api/marketplace/rewards/:id/unlock', handlers.unlockMarketplaceReward, { parentOnly: true }],
+  ['GET', '/api/partners/:id/logo', handlers.partnerLogo],
+  ['GET', '/api/admin/partners', handlers.adminPartners, { parentOnly: true }],
+  ['POST', '/api/admin/partners', handlers.createPartner, { parentOnly: true }],
+  ['PUT', '/api/admin/partners/:id', handlers.updatePartner, { parentOnly: true }],
+  ['DELETE', '/api/admin/partners/:id', handlers.deletePartner, { parentOnly: true }],
+  ['POST', '/api/admin/partners/:id/logo', handlers.setPartnerLogo, { parentOnly: true }],
+  ['DELETE', '/api/admin/partners/:id/logo', handlers.clearPartnerLogo, { parentOnly: true }],
+  ['GET', '/api/admin/marketplace/rewards', handlers.adminRewards, { parentOnly: true }],
+  ['POST', '/api/admin/marketplace/rewards', handlers.createReward, { parentOnly: true }],
+  ['PUT', '/api/admin/marketplace/rewards/:id', handlers.updateReward, { parentOnly: true }],
+  ['DELETE', '/api/admin/marketplace/rewards/:id', handlers.deleteReward, { parentOnly: true }],
+  ['GET', '/api/admin/marketplace/codes', handlers.adminRewardCodes, { parentOnly: true }],
+  ['POST', '/api/admin/marketplace/codes', handlers.addRewardCodes, { parentOnly: true }],
+  ['POST', '/api/admin/marketplace/codes/:id/status', handlers.setRewardCodeStatus, { parentOnly: true }],
+  ['GET', '/api/admin/marketplace/redemptions', handlers.adminRedemptions, { parentOnly: true }],
 ];
 
 function matchRoute(method, pathname) {
@@ -3193,9 +4871,38 @@ async function handleStripeWebhook(req, res) {
     json(res, 503, { error: { code: 'WEBHOOK_NOT_CONFIGURED', message: 'STRIPE_WEBHOOK_SECRET saknas.' } });
     return;
   }
+  // N-05: räkna bara misslyckade signaturförsök, per klientadress. Adressen
+  // kommer från clientIp(), som bara litar på X-Forwarded-For när proxykedjan
+  // är uttryckligen konfigurerad – annars socketadressen. En giltig leverans
+  // nollställer räknaren, så Stripes egna retries blockeras aldrig.
+  const failureKey = `webhook:signature:${clientIp(req)}`;
+  const failureState = checkLimit(failureKey);
+  const signatureHeader = String(req.headers['stripe-signature'] || '');
+  // Bara förfrågningar som inte ens ser ut som Stripe-signaturer stoppas före
+  // kroppen. En riktig leverans (med tidsstämpel och v1-signatur) släpps alltid
+  // fram till signaturprövningen, så Stripes egna retries kan aldrig blockeras
+  // av någon annans spam. Vid blockering svarar vi 429 i stället för att läsa
+  // upp till 1 MB kropp.
+  const looksSigned = /(?:^|,)\s*t=\d+/.test(signatureHeader) && /(?:^|,)\s*v1=/.test(signatureHeader);
+  if (failureState.blocked && !looksSigned) {
+    res.setHeader('Retry-After', String(failureState.retryAfter));
+    json(res, 429, { error: { code: 'RATE_LIMITED', message: 'För många ogiltiga webhookförsök.' } });
+    return;
+  }
+  const signatureFailure = (status, code, message) => {
+    // Redan blockerad adress: svara 429 utan att räkna upp ytterligare.
+    if (failureState.blocked) {
+      res.setHeader('Retry-After', String(failureState.retryAfter));
+      json(res, 429, { error: { code: 'RATE_LIMITED', message: 'För många ogiltiga webhookförsök.' } });
+      return;
+    }
+    recordFailure(failureKey, { limit: WEBHOOK_FAILURE_LIMIT, windowMs: WEBHOOK_FAILURE_WINDOW_MS });
+    json(res, status, { error: { code, message } });
+  };
   // Avvisa för stora förfrågningar redan på Content-Length, innan kroppen läses.
   const declared = Number(req.headers['content-length'] || 0);
   if (Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY) {
+    recordFailure(failureKey, { limit: WEBHOOK_FAILURE_LIMIT, windowMs: WEBHOOK_FAILURE_WINDOW_MS });
     res.setHeader('Connection', 'close');
     json(res, 413, { error: { code: 'TOO_LARGE', message: 'Förfrågan är för stor.' } });
     res.on('finish', () => req.destroy());
@@ -3206,6 +4913,7 @@ async function handleStripeWebhook(req, res) {
     rawBuffer = await readRawBody(req, MAX_WEBHOOK_BODY);
   } catch (error) {
     if (error instanceof HttpError && error.status === 413) {
+      recordFailure(failureKey, { limit: WEBHOOK_FAILURE_LIMIT, windowMs: WEBHOOK_FAILURE_WINDOW_MS });
       res.setHeader('Connection', 'close');
       json(res, 413, { error: { code: 'TOO_LARGE', message: 'Förfrågan är för stor.' } });
       res.on('finish', () => req.destroy());
@@ -3215,24 +4923,35 @@ async function handleStripeWebhook(req, res) {
   }
   const raw = rawBuffer.toString('utf8');
   const header = String(req.headers['stripe-signature'] || '');
-  const parts = Object.fromEntries(header.split(',').map((part) => part.split('=')));
-  const timestamp = Number(parts.t);
-  const signature = String(parts.v1 || '');
-  if (!timestamp || !signature) {
-    json(res, 400, { error: { code: 'BAD_SIGNATURE', message: 'Signaturen saknas.' } });
+  // Stripe kan skicka flera v1-signaturer samtidigt under en nyckelrotation.
+  // Alla måste prövas: annars avvisas giltiga händelser med 400 så snart en
+  // ny hemlighet har lagts till.
+  const parts = header.split(',').map((part) => part.split('='));
+  const timestamp = Number(parts.find(([name]) => name.trim() === 't')?.[1]);
+  const signatures = parts
+    .filter(([name]) => name.trim() === 'v1')
+    .map(([, value]) => String(value || '').trim())
+    .filter(Boolean);
+  if (!timestamp || !signatures.length) {
+    signatureFailure(400, 'BAD_SIGNATURE', 'Signaturen saknas.');
     return;
   }
   if (Math.abs(Date.now() / 1000 - timestamp) > 300) {
-    json(res, 400, { error: { code: 'STALE_SIGNATURE', message: 'Signaturen är för gammal.' } });
+    signatureFailure(400, 'STALE_SIGNATURE', 'Signaturen är för gammal.');
     return;
   }
-  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex');
-  const expectedBuffer = Buffer.from(expected, 'utf8');
-  const signatureBuffer = Buffer.from(signature, 'utf8');
-  if (expectedBuffer.length !== signatureBuffer.length || !crypto.timingSafeEqual(expectedBuffer, signatureBuffer)) {
-    json(res, 400, { error: { code: 'BAD_SIGNATURE', message: 'Signaturen stämmer inte.' } });
+  const expected = Buffer.from(crypto.createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex'), 'utf8');
+  const signatureMatches = signatures.some((signature) => {
+    const candidate = Buffer.from(signature, 'utf8');
+    return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+  });
+  if (!signatureMatches) {
+    signatureFailure(400, 'BAD_SIGNATURE', 'Signaturen stämmer inte.');
     return;
   }
+  // Giltig signatur: nollställ misslyckanderäknaren så att Stripe alltid kan
+  // leverera om en händelse, även om adressen nyligen skickat skräp.
+  resetLimit(failureKey);
   let event;
   try {
     event = JSON.parse(raw);
@@ -3240,29 +4959,779 @@ async function handleStripeWebhook(req, res) {
     json(res, 400, { error: { code: 'BAD_JSON', message: 'Ogiltig JSON.' } });
     return;
   }
+  let outcome;
   try {
-    if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-      const session = event.data?.object ?? {};
-      const orderId = session.metadata?.order_id;
-      if (orderId && session.payment_status === 'paid') {
-        markOrderPaid(orderId, { providerRef: session.id, note: 'Stripe-webhook' });
-      }
-    }
+    outcome = await handleStripeEvent(event);
   } catch (error) {
     console.error('Stripe webhook:', error.message);
     json(res, 500, { error: { code: 'WEBHOOK_ERROR', message: 'Kunde inte hantera händelsen.' } });
     return;
   }
+  if (outcome?.retry) {
+    // 500 gör att Stripe levererar händelsen igen. Ingen aktivering har skett.
+    json(res, 500, { error: { code: 'WEBHOOK_RETRY', message: 'Händelsen kunde inte hanteras just nu.' } });
+    return;
+  }
+  // Databasen är committad. Köade abonnemangshändelser skickas härifrån; en
+  // leverans som misslyckas ligger kvar i outboxen och försöks igen, utan att
+  // Stripe behöver leverera om själva betalningshändelsen.
+  drainOutbox();
   json(res, 200, { received: true });
 }
 
-const server = http.createServer(async (req, res) => {
+/**
+ * Hämtar payment_intent för en charge-händelse som saknar det, men bara när
+ * kopplingen inte redan kan avgöras lokalt. Stripe är källan till sanningen:
+ * inget antagande görs utifrån belopp, tid eller metadata.
+ *
+ * Ett delat charge-id (flera ordrar) eller ett redan sparat charge-id ger
+ * inget externt anrop – då får ingen automatisk åtgärd ske alls.
+ */
+async function enrichChargeEvent(event) {
+  const type = String(event?.type ?? '');
+  if (type !== 'charge.refunded' && !type.startsWith('charge.dispute.')) {
+    return { event, lookup: null };
+  }
+  const object = event?.data?.object ?? {};
+  if (paymentIntentOf(object.payment_intent)) return { event, lookup: null };
+  // H3.5: metadata.order_id är ingen ägarbevisning. En charge kan bära ett
+  // order-id som inte hör ihop med dess betalning (återanvänd eller kopierad
+  // metadata), och då bands händelsen tidigare till fel order: orderns
+  // charge_id skrevs över och en annan kunds Premium kunde återkallas. Nu slås
+  // betalningen alltid upp när den inte redan är känd lokalt, så att
+  // charge → payment_intent → order kan jämföras innan något ändras.
+  // (Kopplingen kan fortfarande avgöras lokalt: sameCharge/paymentIntentForCharge
+  // nedan används när databasen redan bevisar relationen.)
+  const chargeId = type === 'charge.refunded'
+    ? (typeof object.id === 'string' ? object.id : null)
+    : (typeof object.charge === 'string' ? object.charge
+      : (typeof object.charge?.id === 'string' ? object.charge.id : null));
+  if (!chargeId) return { event, lookup: null };
+  const sameCharge = db.prepare('SELECT COUNT(*) AS n FROM payment_orders WHERE charge_id = ?')
+    .get(chargeId).n;
+  if (sameCharge > 0 || paymentIntentForCharge(chargeId)) return { event, lookup: null };
+  const lookup = await lookupChargePaymentIntent(chargeId);
+  if (!lookup.ok) return { event, lookup: { ...lookup, chargeId } };
+  return {
+    event: { ...event, data: { ...event.data, object: { ...object, payment_intent: lookup.paymentIntent } } },
+    lookup: null,
+  };
+}
+
+/**
+ * Avstämningsorsak för ett misslyckat Stripe-uppslag. Orsaken är en fast kod –
+ * aldrig Stripes svarskropp, en nyckel eller en e-postadress – så att
+ * avvikelsen kan visas och följas upp utan att läcka något.
+ */
+const LOOKUP_INCIDENT_REASONS = {
+  // H3.5: en betald checkout utan payment_intent kan inte verifieras alls.
+  no_payment: 'PAYMENT_WITHOUT_PAYMENT_INTENT',
+  timeout: 'LOOKUP_TIMEOUT',
+  network: 'LOOKUP_NETWORK',
+  http_5xx: 'LOOKUP_HTTP_5XX',
+  http_429: 'LOOKUP_RATE_LIMITED',
+  http_408: 'LOOKUP_TIMEOUT',
+  http_401: 'LOOKUP_AUTH_FAILED',
+  http_403: 'LOOKUP_AUTH_FAILED',
+  not_configured: 'LOOKUP_NOT_CONFIGURED',
+  http_404: 'LOOKUP_CHARGE_NOT_FOUND',
+  invalid_json: 'LOOKUP_INVALID_RESPONSE',
+  missing_intent: 'LOOKUP_MISSING_PAYMENT_INTENT',
+  missing_charge: 'LOOKUP_MISSING_PAYMENT_INTENT',
+  unexpected: 'LOOKUP_UNEXPECTED_RESPONSE',
+};
+const lookupIncidentReason = (lookup) =>
+  LOOKUP_INCIDENT_REASONS[lookup?.kind] ?? 'LOOKUP_UNEXPECTED_RESPONSE';
+
+/**
+ * True när avvikelsen för händelsen skapades av ett misslyckat Stripe-uppslag.
+ * Den får stängas automatiskt först när ett nytt försök har gett en koppling –
+ * aldrig av att händelsen bara levereras igen utan att uppslaget lyckats.
+ */
+function priorLookupIncident(eventId) {
+  if (!eventId) return false;
+  const row = db.prepare('SELECT reason FROM stripe_incidents WHERE event_id = ?').get(eventId);
+  return typeof row?.reason === 'string' && row.reason.startsWith('LOOKUP_');
+}
+
+/** Orsaker som betyder att order-, charge- och betalningsuppgifterna inte hör ihop. */
+const RESOLUTION_CONFLICTS = new Set(['CHARGE_ORDER_MISMATCH', 'AMBIGUOUS_CHARGE', 'PAYMENT_MISMATCH']);
+const isResolutionConflict = (reason) => RESOLUTION_CONFLICTS.has(reason);
+
+/**
+ * H3.6.4: underlaget för granskningsraden när en Stripe-webhook ändrar Premium.
+ * Utföraren är alltid 'system' – ingen inloggad användare ligger bakom – och
+ * event-id:t sparas på raden, så åtgärden kan spåras till exakt den leverans
+ * som utlöste den. Raden skrivs av statuslagret i samma transaktion som
+ * övergången, och bara när statusen faktiskt ändras.
+ */
+function systemAudit(event, type, orderId, action, reason) {
+  return {
+    orderId,
+    eventId: String(event?.id ?? '') || null,
+    action,
+    reason: `Stripe ${type}: ${reason}`,
+  };
+}
+
+/**
+ * Hanterar en Stripe-händelse. Alla orderövergångar går genom plans.mjs, där
+ * markOrderPaid är idempotent: en dubblerad händelse ger ingen extra period och
+ * en betalning som kommer efter att ordern avbrutits eller gått ut aktiveras
+ * ändå, eftersom kunden har betalat.
+ *
+ * Returnerar { retry: true } när händelsen inte kan behandlas nu och Stripe bör
+ * leverera den igen. Loggningen anger händelsetyp, händelse-id, order-id och en
+ * orsak – aldrig e-postadresser, kortuppgifter eller rå payload.
+ */
+async function handleStripeEvent(event) {
+  const type = String(event?.type ?? 'okänd');
+  const eventId = String(event?.id ?? 'utan-id');
+  const session = event?.data?.object ?? {};
+  const orderId = typeof session.metadata?.order_id === 'string' ? session.metadata.order_id : '';
+  const log = (reason) => console.error(`Stripe-webhook ${type} (${eventId}): order ${orderId || '-'} – ${reason}`);
+
+  // En händelse som redan hanterats klart behandlas aldrig igen. Händelser som
+  // avbröts med retry sparas inte, så nästa leverans försöker på nytt.
+  if (eventId !== 'utan-id' && stripeEventSeen(eventId)) {
+    log('händelsen är redan hanterad');
+    return null;
+  }
+
+  // Kopplingen hämtas före transaktionen: ett externt anrop får aldrig ske
+  // inuti den, och en redan hanterad händelse ska inte ge ett nytt anrop.
+  // Utan koppling sparas händelsen som en öppen avstämningspost.
+  const enriched = await enrichChargeEvent(event);
+  // En betalning får inte aktivera Premium förrän varje återbetalning/tvist som
+  // sparats utan betalningskoppling har verifierats mot Stripe. Anropet sker
+  // före transaktionen och bara när sådana rader finns.
+  let pendingLink = null;
+  if (type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded') {
+    const session = enriched.event?.data?.object ?? {};
+    if (session.payment_status === 'paid') {
+      // H3.5: kontrollen gäller varje betald checkout – även när sessionen
+      // saknar payment_intent. Då kan betalningen inte verifieras mot Stripe,
+      // och Premium får inte aktiveras (se spärren i applyStripeEvent).
+      pendingLink = await linkPendingChargeEventsToPayment(
+        paymentIntentOf(session.payment_intent), { requirePayment: true, orderId },
+      );
+    }
+  }
+  // Hela händelsen – inklusive orderövergång, periodstatus, outbox-rad och
+  // markeringen att händelsen är hanterad – är en enda databastransaktion.
+  // Ett fel mitt i rullar tillbaka allt och webhooken svarar 500, så Stripe
+  // levererar igen. Inga externa anrop görs inuti transaktionen; outboxen
+  // skickas först efter commit.
+  const outcome = withTransaction(() => {
+    const result = applyStripeEvent(enriched.event, type, log, { lookup: enriched.lookup, pendingLink });
+    if (!result?.retry && eventId !== 'utan-id') recordStripeEvent(eventId, type);
+    return result;
+  });
+  if (outcome?.retry) return outcome;
+  return outcome ?? null;
+}
+
+/** Avstämningspost för en händelse som inte kunde hanteras automatiskt. */
+function stripeIncident(event, object, reason, orderId = null) {
+  const created = Number(event?.created);
+  return {
+    eventId: String(event?.id ?? 'utan-id'),
+    eventType: String(event?.type ?? 'okänd'),
+    sessionId: typeof object?.id === 'string' ? object.id : null,
+    paymentReference: typeof object?.payment_intent === 'string' ? object.payment_intent : null,
+    orderId,
+    amountOre: Number.isInteger(object?.amount_total) ? object.amount_total
+      : Number.isInteger(object?.amount) ? object.amount : null,
+    currency: typeof object?.currency === 'string' ? object.currency.toLowerCase() : null,
+    reason,
+    eventCreatedAt: Number.isFinite(created) && created > 0 ? new Date(created * 1000).toISOString() : null,
+  };
+}
+
+/**
+ * Ordern som hör till en händelse. Ordningen är avsiktlig: ett explicit
+ * order-id först, sedan en payment_intent, och sist ett charge-id – men bara
+ * när redan sparade återbetalningar/tvister med samma charge pekar ut exakt en
+ * betalning. Annars gissas ingen order. Returvärdet innehåller också den
+ * betalning som kunde härledas, så att händelsen sparas på rätt nyckel.
+ */
+function resolvePayment(orderId, paymentIntent, chargeId = null) {
+  const explicit = orderId ? orderById(orderId) : null;
+  if (orderId && !explicit) return { order: null, paymentIntent, reason: 'UNKNOWN_ORDER' };
+
+  if (chargeId) {
+    const byCharge = orderByChargeId(chargeId);
+    // Flera ordrar med samma charge-id är ingen entydig koppling.
+    const sameCharge = db.prepare('SELECT COUNT(*) AS n FROM payment_orders WHERE charge_id = ?')
+      .get(chargeId).n;
+    if (sameCharge > 1) return { order: null, paymentIntent: null, reason: 'AMBIGUOUS_CHARGE' };
+    if (explicit) {
+      // Ett charge-id som hör till en annan order – eller en annan charge än
+      // den metadata-ordern redan har – får aldrig användas mot metadata-ordern.
+      if (explicit.charge_id && explicit.charge_id !== chargeId) {
+        return { order: null, paymentIntent, reason: 'CHARGE_ORDER_MISMATCH' };
+      }
+      if (byCharge && byCharge.id !== explicit.id) {
+        return { order: null, paymentIntent, reason: 'CHARGE_ORDER_MISMATCH' };
+      }
+      if (paymentIntent && explicit.payment_intent && explicit.payment_intent !== paymentIntent) {
+        return { order: null, paymentIntent, reason: 'CHARGE_ORDER_MISMATCH' };
+      }
+      // H3.5: metadata.order_id räcker inte som bevis. Händelsen får bara binda
+      // till ordern när ett redan sparat charge-id eller betalnings-id styrker
+      // relationen. Annars sparas raden per betalning och tillämpas när
+      // betalningen registreras – aldrig på en order som inte kan bevisas.
+      const owner = paymentIntent ? orderByPaymentIntent(paymentIntent) : null;
+      if (owner && owner.id !== explicit.id) {
+        return { order: null, paymentIntent, reason: 'PAYMENT_MISMATCH' };
+      }
+      const proven = Boolean(
+        (paymentIntent && explicit.payment_intent === paymentIntent)
+        || (chargeId && explicit.charge_id === chargeId),
+      );
+      if (!proven) return { order: null, paymentIntent, reason: 'UNKNOWN_ORDER' };
+      return { order: explicit, paymentIntent: paymentIntent ?? explicit.payment_intent ?? null };
+    }
+    if (byCharge) {
+      if (paymentIntent && byCharge.payment_intent && byCharge.payment_intent !== paymentIntent) {
+        return { order: null, paymentIntent, reason: 'CHARGE_ORDER_MISMATCH' };
+      }
+      return { order: byCharge, paymentIntent: paymentIntent ?? byCharge.payment_intent ?? null };
+    }
+  }
+
+  if (explicit) {
+    if (paymentIntent && explicit.payment_intent && explicit.payment_intent !== paymentIntent) {
+      return { order: null, paymentIntent, reason: 'PAYMENT_MISMATCH' };
+    }
+    const owner = paymentIntent ? orderByPaymentIntent(paymentIntent) : null;
+    if (owner && owner.id !== explicit.id) {
+      return { order: null, paymentIntent, reason: 'PAYMENT_MISMATCH' };
+    }
+    return { order: explicit, paymentIntent: paymentIntent ?? explicit.payment_intent ?? null };
+  }
+
+  const effectiveIntent = paymentIntent ?? paymentIntentForCharge(chargeId);
+  const order = effectiveIntent ? orderByPaymentIntent(effectiveIntent) : null;
+  return {
+    order,
+    paymentIntent: effectiveIntent,
+    reason: order ? null : 'UNKNOWN_ORDER',
+  };
+}
+
+/**
+ * Tillämpar en Stripe-händelse. Returnerar { retry: true } när händelsen inte
+ * kan behandlas nu och Stripe bör leverera den igen.
+ */
+function applyStripeEvent(event, type, log, context = {}) {
+  // Ett misslyckat Stripe-uppslag är inte samma sak som en händelse som saknar
+  // koppling. Händelsen sparas ändå varaktigt (återbetalning/tvist per charge
+  // och en avvikelse), men ett tillfälligt fel får inte räknas som hanterat:
+  // då svarar webhooken 500 så att Stripe levererar igen och uppslaget görs om.
+  const lookup = context.lookup ?? null;
+  const lookupFailed = Boolean(lookup && lookup.ok === false);
+  const object = event?.data?.object ?? {};
+  const orderId = typeof object.metadata?.order_id === 'string' ? object.metadata.order_id : '';
+  // Stripe kan skicka id:n som sträng eller som ett expanderat objekt. Båda
+  // normaliseras till sträng så att en expanderad payload inte tyst tappar
+  // kopplingen till betalningen.
+  const paymentIntent = paymentIntentOf(object.payment_intent);
+  const chargeId = typeof object.charge === 'string'
+    ? object.charge
+    : (typeof object.charge?.id === 'string' ? object.charge.id : null);
+
+  switch (type) {
+    case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded': {
+      // Fördröjd betalning som ännu inte är bekräftad ger inget att göra nu.
+      if (object.payment_status !== 'paid') return null;
+      if (!orderId) { log('session utan order-id ignoreras'); return null; }
+      const order = orderById(orderId);
+      if (!order) {
+        // Utan order finns inget att aktivera. Händelsen sparas för utredning och
+        // Stripe får leverera igen, så att ett senare återställt databassystem
+        // kan slutföra köpet i stället för att betalningen tyst försvinner.
+        noteStripeIncident(stripeIncident(event, object, 'UNKNOWN_ORDER', orderId));
+        log('ordern finns inte – avstämningspost skapad, Stripe får leverera igen');
+        return { retry: true };
+      }
+
+
+      // Beloppet måste vara ett giltigt heltal i rätt valuta. Saknas det är
+      // händelsen ofullständig: ingen aktivering, och Stripe får leverera om.
+      const amount = object.amount_total;
+      if (amount === 0) {
+        // H3.5: en nollbeloppssession är inte ett betalflöde i den här appen –
+        // alla planer kostar pengar. Den avgränsas därför explicit i stället
+        // för att behandlas som en vanlig betalning eller retryas i evighet.
+        noteStripeIncident(stripeIncident(event, object, 'ZERO_AMOUNT_CHECKOUT', orderId));
+        log('nollbeloppssession – ingen aktivering, avstämningspost skapad');
+        return null;
+      }
+      if (!Number.isInteger(amount) || amount < 0) {
+        log('beloppet saknas eller är ogiltigt');
+        return { retry: true };
+      }
+      // Fel valuta kan inte rättas genom en ny leverans: ordern noteras för
+      // granskning i stället för att aktiveras.
+      if (String(object.currency || '').toLowerCase() !== ORDER_CURRENCY) {
+        noteOrder(orderId, `Valutan ${String(object.currency ?? 'okänd')} stämmer inte med orderns ${ORDER_CURRENCY} (Stripe ${object.id}).`);
+        log('valutan stämmer inte');
+        return null;
+      }
+      if (amount < order.amount_ore) {
+        // Betalningen täcker inte ordern: ingen aktivering, utan en notering
+        // som administratören kan granska och hantera manuellt.
+        noteOrder(orderId, `Beloppet ${amount} öre understiger ordens ${order.amount_ore} öre (Stripe ${object.id}).`);
+        log('beloppet understiger orderns belopp');
+        return null;
+      }
+      // Sist, precis före aktiveringen: en tidigare återbetalning eller tvist
+      // som sparats utan betalningskoppling måste verifieras mot Stripe. Går
+      // det inte nu får ingen Premium skapas – ett tillfälligt fel ger 500 så
+      // att Stripe levererar igen, ett bestående sparas som öppen avvikelse och
+      // kan köras om av en administratör. Belopps- och valutafel noteras innan
+      // den här kontrollen, så deras förklaring går aldrig förlorad.
+      if (context.pendingLink && context.pendingLink.ok === false) {
+        noteStripeIncident(stripeIncident(event, object, lookupIncidentReason(context.pendingLink), orderId));
+        log('en tidigare återbetalning/tvist kunde inte verifieras – ingen aktivering');
+        return { retry: context.pendingLink.retryable === true };
+      }
+      const paid = markOrderPaid(orderId, {
+        providerRef: object.id,
+        paymentIntent,
+        note: 'Stripe-webhook',
+        // H3.6.4: en återbetalning/tvist som redan fanns när betalningen
+        // registreras stänger Premium i den här transaktionen. Övergången får
+        // samma granskningsrad som när händelserna kommer i omvänd ordning.
+        audit: { eventId: String(event?.id ?? '') || null, type },
+      });
+      if (paid.userMissing) {
+        // Kontot raderades innan betalningen registrerades. Ordern är betald och
+        // bevaras anonymt, men ingen Premium aktiveras. Posten kräver manuell
+        // återbetalning; Stripe ska inte leverera händelsen igen.
+        noteStripeIncident(stripeIncident(event, object, 'PAID_AFTER_ACCOUNT_DELETION', orderId));
+        log('betalningen gäller ett raderat konto – ingen aktivering, avstämningspost skapad');
+        return null;
+      }
+      if (paid.settlement === 'refund_revoked') {
+        appendOrderNote(orderId, `Full återbetalning fanns registrerad före betalningen (Stripe ${object.id}). Premium skapades och återkallades direkt.`);
+        log('full återbetalning kom före betalningen – Premium återkallat direkt');
+      } else if (paid.settlement === 'dispute_paused') {
+        appendOrderNote(orderId, `Tvist fanns registrerad före betalningen (Stripe ${object.id}). Premium pausades direkt.`);
+        log('tvist kom före betalningen – Premium pausat direkt');
+      } else if (paid.settlement === 'dispute_revoked') {
+        appendOrderNote(orderId, `Förlorad tvist fanns registrerad före betalningen (Stripe ${object.id}). Premium skapades och återkallades direkt.`);
+        log('förlorad tvist kom före betalningen – Premium återkallat direkt');
+      }
+      // En tidigare avstämningspost för samma händelse är nu utredd, och en
+      // tvist som sparats före betalningen har fått sin orderkoppling.
+      resolveStripeIncident(String(event?.id ?? ''));
+      if (paymentIntent && paid.disputeState && paid.disputeState !== 'none') {
+        resolveDisputeIncidentsForPayment(paymentIntent);
+      }
+      if (paid.refundState === 'partial') {
+        // Delåterbetalningen kräver manuell bedömning av Premium. Posten skapas
+        // efter resolve-anropet, så att den ligger kvar som öppen. Har
+        // återbetalningshändelsen redan skapat en öppen post för samma order
+        // (den kom före betalningen) skapas ingen dubblett.
+        appendOrderNote(orderId, `Delåterbetalning fanns registrerad före betalningen (Stripe ${object.id}). Kräver manuell bedömning av Premium.`);
+        const existing = db.prepare(`SELECT 1 FROM stripe_incidents
+          WHERE order_id = ? AND reason = 'PARTIAL_REFUND_MANUAL' AND resolved_at IS NULL`).get(orderId);
+        if (!existing) noteStripeIncident(stripeIncident(event, object, 'PARTIAL_REFUND_MANUAL', orderId));
+        log('delåterbetalning fanns före betalningen – avstämningspost skapad');
+      }
+      return null;
+    }
+
+    case 'checkout.session.expired':
+      if (orderId) expireOrder(orderId, 'Stripe-sessionen gick ut.');
+      return null;
+
+    case 'checkout.session.async_payment_failed':
+      if (orderId) failOrder(orderId, 'Stripe rapporterade att betalningen misslyckades.');
+      return null;
+
+    case 'charge.refunded': {
+      // charge.refunded är Stripes auktoritativa besked om att en återbetalning
+      // har genomförts. Ordern hittas via order-id, betalningens id eller – bara
+      // när en sparad rad med samma charge pekar ut exakt en betalning – via
+      // charge-id:t.
+      const amount = Number.isInteger(object.amount) ? object.amount : null;
+      const refunded = Number.isInteger(object.amount_refunded) ? object.amount_refunded : null;
+      const full = object.refunded === true
+        || (amount !== null && refunded !== null && amount > 0 && refunded >= amount);
+      const chargeId = typeof object.id === 'string' ? object.id : null;
+      const resolved = resolvePayment(orderId, paymentIntent, chargeId);
+      // Order-, charge- och betalningsuppgifterna motsäger varandra. Ingen
+      // återbetalning får då kopplas till någon order – varken nu eller när en
+      // senare betalning registreras. Händelsen sparas för manuell granskning.
+      if (isResolutionConflict(resolved.reason)) {
+        // H3.5: beviset sparas även när kopplingen avvisas. Annars finns ingen
+        // sparad återbetalning för avvikelsen och en administratör kan varken
+        // granska eller köra om den. Ingen order rörs.
+        recordPendingRefund({
+          eventId: String(event?.id ?? ''),
+          paymentIntent: resolved.paymentIntent,
+          chargeId,
+          amountOre: amount,
+          refundedOre: refunded,
+          full,
+        });
+        // H3.6: beviset får en köpost så att det kan bindas när Stripe svarar.
+        enqueueReconciliation({
+          kind: 'refund', eventId: String(event?.id ?? ''),
+          paymentIntent: resolved.paymentIntent, chargeId,
+        });
+        noteStripeIncident(stripeIncident(event, object, resolved.reason));
+        log(`uppgifterna stämmer inte överens (${resolved.reason}) – ingen åtgärd, avstämningspost skapad`);
+        return null;
+      }
+      const order = resolved.order;
+      if (order) linkChargeToOrder(order.id, chargeId, resolved.paymentIntent);
+      if (!order) {
+        // Ingen order ännu (betalningshändelsen kan komma senare, eller så
+        // saknar charge-objektet order-id). Återbetalningen sparas per
+        // payment_intent/charge och tillämpas när betalningen registreras, så
+        // att en full återbetalning aldrig kan lämna ett aktivt Premium.
+        const pending = resolved.paymentIntent ? pendingRefundForPayment(resolved.paymentIntent) : null;
+        recordPendingRefund({
+          eventId: String(event?.id ?? ''),
+          paymentIntent: resolved.paymentIntent,
+          chargeId,
+          amountOre: amount,
+          refundedOre: refunded,
+          full,
+        });
+        if (!full && pending?.full) {
+          // En sen delåterbetalning efter en redan sparad full återbetalning
+          // får inte skapa en manuell delåterbetalningspost. Full förblir full.
+          log('sen delåterbetalning efter full återbetalning ignoreras');
+          return null;
+        }
+        // H3.6: kön försöker binda beviset till rätt betalning och order.
+        enqueueReconciliation({
+          kind: 'refund', eventId: String(event?.id ?? ''),
+          paymentIntent: resolved.paymentIntent, chargeId,
+        });
+        // H3.5: en delåterbetalning som ännu inte kan kopplas till en order
+        // behöver ändå en manuell bedömning av Premium. Därför får den
+        // PARTIAL_REFUND_MANUAL som orsak redan här; posten stängs inte
+        // automatiskt när betalningen registreras.
+        noteStripeIncident(stripeIncident(event, object,
+          lookupFailed ? lookupIncidentReason(lookup)
+            : (!full ? 'PARTIAL_REFUND_MANUAL' : 'REFUND_UNKNOWN_ORDER')));
+        log(lookupFailed
+          ? 'Stripe-uppslaget misslyckades – återbetalningen sparad per charge, avstämningspost skapad'
+          : 'återbetalningen kunde inte kopplas till en order – sparad per payment_intent, avstämningspost skapad');
+        // Ett tidigare uppslagsfel är nu utrett: återbetalningen är kopplad till
+        // betalningen och tillämpas när den registreras. Bara en avvikelse som
+        // just gällde uppslaget stängs – en vanlig "okänd order" ligger kvar.
+        if (resolved.paymentIntent && priorLookupIncident(String(event?.id ?? ''))) {
+          resolveStripeIncident(String(event?.id ?? ''),
+            'Stripe-uppslaget lyckades vid en ny leverans. Återbetalningen är kopplad till betalningen.');
+        }
+        // Ett tillfälligt uppslagsfel (timeout, 5xx, 429) betyder att händelsen
+        // inte är färdigbehandlad: 500 gör att Stripe levererar igen och
+        // uppslaget görs om. Bestående fel sparas som öppen avvikelse.
+        return lookupFailed && lookup.retryable ? { retry: true } : null;
+      }
+      // En full återbetalning är slutgiltig. En fördröjd eller upprepad
+      // delåterbetalning får varken sänka läget, öppna en ny manuell post
+      // eller skriva över orderns befintliga förklaring.
+      if (order.refund_state === 'full') {
+        resolveStripeIncident(String(event?.id ?? ''));
+        resolvePartialRefundIncidents(order.id);
+        log('återbetalningen är redan full – ingen ny åtgärd');
+        return null;
+      }
+      // Återbetalningen sparas på ordern innan något annat avgörs. Den kan komma
+      // före betalningshändelsen, och betalningen ska då avgöras på samma sätt
+      // som om den kommit efter. Läget är monotont och idempotent.
+      recordOrderRefund(order.id, { full, refundedOre: refunded });
+      // H3.5: en rad som sparades innan ordern kunde matchas får nu sin
+      // orderkoppling, så att avvikelsen och ordern pekar på samma post.
+      recordPendingRefund({
+        eventId: String(event?.id ?? ''),
+        paymentIntent: resolved.paymentIntent,
+        chargeId,
+        orderId: order.id,
+        amountOre: amount,
+        refundedOre: refunded,
+        full,
+      });
+      if (order.status !== 'paid') {
+        // Ingen period finns ännu. Nästa betalningshändelse använder det
+        // sparade läget och lämnar aldrig ett aktivt Premium efter en full
+        // återbetalning. Ingen avstämningspost behövs.
+        noteOrder(order.id, full
+          ? `Full återbetalning ${refunded ?? '?'} av ${amount ?? '?'} öre registrerad före betalningen (Stripe ${object.id ?? '-'}).`
+          : `Delåterbetalning ${refunded ?? '?'} av ${amount ?? '?'} öre registrerad före betalningen (Stripe ${object.id ?? '-'}).`);
+        log('återbetalning registrerad före betalningen – ingen aktivering ännu');
+        return null;
+      }
+      if (!full) {
+        // Delåterbetalning: ingen automatisk proportionell beräkning av Premium.
+        // Ordern noteras och händelsen sparas för manuell hantering.
+        appendOrderNote(order.id, `Delåterbetalning ${refunded ?? '?'} av ${amount ?? '?'} öre (Stripe ${object.id ?? '-'}). Kräver manuell bedömning av Premium.`);
+        noteStripeIncident(stripeIncident(event, object, 'PARTIAL_REFUND_MANUAL', order.id));
+        log('delåterbetalning noterad för manuell hantering');
+        return null;
+      }
+      // Full återbetalning: kunden ska inte behålla en betald tjänst. Perioden
+      // återkallas, men raden och betalningshistoriken ligger kvar.
+      appendOrderNote(order.id, `Återbetald i sin helhet (Stripe ${object.id ?? '-'}). Premium återkallades.`);
+      const subscription = subscriptionForOrder(order.id);
+      if (subscription) {
+        revokeSubscription(subscription.id, 'Full återbetalning', {
+          audit: systemAudit(event, type, order.id, 'webhook-revoke',
+            'full återbetalning. Premium återkallades.'),
+        });
+        resolveStripeIncident(String(event?.id ?? ''));
+        // En tidigare delåterbetalning är nu full och kräver ingen manuell
+        // bedömning längre.
+        resolvePartialRefundIncidents(order.id);
+        log('full återbetalning hanterad – Premium återkallat');
+      } else {
+        noteStripeIncident(stripeIncident(event, object, 'REFUND_WITHOUT_SUBSCRIPTION', order.id));
+        log('återbetalningen saknar en prenumeration – avstämningspost skapad');
+      }
+      return null;
+    }
+
+    case 'charge.dispute.created':
+    case 'charge.dispute.updated':
+    case 'charge.dispute.closed': {
+      const disputeId = typeof object.id === 'string' ? object.id : '';
+      const status = String(object.status ?? '');
+      if (!disputeId) { log('tvist utan id ignoreras'); return null; }
+      const resolved = resolvePayment(orderId, paymentIntent, chargeId);
+      // Samma skydd som för återbetalningar: en tvist som inte hör ihop med
+      // metadata-ordern får varken pausa eller återkalla någon period.
+      if (isResolutionConflict(resolved.reason)) {
+        // Samma som för återbetalningar: spara beviset, men rör ingen order.
+        recordDispute({
+          disputeId,
+          paymentIntent: resolved.paymentIntent,
+          chargeId,
+          amountOre: Number.isInteger(object.amount) ? object.amount : null,
+          currency: typeof object.currency === 'string' ? object.currency.toLowerCase() : null,
+          status: status || 'unknown',
+          // H3.6.8 (A1): bevisets händelse följer med till kön.
+          eventId: String(event?.id ?? '') || null,
+        });
+        // H3.6.10 (A1-2): även i konfliktdalen ska ett terminalt closed/lost
+        // låsas som outcome. Annars kunde en sen created/needs_response skriva
+        // tillbaka en icke-terminal status eftersom outcome var NULL.
+        if (type === 'charge.dispute.closed' && (status === 'won' || status === 'lost')) {
+          closeDispute(disputeId, status, String(event?.id ?? '') || null);
+        }
+        enqueueReconciliation({
+          kind: 'dispute', eventId: String(event?.id ?? ''), disputeId,
+          paymentIntent: resolved.paymentIntent, chargeId,
+        });
+        noteStripeIncident(stripeIncident(event, object, resolved.reason));
+        log(`uppgifterna stämmer inte överens (${resolved.reason}) – ingen åtgärd, avstämningspost skapad`);
+        return null;
+      }
+      let order = resolved.order;
+      if (order) linkChargeToOrder(order.id, chargeId, resolved.paymentIntent);
+      // Tvisten sparas alltid, även när ordern inte kan matchas ännu. Stripe
+      // skickar inget order-id i dispute.metadata (fältet är tomt och ärver
+      // inte PaymentIntent-metadata), så payment_intent och charge är de
+      // bestående kopplingarna. När betalningen senare registreras tillämpas
+      // läget i samma transaktion i markOrderPaid.
+      const recordedDispute = recordDispute({
+        disputeId,
+        orderId: order?.id ?? null,
+        userId: order?.user_id ?? null,
+        paymentIntent: resolved.paymentIntent,
+        chargeId,
+        amountOre: Number.isInteger(object.amount) ? object.amount : null,
+        currency: typeof object.currency === 'string' ? object.currency.toLowerCase() : null,
+        status: status || 'unknown',
+        // H3.6.8 (A1): bevisets händelse följer med till kön.
+        eventId: String(event?.id ?? '') || null,
+      });
+      const record = type === 'charge.dispute.closed' && (status === 'won' || status === 'lost')
+        ? closeDispute(disputeId, status, String(event?.id ?? '') || null)
+        : recordedDispute;
+      // H3.6.10 (A1-1): arbetaren kan ha kopplat tvisten till en order och
+      // kört klart innan den här händelsen hann fram. Ordern kan då inte lösas
+      // från händelsen (Stripe-uppslaget kan tillfälligt ha misslyckats), men
+      // den bestående tvisteraden bär redan en verifierad orderkoppling. Den
+      // används här – efter samma bevisprövning som en vanlig koppling – så
+      // att ett terminalt beslut inte tappas. Ingen metadata-koppling och
+      // ingen gissning används; ordern måste fortfarande matcha betalningen.
+      if (!order && record?.order_id) {
+        const recovered = resolvePayment(
+          record.order_id, record.payment_intent ?? resolved.paymentIntent, null,
+        );
+        if (recovered.order && recovered.order.id === record.order_id
+          && !isResolutionConflict(recovered.reason)) {
+          order = recovered.order;
+          linkChargeToOrder(order.id, chargeId, record.payment_intent ?? resolved.paymentIntent);
+          // Fyller eventuella saknade kopplingsfält på den sparade raden. Inget
+          // bevis ändras, så köpostens event-id rör sig inte här.
+          recordDispute({
+            disputeId,
+            orderId: order.id,
+            userId: order.user_id,
+            paymentIntent: record.payment_intent ?? resolved.paymentIntent,
+            chargeId: record.charge_id ?? chargeId,
+            amountOre: Number.isInteger(object.amount) ? object.amount : null,
+            currency: typeof object.currency === 'string' ? object.currency.toLowerCase() : null,
+            status: status || 'unknown',
+          });
+          log('tvisten kopplades till ordern via sparat bevis – läget tillämpas');
+        }
+      }
+      if (!order) {
+        enqueueReconciliation({
+          kind: 'dispute', eventId: String(event?.id ?? ''), disputeId,
+          paymentIntent: resolved.paymentIntent, chargeId,
+        });
+        noteStripeIncident(stripeIncident(event, object,
+          lookupFailed ? lookupIncidentReason(lookup) : 'DISPUTE_UNKNOWN_ORDER'));
+        log(lookupFailed
+          ? 'Stripe-uppslaget misslyckades – tvisten sparad per charge, avstämningspost skapad'
+          : 'tvisten kunde inte kopplas till en order – sparad per payment_intent, avstämningspost skapad');
+        if (resolved.paymentIntent && priorLookupIncident(String(event?.id ?? ''))) {
+          resolveStripeIncident(String(event?.id ?? ''),
+            'Stripe-uppslaget lyckades vid en ny leverans. Tvisten är kopplad till betalningen.');
+        }
+        return lookupFailed && lookup.retryable ? { retry: true } : null;
+      }
+      // Tvistens läge sparas på ordern innan perioden slås upp, så att en
+      // betalningshändelse som kommer senare kan pausas eller återkallas. Ett
+      // avgjort utfall är slutgiltigt och skrivs aldrig över av en fördröjd
+      // "created"-händelse. Orderns sammanfattning räknas ur alla tvister som
+      // hör till ordern, så en vunnen tvist kan inte dölja en förlorad.
+      const persistedDispute = type === 'charge.dispute.closed'
+        ? (status === 'won' || status === 'lost' ? status : null)
+        : (type === 'charge.dispute.created' ? 'open' : null);
+      if (persistedDispute) recordOrderDispute(order.id, { state: persistedDispute, disputeId });
+
+      if (type === 'charge.dispute.closed') {
+        if (status !== 'won' && status !== 'lost') {
+          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_UNKNOWN_STATUS', order.id));
+          log(`tvisten stängdes med okänd status "${status}" – avstämningspost skapad`);
+          return null;
+        }
+        const subscription = subscriptionForOrder(order.id);
+        if (!subscription) {
+          if (order.status !== 'paid') {
+            // Betalningen har inte registrerats ännu. Läget ligger kvar på
+            // ordern och tillämpas när betalningshändelsen kommer.
+            log('tvisten stängdes före betalningen – läget sparas på ordern');
+            return null;
+          }
+          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', order.id));
+          log('tvisten kunde inte kopplas till en prenumeration – avstämningspost skapad');
+          return null;
+        }
+        const summary = orderDisputeSummary(order.id) ?? status;
+        if (status === 'won') {
+          // En vunnen tvist återställer bara perioden om ingen annan tvist för
+          // samma order fortfarande är öppen eller förlorad. Annars är
+          // Premium fortsatt pausat/återkallat.
+          if (subscription.status === 'paused') {
+            if (summary === 'won') {
+              const resumed = resumeSubscription(subscription.id, 'Tvist vunnen', {
+                audit: systemAudit(event, type, order.id, 'webhook-resume',
+                  'tvist vunnen. Premium återupptogs.'),
+              });
+              if (resumed?.resumeBlocked === 'EXPIRED') {
+                appendOrderNote(order.id, `Tvist vunnen (Stripe ${disputeId}) men perioden har gått ut; Premium återupptas inte.`);
+                log('tvist vunnen men perioden har gått ut – ingen återupptagning');
+              } else {
+                log('tvist vunnen – Premium återställt');
+              }
+            } else {
+              log('tvist vunnen men andra tvister är fortfarande öppna eller förlorade – perioden förblir pausad');
+            }
+          } else if (summary === 'lost' && subscription.status !== 'revoked') {
+            revokeSubscription(subscription.id, 'Tvist förlorad', {
+              audit: systemAudit(event, type, order.id, 'webhook-revoke',
+                'tvist vunnen men en annan tvist är förlorad. Premium återkallades.'),
+            });
+            log('tvist vunnen men en annan tvist är förlorad – Premium återkallat');
+          } else {
+            log(`tvist vunnen – perioden är ${subscription.status}`);
+          }
+        } else {
+          if (subscription.status !== 'revoked') {
+            revokeSubscription(subscription.id, 'Tvist förlorad', {
+              audit: systemAudit(event, type, order.id, 'webhook-revoke',
+                'tvist förlorad. Premium återkallades.'),
+            });
+            log('tvist förlorad – Premium återkallat');
+          } else {
+            log('tvist förlorad – perioden var redan återkallad');
+          }
+          appendOrderNote(order.id, `Tvist förlorad (Stripe ${disputeId}). Premium återkallades.`);
+        }
+        resolveStripeIncident(String(event?.id ?? ''));
+        return null;
+      }
+
+      // En fördröjd "created" som kommer efter att tvisten avgjorts får inte
+      // pausa ett konto som redan hanterats.
+      if (record?.outcome) {
+        log('tvisten är redan avgjord – fördröjd händelse ignoreras');
+        return null;
+      }
+      const subscription = subscriptionForOrder(order.id);
+      if (!subscription) {
+        if (order.status !== 'paid') {
+          // Tvisten kom före betalningen. Ordern pausas när betalningen
+          // registreras, så att slutresultatet blir detsamma som vid omvänd
+          // ordning. Ingen avstämningspost behövs.
+          log('tvisten öppnades före betalningen – läget sparas på ordern');
+          return null;
+        }
+        noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', order.id));
+        log('tvisten kunde inte kopplas till en prenumeration – avstämningspost skapad');
+        return null;
+      }
+      if (subscription.status === 'active') {
+        pauseSubscription(subscription.id, `Tvist öppnad (${status || 'okänd status'})`, {
+          audit: systemAudit(event, type, order.id, 'webhook-pause',
+            `tvist öppnad (${status || 'okänd status'}). Premium pausades.`),
+        });
+        log('tvist öppnad – Premium pausat');
+      } else {
+        log(`tvist öppnad men perioden är redan ${subscription.status}`);
+      }
+      return null;
+    }
+
+    default:
+      return null;
+  }
+}
+
+async function handleRequest(req, res) {
   applySecurityHeaders(req, res);
+  // Ett saknat, tomt eller felformat Host-värde avvisas direkt. Det används
+  // aldrig för att bygga en URL, så det kan inte längre krascha processen.
+  // HTTP/1.0 kräver ingen Host-header; en sådan förfrågan accepteras därför om
+  // headern helt saknas (men aldrig om den finns och är felaktig).
+  const hostMissingHttp10 = req.headers.host === undefined && String(req.httpVersion || '') === '1.0';
+  if (!hostMissingHttp10 && !validHostHeader(req.headers.host)) {
+    json(res, 400, { error: { code: 'BAD_HOST', message: 'Ogiltig Host-header.' } });
+    return;
+  }
   if (String(req.url || '').length > 8192) {
     json(res, 414, { error: { code: 'URI_TOO_LONG', message: 'Adressen är för lång.' } });
     return;
   }
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const url = parseRequestUrl(req.url);
+  if (!url) {
+    json(res, 400, { error: { code: 'BAD_URL', message: 'Ogiltig adress i förfrågan.' } });
+    return;
+  }
   const pathname = url.pathname;
 
   if (pathname === '/api/webhooks/stripe' && req.method === 'POST') {
@@ -3306,6 +5775,15 @@ const server = http.createServer(async (req, res) => {
       user: auth?.user ?? null, token: auth?.token ?? (parseCookies(req.headers.cookie || '')[SESSION_COOKIE] ?? null),
     };
     if (!route.opts?.public && !ctx.user) throw new HttpError(401, 'UNAUTHENTICATED', 'Du måste vara inloggad.');
+    // Elevidentiteten löses upp en gång per request, innan någon handler körs.
+    // En session som pekar på en raderad eller främmande barnprofil nekas här.
+    if (!route.opts?.public) learnerFor(ctx);
+    // Barnläget ärver förälderns session. Allt som rör föräldrakontot, ekonomin
+    // eller administrationen kräver att föräldern har växlat tillbaka, annars
+    // kunde ett barn radera eller ändra förälderns konto.
+    if (route.opts?.parentOnly && activeChild(ctx)) {
+      throw new HttpError(403, 'CHILD_MODE', 'Växla tillbaka till föräldraläget för att göra det här.');
+    }
     const result = await route.handler(ctx);
     if (result?.raw) {
       res.writeHead(result.status ?? 200, {
@@ -3319,7 +5797,19 @@ const server = http.createServer(async (req, res) => {
     const payload = result && typeof result === 'object' && 'body' in result ? result.body : result;
     json(res, result?.status ?? 200, payload, result?.cookies ? { 'Set-Cookie': result.cookies } : {});
   } catch (error) {
-    if (error instanceof HttpError) {
+    // Databasspärren mot raderade barnprofiler ska aldrig nås i normal drift
+    // (servern kontrollerar före skrivningen), men ger ett tydligt 401 i
+    // stället för 500 om en framtida kodväg missar kontrollen.
+    if (String(error?.message || '').includes('LEARNER_REMOVED')) {
+      json(res, 401, { error: { code: 'INVALID_SESSION', message: 'Sessionen gäller en barnprofil som inte längre finns. Logga in igen.' } });
+      return;
+    }
+    // En trasig cookie är klientdata och ska ge ett kontrollerat 400-svar.
+    if (error && error.code === 'BAD_COOKIE' && !(error instanceof HttpError)) {
+      json(res, 400, { error: { code: 'BAD_COOKIE', message: 'Cookien kunde inte tolkas. Logga in igen.' } });
+      return;
+    }
+    if (error instanceof HttpError || error instanceof MarketplaceError) {
       // Vid för stor body är resten av förfrågan oläst: svara och stäng sedan.
       if (error.status === 413) res.setHeader('Connection', 'close');
       json(res, error.status, { error: { code: error.code, message: error.message, ...error.extra } });
@@ -3329,6 +5819,29 @@ const server = http.createServer(async (req, res) => {
     console.error('Unhandled error:', error);
     json(res, 500, { error: { code: 'SERVER_ERROR', message: 'Något gick fel på servern. Försök igen.' } });
   }
+}
+
+/**
+ * Varje förfrågan hanteras i ett eget löfte. Ett fel som ändå slipper ut här
+ * loggas och besvaras med 500 i stället för att bli en ohanterad rejection som
+ * avslutar hela serverprocessen.
+ */
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((error) => {
+    console.error('Unhandled request error:', error);
+    if (!res.headersSent) {
+      json(res, 500, { error: { code: 'SERVER_ERROR', message: 'Något gick fel på servern. Försök igen.' } });
+    } else {
+      res.destroy();
+    }
+  });
+});
+
+// Trasiga HTTP-meddelanden ska besvaras med 400 och stängd anslutning i stället
+// för att lämna anslutningen hängande eller krascha processen.
+server.on('clientError', (error, socket) => {
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  else socket.destroy();
 });
 
 // Utgångna sessioner städas vid start och därefter var sjätte timme. Rutinen
@@ -3348,6 +5861,51 @@ function cleanupExpiredSessions() {
 }
 cleanupExpiredSessions();
 setInterval(cleanupExpiredSessions, 6 * 3600_000).unref();
+
+/**
+ * M-02: när kravet på verifierad e-post slås på får befintliga konton inte
+ * låsas ute. Konton som redan fanns när kravet aktiverades markerades en gång
+ * som verifierade; kravet gäller från och med nästa registrering. Åtgärden
+ * sparas som en flagga i schema_meta och körs därför aldrig om – en senare
+ * registrering utan verifiering blir inte automatiskt godkänd.
+ */
+function grandfatherExistingAccounts() {
+  if (!emailVerificationRequired()) return;
+  const done = db.prepare("SELECT value FROM schema_meta WHERE key = 'email_verification_backfill'").get();
+  if (done) return;
+  const ts = nowIso();
+  const changed = db.prepare('UPDATE users SET email_verified_at = ? WHERE email_verified_at IS NULL AND created_at <= ?')
+    .run(ts, ts).changes;
+  db.prepare(`INSERT INTO schema_meta (key, value) VALUES ('email_verification_backfill', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(ts);
+  if (changed) {
+    console.log(`E-postverifiering: ${changed} befintliga konton markerades som verifierade en gång.`);
+  }
+}
+
+try {
+  grandfatherExistingAccounts();
+} catch (error) {
+  console.error('E-postverifiering: kunde inte uppdatera befintliga konton:', error?.message || error);
+}
+
+// Outboxen kan ha rader kvar från en tidigare process (t.ex. ett avbrott mellan
+// commit och leverans). De skickas vid start och därefter varje minut.
+drainOutbox();
+setInterval(drainOutbox, 60_000).unref();
+
+// H3.6: fyll mutabakatskön från bevis som redan finns. Inga externa anrop görs
+// här, och en stor historik kan inte blockera uppstarten.
+try {
+  seedReconciliationTasks();
+} catch (error) {
+  console.error('Mutabakat:', error?.message || error);
+}
+if (reconciliationEnabled()) {
+  setInterval(() => {
+    runReconciliationTick().catch((error) => console.error('Mutabakat:', error?.message || error));
+  }, RECONCILIATION_INTERVAL_MS).unref();
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`Study Reward körs på http://${HOST}:${PORT}`);

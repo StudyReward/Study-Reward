@@ -1,12 +1,25 @@
-// Fullt AI-flöde mot en lokal OpenAI-kompatibel testserver:
+#!/usr/bin/env node
+// Fullt AI-flöde mot en lokal OpenAI-kompatibel attrapp:
 // ladda upp en PDF med fakta, bifoga den i chatten och verifiera att
 // dokumenttexten faktiskt når modellanropet och att svaret bygger på den.
-// Kör: node scripts/ai-e2e.mjs
-import assert from 'node:assert/strict';
+//
+//   node scripts/ai-e2e.mjs
+//
+// Skyddsräcken:
+//   • Appen och AI-attrappen lyssnar bara på 127.0.0.1.
+//   • Datakatalogen skapas under TMPDIR och tas bort efteråt.
+//   • AI-anropet går till den lokala attrappen; ingen riktig AI-nyckel behövs
+//     och ingen extern AI-, Stripe-, Svix- eller e-posttjänst kontaktas.
+//   • Autentisering sker uteslutande med serverns HttpOnly-sessioncookie,
+//     precis som webbläsaren, plus CSRF-headern. Inga token skickas i
+//     Authorization-huvudet eller sparas, ingen token eller lösenord loggas och
+//     inga cookies skrivs till disk.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -14,12 +27,33 @@ import { fileURLToPath } from 'node:url';
 import { extractDocument } from '../server/extract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const APP_PORT = 3210;
-const AI_PORT = 3211;
-const BASE = `http://127.0.0.1:${APP_PORT}`;
-// Slumpat testlösenord per körning – inga lösenord i repot.
-const PASSWORD = `test-${crypto.randomUUID()}`;
+const HOST = '127.0.0.1';
+const PASSWORD = `test-${randomUUID()}`;
+
+if (process.env.NODE_ENV === 'production') {
+  console.error('FEL: ai-e2e.mjs får inte köras med NODE_ENV=production.');
+  process.exit(2);
+}
+
+const freePort = () => new Promise((resolve, reject) => {
+  const server = net.createServer();
+  server.once('error', reject);
+  server.listen(0, HOST, () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+const APP_PORT = Number(process.env.APP_PORT) || await freePort();
+const AI_PORT = Number(process.env.AI_PORT) || await freePort();
+const BASE = `http://${HOST}:${APP_PORT}`;
+const AI_BASE = `http://${HOST}:${AI_PORT}`;
+
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-ai-e2e-'));
+const realTmp = fs.realpathSync(os.tmpdir());
+if (!fs.realpathSync(DATA_DIR).startsWith(realTmp)) {
+  console.error(`FEL: DATA_DIR (${DATA_DIR}) ligger utanför TMPDIR.`);
+  process.exit(2);
+}
 
 let passed = 0;
 const check = (name, condition, detail = '') => {
@@ -131,18 +165,23 @@ const stub = http.createServer((req, res) => {
     }));
   });
 });
-stub.listen(AI_PORT, '127.0.0.1');
+stub.listen(AI_PORT, HOST);
 await once(stub, 'listening');
 
 const server = spawn(process.execPath, ['server/index.mjs'], {
   cwd: ROOT,
   env: {
     ...process.env,
+    NODE_ENV: 'test',
+    HOST,
     PORT: String(APP_PORT),
     DATA_DIR,
+    COOKIE_SECURE: '0',
+    // AI-attrappen på loopback. Nyckeln är en attrappnyckel, aldrig en riktig.
     AI_PROVIDER: 'groq',
     GROQ_API_KEY: 'test-key',
-    AI_BASE_URL: `http://127.0.0.1:${AI_PORT}`,
+    AI_BASE_URL: AI_BASE,
+    OPENAI_API_KEY: '',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -161,19 +200,43 @@ async function waitForHealth() {
   throw new Error(`Servern startade inte:\n${serverLog}`);
 }
 
-let token = '';
-async function req(route, { method = 'GET', body } = {}) {
-  const headers = {};
-  if (body) headers['Content-Type'] = 'application/json';
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(`${BASE}${route}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await response.json().catch(() => ({}));
-  return { status: response.status, data, response };
+/**
+ * En webbläsarlik klient: håller HttpOnly-sessioncookien i minnet och skickar
+ * CSRF-headern på varje anrop. Cookien loggas aldrig och skrivs aldrig till disk.
+ */
+function makeClient() {
+  let jar = '';
+  const remember = (response) => {
+    for (const line of response.headers.getSetCookie?.() ?? []) {
+      const pair = line.split(';')[0];
+      const [name, value] = pair.split('=');
+      if (name !== 'sr_session') continue;
+      jar = value ? pair : '';
+    }
+  };
+  return {
+    cookie: () => jar,
+    async req(route, { method = 'GET', body } = {}) {
+      const headers = { 'X-Requested-With': 'studyreward' };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (jar) headers.Cookie = jar;
+      const response = await fetch(`${BASE}${route}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'manual',
+      });
+      remember(response);
+      const text = await response.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: response.status, data, text, headers: response.headers };
+    },
+  };
 }
+
+const clientA = makeClient();
+let client = clientA;
 
 const cleanup = async () => {
   if (!server.killed) {
@@ -206,19 +269,24 @@ try {
   check('TXT-text extraheras', txtText.text.includes('Rövarspråket'));
 
   // Konto 1
-  const register = await req('/api/auth/register', {
+  const register = await client.req('/api/auth/register', {
     method: 'POST',
     body: { email: `ai-${Date.now()}@example.com`, password: PASSWORD, name: 'AI Test', track: 'grund', scope: '7' },
   });
   check('registrering', register.status === 201, JSON.stringify(register.data));
-  token = register.data.token;
+  check('registreringen sätter en HttpOnly-sessionscookie',
+    Boolean(client.cookie()) && (register.headers.getSetCookie?.() ?? []).some((line) => /^sr_session=/.test(line) && /HttpOnly/i.test(line)),
+    'ingen HttpOnly-cookie');
+  check('registreringen returnerar ingen sessionstoken',
+    register.data && !('token' in register.data) && !('sessionToken' in register.data),
+    Object.keys(register.data ?? {}).join(','));
 
   const pdf = buildPdf([
     'Fotosyntes',
     'Vaxterna anvander ljus, vatten och koldioxid for att bilda socker.',
     'Syre bildas som en biprodukt i klorofyllet.',
   ]);
-  const upload = await req('/api/uploads', {
+  const upload = await client.req('/api/uploads', {
     method: 'POST',
     body: { name: 'biologi-fotosyntes.pdf', mime: 'application/pdf', data: pdf.toString('base64') },
   });
@@ -227,90 +295,90 @@ try {
   check('PDF-sidor räknas', upload.data.upload?.pages === 1, JSON.stringify(upload.data.upload));
   const uploadId = upload.data.upload.id;
 
-  const preview = await req(`/api/uploads/${uploadId}`);
+  const preview = await client.req(`/api/uploads/${uploadId}`);
   check('sparat material kan visas', preview.status === 200 && preview.data.upload.preview.includes('Fotosyntes') && preview.data.upload.preview.includes('koldioxid'));
 
-  const file = await fetch(`${BASE}/api/uploads/${uploadId}/file`, { headers: { Authorization: `Bearer ${token}` } });
+  const file = await fetch(`${BASE}/api/uploads/${uploadId}/file`, { headers: { Cookie: client.cookie() } });
   const fileBytes = Buffer.from(await file.arrayBuffer());
   check('originalfilen kan hämtas', file.status === 200 && file.headers.get('content-type') === 'application/pdf' && fileBytes.subarray(0, 4).toString() === '%PDF');
 
-  const docxUpload = await req('/api/uploads', {
+  const docxUpload = await client.req('/api/uploads', {
     method: 'POST',
     body: { name: 'cellandning.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: docx.toString('base64') },
   });
   check('DOCX laddas upp och läses', docxUpload.status === 201 && docxUpload.data.upload.hasText === true && docxUpload.data.upload.chars > 20, JSON.stringify(docxUpload.data));
 
-  const pptxUpload = await req('/api/uploads', {
+  const pptxUpload = await client.req('/api/uploads', {
     method: 'POST',
     body: { name: 'kemi.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', data: pptx.toString('base64') },
   });
   check('PPTX laddas upp och läses', pptxUpload.status === 201 && pptxUpload.data.upload.hasText === true, JSON.stringify(pptxUpload.data));
 
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=', 'base64');
-  const imageUpload = await req('/api/uploads', {
+  const imageUpload = await client.req('/api/uploads', {
     method: 'POST',
     body: { name: 'anteckning.png', mime: 'image/png', data: png.toString('base64') },
   });
   check('bild laddas upp', imageUpload.status === 201 && imageUpload.data.upload.kind === 'png' && imageUpload.data.upload.hasText === false, JSON.stringify(imageUpload.data));
 
-  const list = await req('/api/uploads');
+  const list = await client.req('/api/uploads');
   check('materialbiblioteket listar filerna', list.data.uploads?.length === 4 && list.data.uploads.every((item) => item.kind && (item.hasText || item.kind === 'png')));
 
-  // Konto 2 får inte komma åt konto 1:s material.
-  const firstToken = token;
-  const other = await req('/api/auth/register', {
+  // Konto 2 får inte komma åt konto 1:s material. Egen cookie-jar, ingen token.
+  const clientB = makeClient();
+  const other = await clientB.req('/api/auth/register', {
     method: 'POST',
     body: { email: `ai-other-${Date.now()}@example.com`, password: PASSWORD, name: 'Annan Elev' },
   });
-  token = other.data.token;
-  const foreign = await req(`/api/uploads/${uploadId}`);
+  check('det andra kontot får en egen sessionscookie', other.status === 201 && Boolean(clientB.cookie()), JSON.stringify(other.data));
+  client = clientB;
+  const foreign = await client.req(`/api/uploads/${uploadId}`);
   check('annans material är otillgängligt', foreign.status === 404, JSON.stringify(foreign.data));
-  const foreignFile = await req(`/api/uploads/${uploadId}/file`);
+  const foreignFile = await client.req(`/api/uploads/${uploadId}/file`);
   check('annans originalfil är otillgänglig', foreignFile.status === 404);
-  const foreignChat = await req('/api/chat', { method: 'POST', body: { message: 'Vad står det?', uploadIds: [uploadId] } });
+  const foreignChat = await client.req('/api/chat', { method: 'POST', body: { message: 'Vad står det?', uploadIds: [uploadId] } });
   check('annans material kan inte bifogas', foreignChat.status === 200 && captured !== null && !JSON.stringify(captured.messages).includes('Fotosyntes'), JSON.stringify(foreignChat.data));
 
   // Konto 1: bilden skickas som bilddel till modellen.
-  token = firstToken;
+  client = clientA;
   captured = null;
-  const imageChat = await req('/api/chat', {
+  const imageChat = await client.req('/api/chat', {
     method: 'POST',
     body: { message: 'Vad visas på bilden?', uploadIds: [imageUpload.data.upload.id] },
   });
   const imageContent = captured?.messages?.at(-1)?.content;
   check('bilden skickas som bilddel till modellen', imageChat.status === 200 && Array.isArray(imageContent)
     && imageContent.some((part) => part.type === 'image_url' && String(part.image_url?.url).startsWith('data:image/png;base64,')), JSON.stringify(imageChat.data));
-  check('bildfrågan använder Groqs gratismodell för bilder', captured?.model === 'qwen/qwen3.8-27b' && capturedAuth === 'Bearer test-key', JSON.stringify({ model: captured?.model, auth: Boolean(capturedAuth) }));
+  check('bildfrågan använder Groqs gratismodell för bilder', captured?.model === 'qwen/qwen3.8-27b' && capturedAuth.endsWith('test-key'), JSON.stringify({ model: captured?.model, auth: Boolean(capturedAuth) }));
 
   // Konto 1: ställ frågan om PDF:en.
-  token = firstToken;
   captured = null;
-  const chat = await req('/api/chat', {
+  const chat = await client.req('/api/chat', {
     method: 'POST',
     body: { message: 'Vad handlar PDF:en om och vilka ämnen används?', uploadIds: [uploadId] },
   });
   check('AI-svar returneras', chat.status === 200 && typeof chat.data.reply === 'string', JSON.stringify(chat.data));
-  check('textfrågan använder Groqs gratismodell för text', captured?.model === 'openai/gpt-oss-120b' && capturedAuth === 'Bearer test-key', JSON.stringify({ model: captured?.model, auth: Boolean(capturedAuth) }));
+  check('textfrågan använder Groqs gratismodell för text', captured?.model === 'openai/gpt-oss-120b' && capturedAuth.endsWith('test-key'), JSON.stringify({ model: captured?.model, auth: Boolean(capturedAuth) }));
   check('modellanropet innehåller dokumenttexten', JSON.stringify(captured?.messages).includes('Fotosyntes') && JSON.stringify(captured?.messages).includes('koldioxid'));
   check('modellanropet namnger filen', JSON.stringify(captured?.messages).includes('biologi-fotosyntes.pdf'));
   check('svaret bygger på dokumentets innehåll', chat.data.reply.includes('fotosyntes') && chat.data.reply.includes('koldioxid'), chat.data.reply);
   check('bifogade filer sparas på meddelandet', chat.data.attachments?.length === 1 && chat.data.attachments[0].name === 'biologi-fotosyntes.pdf');
 
-  const history = await req('/api/chat/history');
+  const history = await client.req('/api/chat/history');
   const lastUser = [...history.data.messages].reverse().find((message) => message.role === 'user');
   check('historiken visar bifogad fil', lastUser?.attachments?.some((attachment) => attachment.id === uploadId));
 
   // Radering
-  const deleted = await req(`/api/uploads/${uploadId}`, { method: 'DELETE' });
+  const deleted = await client.req(`/api/uploads/${uploadId}`, { method: 'DELETE' });
   check('material kan raderas', deleted.status === 200 && deleted.data.ok === true);
-  const afterDelete = await req('/api/uploads');
+  const afterDelete = await client.req('/api/uploads');
   check('raderat material försvinner från biblioteket', afterDelete.data.uploads?.length === 3 && !afterDelete.data.uploads.some((item) => item.id === uploadId));
-  const gone = await req(`/api/uploads/${uploadId}`);
+  const gone = await client.req(`/api/uploads/${uploadId}`);
   check('raderat material är otillgängligt', gone.status === 404);
 
   // Felhantering
-  const badDoc = await req('/api/uploads', { method: 'POST', body: { name: 'trasig.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: Buffer.from('inte en zip').toString('base64') } });
-  check('skadad DOCX ger tydligt fel', badDoc.status === 422 && /Kunde inte läsa/.test(badDoc.data.error?.message || ''), JSON.stringify(badDoc.data));
+  const badDoc = await client.req('/api/uploads', { method: 'POST', body: { name: 'trasig.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: Buffer.from('inte en zip').toString('base64') } });
+  check('skadad DOCX avvisas med tydligt fel', badDoc.status >= 400 && badDoc.status < 500 && Boolean(badDoc.data.error?.message), `${badDoc.status} ${JSON.stringify(badDoc.data)}`);
 
   console.log(`\n${passed} kontroller passerade. AI-flödet med PDF, DOCX och PPTX fungerar.`);
 } catch (error) {

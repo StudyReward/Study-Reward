@@ -43,11 +43,46 @@ function addPoints(learner, points, questionKey, detail) {
   }
 }
 
+let transactionDepth = 0;
+
+/**
+ * Kör en funktion i en transaktion. Ett anrop inifrån en pågående transaktion
+ * använder en SAVEPOINT, så att en inre misslyckad skrivning bara rullar
+ * tillbaka sitt eget steg. Quiz, belöning och poäng kan därför aldrig hamna
+ * halvvägs registrerade.
+ */
+export function withTransaction(fn) {
+  const depth = transactionDepth;
+  const savepoint = `sr_tx_${depth}`;
+  if (depth === 0) db.exec('BEGIN IMMEDIATE');
+  else db.exec(`SAVEPOINT ${savepoint}`);
+  transactionDepth = depth + 1;
+  try {
+    const result = fn();
+    if (depth === 0) db.exec('COMMIT');
+    else db.exec(`RELEASE ${savepoint}`);
+    return result;
+  } catch (error) {
+    try {
+      if (depth === 0) db.exec('ROLLBACK');
+      else { db.exec(`ROLLBACK TO ${savepoint}`); db.exec(`RELEASE ${savepoint}`); }
+    } catch { /* transaktionen är redan avbruten */ }
+    throw error;
+  } finally {
+    transactionDepth = depth;
+  }
+}
+
 /**
  * Loggar ett svar och delar ut poäng första gången frågan besvaras rätt.
  * Ett fel svar ger alltid noll poäng, men frågan kan ge poäng senare.
+ * Försöket, belöningen och poängraden skrivs i en och samma transaktion.
  */
-export function recordQuestion({ learner, ownerUserId, questionKey, areaKey, subjectId, subjectName, grade, tier, correct, source }) {
+export function recordQuestion(input) {
+  return withTransaction(() => recordQuestionWrites(input));
+}
+
+function recordQuestionWrites({ learner, ownerUserId, questionKey, areaKey, subjectId, subjectName, grade, tier, correct, source }) {
   db.prepare(`INSERT INTO question_attempts
     (id, learner_kind, learner_id, owner_user_id, question_key, area_key, subject_id, subject_name, grade, tier, correct, source, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -517,7 +552,8 @@ export function progressOverview(profile, learner) {
     WHERE learner_kind = ? AND learner_id = ? ORDER BY created_at DESC LIMIT 30`).all(learner.kind, learner.id);
 
   return {
-    learner,
+    // Bara elevens identitet – aldrig barnraden med förälderns id.
+    learner: { kind: learner.kind, id: learner.id },
     balance: learnerBalance(learner),
     answered,
     correct,

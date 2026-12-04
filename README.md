@@ -14,7 +14,7 @@ npm run dev        # samma server med --watch
 npm run check      # syntaxkontroll + innehållsvalidering
 ```
 
-Första gången skapas `data/studyreward.db` automatiskt med tabeller och exempel-erbjudanden.
+Första gången skapas `data/studyreward.db` automatiskt med tabeller och exempeldata.
 
 ## Free och Premium
 
@@ -53,12 +53,14 @@ Utan `STRIPE_SECRET_KEY` visas tydligt att kortbetalning inte är aktiverad, och
 
 Administratörens orderlista finns i Premium-vyn (`GET /api/admin/orders`). Där kan obetalda ordrar markeras som betalda (`POST /api/admin/orders/:id/paid`) eller avbrytas.
 
+Varje konto får högst tio checkoutförsök per tio minuter. Gränsen ligger per konto (inte per IP), så en delad skola inte stänger ute varandra, och ett försök som avvisas innan en order skapas – till exempel kortbetalning utan `STRIPE_SECRET_KEY` – räknas inte. Över gränsen svarar API:t `429` med `RATE_LIMITED` och `Retry-After`.
+
 Premium kontrolleras alltid i backend. En Free-användare kan inte låsa upp Premium genom att ändra klientkod eller skicka egna anrop. Den separata Quiz-delen (`#/quiz`) kräver Premium både i menyn och i API:t (`/api/premium/quiz/*`); Free behåller all teori och de 30 frågorna efter varje teoriavsnitt.
 
 ## Funktioner
 
-- **Konton och sessioner** – registrering, inloggning, utloggning, radering av konto. Lösenord hashas med scrypt, sessionen ligger i en httpOnly-cookie med token-fallback för inbäddade förhandsvisningar.
-- **Navigering** – fast sidomeny på desktop och en fast bottenmeny med sex flikar (Hem, Studera, Quiz, Chatt, Timer, Belöningar) på mobil. Aktuell sida markeras och sidinnehållet har plats ovanför listen.
+- **Konton och sessioner** – registrering, inloggning, utloggning, radering av konto. Lösenord hashas med scrypt och sessionen ligger i en HttpOnly-cookie (`SameSite=Lax`, `Secure` i drift). Servern accepterar ingen sessionstoken i URL, `Authorization`-header eller `localStorage`; klienten skickar cookien automatiskt och läsbar JavaScript kan aldrig läsa den.
+- **Navigering** – fast sidomeny på desktop och en fast bottenmeny med de viktigaste flikarna på mobil. Aktuell sida markeras och sidinnehållet har plats ovanför listen.
 - **Årskursval** – endast svensk grundskola, årskurs 1–9 enligt Lgr22. Årskursen väljs vid registreringen och kan ändras på kontot. Allt innehåll, alla övningar och alla quizfrågor är kopplade till vald årskurs.
 - **Studieområden** – 296 områden i årskurs 1–9. Varje område har en sexdelad standardlektion, sex övningar och ett 30-frågorsquiz. Lektionen kan läsas utan AI-coachen och anpassas efter årskursens djup.
 - **Quiz** – 30 frågor med fyra alternativ, automatisk rättning, förklaring per fråga, 20 poäng per rätt svar och 50 bonuspoäng vid fullt resultat. Alla områden har en frågebank; matematikfrågor genereras per årskurs och övriga områden använder begrepps- och förståelsefrågor.
@@ -67,9 +69,9 @@ Premium kontrolleras alltid i backend. En Free-användare kan inte låsa upp Pre
 - **Prov** – övningsprov med 5–40 frågor, högst 100 minuters tidsgräns, autosparning, automatisk inlämning när tiden tar slut och resultat per kunskapsområde med rekommendationer. Prov kan göras om; nya frågor kan ge poäng.
 - **Utveckling** – resultat per ämne och område, rätt/fel, poäng, 14-dagarsdiagram, provhistorik och rekommendationer. Premium får dessutom en personlig studieplan (AI eller regelbaserad) utifrån mål, tid och resultat.
 - **Föräldrafunktion (åk 1–6, ingår i Free)** – upp till fem barnprofiler per föräldrakonto, egen årskurs och egen poängsaldo, belöningar som föräldern skapar samt inlösenförfrågningar som föräldern godkänner eller avslår. Barnläget kan inte ändra förälderns inställningar eller godkänna sina egna belöningar.
-- **Belöningar** – nivåer (1 000 / 2 500 / 5 000 poäng), erbjudanden, unika koder vid inlösen, poängavdrag och historik. Erbjudandena är tydligt markerade som exempel tills avtal finns.
+- **Partner & belöningar** – företag, belöningar och unika koder hanteras i partner-marknaden (se avsnittet längre ner). Den tidigare sidan **Belöningar** med erbjudanden är borttagen ur gränssnittet; API:et och tabellerna finns kvar för bakåtkompatibilitet.
 - **AI-coach** – ett separat stöd i Chat-fliken, inte lektionskällan. Coachen anpassas efter elevens årskurs och svarar på elevens språk. Ladda upp PDF, Word (DOCX), PowerPoint (PPTX), text eller bilder (max 15 MB), bifoga dem till en fråga och få förklaringar, sammanfattningar och övningsfrågor som bygger på materialet. **Mina studiematerial** listar, visar och raderar elevens filer. Materialet är privat per konto och originalfilerna lagras utanför webbroten.
-- **Administration** – administratörer kan skapa, redigera, aktivera/avaktivera och ta bort erbjudanden.
+- **Administration** – betalningsavvikelser granskas under **Admin**. Partner, belöningar och koder hanteras under **Admin → Partneradmin**.
 
 ## Poängregler
 
@@ -88,6 +90,10 @@ Alla poäng skrivs till en server-side liggare med unika nycklar (`question_rewa
 AI-coachen använder i första hand **Groq Cloud** med en server-side nyckel i `GROQ_API_KEY`. Groqs gratisnivå kräver inget betalkort och använder enligt Groqs villkor inte API-input för att träna modeller. Ingen OpenAI-nyckel behövs.
 
 Gratisnivån ger i skrivande stund 30 anrop/minut, 1 000 anrop/dag, 8 000 tokens/minut och 200 000 tokens/dag per modell. Det räcker för utveckling och mindre elevgrupper, inte för en hel skola. Appen begränsar därför Free till 10 AI-meddelanden per dag (svensk midnatt) och Premium till 300 per dag med högst 20 per minut, samt kortar materialet så att en fråga ryms inom gratisgränsen.
+
+Kvoten kontrolleras och reserveras atomiskt i samma SQLite-transaktion, så att samtidiga anrop inte kan ta fler platser än gränsen. Ett pågående anrop räknas som använt medan det väntar på AI-svaret. Om AI-anropet misslyckas sparas inget svar och reservationen släpps, så **ett misslyckat AI-anrop drar ingen kvot**. En kraschad process lämnar högst en reservation som löper ut automatiskt efter fem minuter.
+
+Samma kvot gäller även frågeseten som skapas från uppladdat material och den AI-genererade studieplanen (`/api/study-plan`). En studieplan som faller tillbaka på regelverket kostar inget AI-anrop och räknas därför inte, och planraden och reservationen skrivs i samma transaktion så att ett och samma anrop aldrig räknas två gånger. Premiumgränserna (300 per dag och 20 per minut) är oförändrade.
 
 Standardmodeller:
 
@@ -113,9 +119,9 @@ Texten läses ur PDF, DOCX, PPTX, TXT och Markdown vid uppladdning. Bilder av an
 
 ### Testa AI-flödet
 
-`node scripts/ai-e2e.mjs` startar en lokal OpenAI-kompatibel testserver och en tillfällig appinstans. Testet laddar upp en PDF med fotosyntesfakta, bifogar den i chatten och verifierar att dokumenttexten når modellanropet och att svaret använder innehållet. Det kontrollerar även DOCX/PPTX-utdrag, bilddelar, materialbibliotek, radering och att en annan elev inte kommer åt filerna. Testet kräver ingen riktig API-nyckel; det bevisar uppkopplingen och dokumentflödet, inte en viss modells svar.
+`node scripts/ai-e2e.mjs` startar en lokal OpenAI-kompatibel testserver och en tillfällig appinstans. Testet laddar upp en PDF med fotosyntesfakta, bifogar den i chatten och verifierar att dokumenttexten når modellanropet och att svaret använder innehållet. Det kontrollerar även DOCX/PPTX-utdrag, bilddelar, materialbibliotek, radering och att en annan elev inte kommer åt filerna. Testet kräver ingen riktig API-nyckel och kontaktar aldrig en extern AI-, Stripe-, Svix- eller e-posttjänst; det bevisar uppkopplingen och dokumentflödet, inte en viss modells svar. Det autentiserar sig uteslutande med appens HttpOnly-sessioncookie och CSRF-headern, aldrig med en token i `Authorization`.
 
-`node scripts/ai-live-test.mjs` är det skarpa testet mot den körande servern. Det fungerar direkt med det tillfälliga Pollinations-läget, eller med Groq om `GROQ_API_KEY` finns. Skriptet laddar upp en PDF, ställer en fråga om innehållet, skriver ut modellens svar och kontrollerar att dokumentets fakta finns med. Pollinations tillåter en fråga per 30 sekunder, så vänta en stund om testet precis har kört en annan AI-fråga.
+`node scripts/ai-live-test.mjs` prövar dokumentflödet i ett mindre, fokuserat förlopp. Det startar en egen appinstans med en lokal AI-attrapp på loopback och en tillfällig datakatalog, loggar in med HttpOnly-sessioncookien, laddar upp en PDF, ställer en fråga och kontrollerar att svaret bygger på dokumentets fakta, att bilagan sparas i historiken och att kontoraderingen tar bort elevens uppladdade filer. Det kräver varken `GROQ_API_KEY` eller nätverk: riktiga AI-nycklar skrivs över och ingen extern AI-, Stripe-, Svix- eller e-posttjänst anropas. Båda AI-skripten avvisar `NODE_ENV=production`, kräver loopback och en `DATA_DIR` under `TMPDIR`, och `tests/security/bearer-scripts.test.mjs` fallerar om något av dem börjar skicka en token i `Authorization` igen.
 
 ## Administration
 
@@ -125,7 +131,83 @@ Registrera ett konto i appen och gör det till administratör:
 npm run seed:admin -- namn@skola.se
 ```
 
-Logga sedan in och öppna **Admin** i menyn.
+Logga sedan in och öppna **Admin** i menyn. Där finns **Betalningsavvikelser**; partner och belöningar hanteras under **Admin → Partneradmin**.
+
+### Betalningsavvikelser (stripe_incidents)
+
+Betalningar som kräver manuell granskning hamnar i `stripe_incidents` och granskas i Admin-vyn. Sidan visar typ, händelse, orderreferens, belopp, tidpunkt och status, och har filter för öppen/granskad/löst samt sidnumrering (högst 50 poster per sida). En post kan markeras som granskad eller löst, eller återöppnas – alltid med en kort anteckning. Posterna raderas aldrig: varje åtgärd sparas dessutom som en rad i `stripe_incident_events` med utförare och tidpunkt.
+
+API:t kräver administratörsroll och föräldraläge (en barnprofil får `403 CHILD_MODE`):
+
+| Metod | Väg | Beskrivning |
+|---|---|---|
+| `GET` | `/api/admin/stripe-incidents?status=open\|reviewed\|resolved\|all&limit=&offset=` | Lista med sidnumrering |
+| `GET` | `/api/admin/stripe-incidents/:eventId` | Detalj med granskningshistorik och kopplad period |
+| `POST` | `/api/admin/stripe-incidents/:eventId/status` | `{ status, note }` – granska, lös eller återöppna |
+| `POST` | `/api/admin/stripe-incidents/:eventId/premium` | `{ action, reason, subscriptionId? }` – `revoke`, `pause` eller `resume` |
+| `POST` | `/api/admin/stripe-incidents/:eventId/link` | `{ orderId, chargeId?, paymentIntent?, confirm? }` – koppla avvikelsen till en verifierad order |
+| `POST` | `/api/admin/stripe-incidents/:eventId/reprocess` | Kör om avvikelsen mot ordern efter en färsk Stripe-verifiering |
+
+**Länk och omkörning (H3.4).** En avvikelse som skapades innan betalningen kunde kopplas (t.ex. en charge-only återbetalning vars Stripe-uppslag misslyckades) kan kopplas till en order utan att någon rör databasen för hand. Länken kräver att ordern finns och har ett konto, att charge-id/betalnings-id inte motsäger avvikelsens sparade bevis, att charge-id:t inte hör till flera ordrar och att betalningen inte redan hör till en annan order. Saknar ordern helt sparat charge-/betalnings-id krävs `confirm: true`, och kopplingen loggas som manuellt bekräftad med administratörens id i `stripe_incident_events`. Länken ändrar aldrig Premium och stänger aldrig ärendet.
+
+Omkörningen verifierar först charge-id:t mot Stripe och tillämpar därefter återbetalningen/tvisten i en transaktion: orderns läge, Premium (återkallat/pausat/återupptaget) och outbox-raden skrivs tillsammans. Avvikelsen stängs bara när åtgärden lyckats; ett misslyckat Stripe-anrop lämnar den öppen, svarar `503` (tillfälligt) eller `409` (bestående) och sparas som `reprocess-failed`. Upprepade omkörningar är idempotenta – lägena är monotona och en redan gjord statusövergång köar ingen ny händelse.
+
+Premium-åtgärden rättar bara appens åtkomst. Den gör **ingen återbetalning**, ändrar ingenting hos Stripe och lämnar ärendet öppet för den ekonomiska bedömningen. Bara en faktisk statusövergång skriver en ny rad i granskningshistoriken; samma åtgärd två gånger ger samma svar utan ny rad, och en återkallad period kan aldrig återuppstå via `resume`. En pausad period som redan gått ut kan inte återupptas: `resume` svarar `409 SUBSCRIPTION_EXPIRED`, statusen förblir `paused`, ingen `subscription.resumed` köas och avvisningen sparas i historiken.
+
+Webhook-outboxen kan granskas på `GET /api/admin/webhook-outbox?limit=&cursor=` (leveransmetadata, aldrig payload eller användar-id). Listan sorteras stabilt på den globala sekvensen och sidnumreras med `nextCursor`; `limit` är högst 100. En dead-letter-rad kan köas om med `POST /api/admin/webhook-outbox/:id/retry`. Båda kräver administratörsroll och har egna rate limits. En omkörning som skulle återställa ett inaktuellt läge avvisas med `409` (`NEWER_EVENT_DELIVERED` eller `STALE_EVENT`) i stället för att levereras, och varje försök – även avvisat eller redan levererat – sparas i `webhook_outbox_retries` med admin-id, händelse-id, tidigare läge och resultat (aldrig payload eller betalningsuppgifter).
+
+Svaren innehåller orderns referens, plan, belopp och betalningsläge, men aldrig e-postadresser, Stripe-sessioner eller hemligheter. Listan och åtgärden har egna rate limits per administratör.
+
+## Partner & belöningsmarknad
+
+Marknaden låter administratörer skapa företag (partner), belöningar och en egen kodpool per belöning. Eleven ser företagens logotyp, beskrivning och specialerbjudande på **Partner** i menyn och låser upp belöningar med sina poäng. Varje upplåsning tilldelar eleven en unik kod som sedan ligger kvar under **Mina belöningar**. Företag, belöningar och koder skapas och redigeras i **Admin → Partneradmin**.
+
+Kodstatusarna är `available`, `assigned`, `redeemed` och `disabled`. Koder är globalt unika (`UNIQUE(code)`), en kod kan bara tillhöra en elev, och en elev kan bara lösa in samma belöning en gång (`UNIQUE(user_id, reward_id)`). Att klicka igen är idempotent och ger samma kod.
+
+### Poäng vid upplåsning (produktbeslut)
+
+Poängkravet är alltid en tröskel som kontrolleras på servern. Om poängen dras eller inte är konfigurerbart **per belöning**:
+
+- `deduct` (standard) – poängen dras från `points_ledger` vid upplåsning, med en unik `dedupe_key` så att ett dubbelklick aldrig drar poäng två gånger.
+- `none` – poängen används bara som tröskel och liggaren lämnas orörd.
+
+Standardläget för nya belöningar styrs av `MARKETPLACE_POINTS_MODE=deduct|none` (standard `deduct`, samma princip som de befintliga erbjudandena). Admin kan alltid ändra läget per belöning i formuläret.
+
+### Atomicitet och samtidighet
+
+Upplåsningen körs i en `BEGIN IMMEDIATE`-transaktion: poängkontroll, val av ledig kod, poängavdrag, tilldelning och historikrad skrivs tillsammans. Kodraden uppdateras med `WHERE status = 'available'`, så två samtidiga aktiveringar – även från två serverprocesser – aldrig kan få samma kod. Saknas poäng eller lediga koder rullas allt tillbaka. Det finns ingen separat bakgrundsprocess: en kod tilldelas först vid elevens aktivering.
+
+Kodpoolerna hanteras i adminvyn: enstaka koder, en lista med en kod per rad, eller CSV (första kolumnen per rad används). Dubbletter – även mot en annan belönings pool – hoppas över och rapporteras. En tilldelad kod kan markeras som använd (`redeemed`), en ledig kod kan stängas av eller aktiveras igen. Företag och belöningar med utdelade eller använda koder kan inte tas bort; stäng av dem i stället så att historiken finns kvar.
+
+### API
+
+Elevrutter kräver inloggning. Adminrutterna kräver dessutom rollen `admin` och föräldraläge (en barnprofil får `403 CHILD_MODE`). Logotypen serveras bara till inloggade konton.
+
+| Metod | Väg | Beskrivning |
+|---|---|---|
+| `GET` | `/api/marketplace` | Elevens partner, belöningar, saldo och inlösta koder |
+| `POST` | `/api/marketplace/rewards/:id/unlock` | Lås upp en belöning och få en unik kod |
+| `GET` | `/api/partners/:id/logo` | Företagets logotyp (PNG/JPEG) |
+| `GET` | `/api/admin/partners` | Företag med belönings- och kodstatistik |
+| `POST` | `/api/admin/partners` | `{ name, description, offer?, website?, sortOrder?, active? }` |
+| `PUT` | `/api/admin/partners/:id` | Redigera företag (endast angivna fält ändras) |
+| `DELETE` | `/api/admin/partners/:id` | Ta bort företag utan inlösenhistorik |
+| `POST` | `/api/admin/partners/:id/logo` | `{ dataUrl }` – PNG/JPEG, högst 256 kB |
+| `DELETE` | `/api/admin/partners/:id/logo` | Ta bort logotypen |
+| `GET` | `/api/admin/marketplace/rewards?partnerId=` | Alla belöningar |
+| `POST` | `/api/admin/marketplace/rewards` | `{ partnerId, title, description?, pointsCost, pointsMode?, active? }` |
+| `PUT` | `/api/admin/marketplace/rewards/:id` | Redigera belöning |
+| `DELETE` | `/api/admin/marketplace/rewards/:id` | Ta bort belöning utan utdelade koder |
+| `GET` | `/api/admin/marketplace/codes?rewardId=&status=&limit=&offset=` | Kodpool med statusräknare |
+| `POST` | `/api/admin/marketplace/codes` | `{ rewardId, codes?: string[], csv?: string }` |
+| `POST` | `/api/admin/marketplace/codes/:id/status` | `{ status }` – stäng av, aktivera eller markera använd |
+| `GET` | `/api/admin/marketplace/redemptions?partnerId=&limit=&offset=` | Inlösenhistorik per elev, belöning och kod |
+
+### Schema och rollback
+
+Marknadens tabeller (`partners`, `partner_rewards`, `reward_codes`, `reward_redemptions`) läggs till additivt med `CREATE TABLE IF NOT EXISTS`. `SCHEMA_VERSION` är kvar på 5: en äldre H3.5-server ignorerar de nya tabellerna och rör ingen befintlig rad, så H3.5:s versionsvakt och rollback-skydd är oförändrade. Logotypen ligger som BLOB i databasen så att säkerhetskopiering och återställning alltid tar med den.
+
+Samma begränsningar som för de befintliga erbjudandena gäller: barnläget visar ingen partnerdata (belöningar hanteras av en vuxen), och när ett konto raderas kaskadraderas elevens inlösenhistorik medan kodraden blir kvar som `assigned` utan elev. En administratör kan då stänga av eller markera koden som använd.
 
 ## Innehåll och kvalitet
 
@@ -192,9 +274,129 @@ Sätt `SVIX_API_KEY` (se `.env.example`). Utan nyckel stängs webhooks av och ap
 - Poäng beräknas och verifieras enbart på servern.
 - All data är kopplad till inloggad användare; andra elever kan inte läsa eller ändra den.
 - Mutationsanrop kontrolleras mot samma ursprung, och sessionscookien är httpOnly med SameSite=Lax.
-- Uppladdningar begränsas till 15 MB och en vitlista av filtyper.
+- Uppladdningar begränsas till 15 MB och en vitlista av filtyper. Alla rutter för uppladdat material kräver föräldraläget; i barnläget är de stängda, även vid direkta API-anrop.
+- I barnläget lämnas bara barnprofilens egna uppgifter ut. Förälderns e-post, namn, roll, verifieringsstatus, ordrar, fakturainstruktioner och betalningsreferenser visas aldrig.
+- Elevidentiteten löses upp en gång per request. En session som pekar på en barnprofil som raderats, eller som tillhör ett annat konto, nekas med `401`; den faller aldrig tillbaka till förälderns elev.
+- Att lämna barnläget kräver förälderns lösenord, som kontrolleras på servern med spärr mot upprepade gissningar.
+- När en förälder raderar en barnprofil avslutas alla sessioner som sitter i barnläget direkt, och barnets aktiviteter raderas i samma transaktion. Förälderns och syskonens data ligger kvar.
+- Prov är alltid kopplade till exakt en elev: ett barns prov kan inte läsas eller ändras i föräldraläget och tvärtom. Ett barn är också låst till sin egen årskurs i quiz, teorinivåer och gymnasieinnehåll.
+
+### Isolerad datakatalog och utbytt sökväg
+
+Serverprocessen använder `<cwd>/data` eller `DATA_DIR`. Tester och hjälpskript måste peka på en uttrycklig katalog under `TMPDIR`, och `NODE_ENV=test` får aldrig använda en katalog utanför den – inte ens med `STUDYREWARD_ALLOW_SHARED_DATA_DIR=1`. Katalogen får inte heller omfatta projektet eller ligga inuti det, och en `TMPDIR` som ligger inuti projektet avvisas.
+
+Databasfilen kontrolleras på en filbeskrivning som öppnats med `O_NOFOLLOW` (symboliska länkar och junctions avvisas), och en fil som är en hårdlänk till produktionsdatabasen avvisas. Efter att SQLite har öppnat databasen jämförs den öppna filbeskrivningens identitet (enhet och inode) med identiteten som kontrollerades före öppningen. En sökväg som byts ut i det tidsfönstret avvisas alltså i stället för att litas på. `-wal` och `-shm` kontrolleras på samma sätt när SQLite har öppnat dem: de får inte vara länkar och aldrig produktionsfilen.
+
+På Linux läses `/proc/self/fd`, så jämförelsen gäller den fil som faktiskt är öppen. Kan katalogen ändå inte läsas (t.ex. i en sandlåda med begränsad `/proc`) skrivs en varning en gång och kontrollen faller tillbaka på sökvägen, alltså samma svagare läge som på Windows och macOS; det sker aldrig tyst. Även en `-wal`/`-shm` som ännu inte öppnats av SQLite avvisas om den är en hårdlänk till produktionsfilen. På Windows och macOS finns ingen `/proc`-motsvarighet; där görs kontrollen om på sökvägen utan att följa länkar, vilket upptäcker en utbytt sökväg som ligger kvar men inte en som hinner bytas tillbaka. Skyddet är därför starkare på Linux än på Windows och macOS. Windows-fallen (drive letter, UNC, skiftläge, symlänk, junction och hårdlänk) prövas av CI-jobbet `.github/workflows/windows-data-dir.yml` på `windows-latest`; de kördes inte på en Windows-maskin när ändringen infördes.
+
+**R1 (H3.6.20) – WAL-fönstret vid en helt ny databas.** SQLite skapar `-wal` och `-shm` först vid den första skrivningen, alltså efter datakatalogens första kontroll. En process med skrivrättighet i katalogen (samma OS-användare eller root) kan i det ögonblicket lägga en länk på platsen; kontrollen efter skrivningen upptäcker länken och stoppar servern, men först efter att SQLite kan ha försökt skriva. Risken är **accepterad, inte åtgärdad**: datakatalogen skapas med `0700` och databasen med `0600`, så bara samma OS-användare eller root kommer åt den, och samma användare kan redan läsa produktionsdatabasen direkt – fönstret ger alltså ingen ny kapacitet. Att skapa `-wal`/`-shm` i förväg prövades i H3.6.18 och gav `SQLITE_BUSY_RECOVERY`/`SIGBUS` vid samtidig start, så det återinförs inte. `tests/security/wal-window.test.mjs` kör en riktig tävling (30 varv med en process som ständigt återskapar länken) och prövar dessutom att åtta samtidiga starter mot samma nya databas lämnar en hel databas utan länkar; i alla körningar har den syntetiska produktionsdatabasens DB, WAL och SHM varit oförändrade.
+
+### Historisk attribution i elevdata
+
+Elevdata (chatt, studiepass, quiz, prov, studieplaner, framsteg och frågepoäng) är kopplad till en learner: kontot självt (`learner_kind = 'user'`, `learner_id = user_id`) eller en barnprofil (`learner_kind = 'child'`, `learner_id = <barnprofilens id>`).
+
+- Rader som skapades innan learner-gränsen infördes migreras till kontots egen learner. Det går inte att i efterhand avgöra vilken elev som skapade en äldre aktivitet, eftersom raden inte innehåller någon sådan uppgift.
+- Barn ärver därför aldrig historisk data. Vissa äldre aktiviteter som i praktiken gjordes av ett barn kan därför ligga kvar hos föräldrakontot.
+- Ingen automatisk omfördelning görs. En rad flyttas bara manuellt när både konto och barnprofil är kända och verifierade.
+- Inlösen av Premium-koder har en gräns per konto, så koder inte kan gissas i bulk.
+- En trasig cookie eller en request-target som börjar med `//` avvisas med ett kontrollerat `400`-svar.
 - AI-nycklar läses endast på servern; `GROQ_API_KEY` skickas aldrig till webbläsaren.
 - Integritetspolicy och villkor finns på `/integritet.html` och `/villkor.html`.
+
+## Driftsmodell och produktionskonfiguration
+
+Appen använder SQLite i WAL-läge. Den rekommenderade driftsmodellen är fortfarande **en serverprocess per datakatalog** – rate-limit-fönster och sessionsstädning hålls i processminnet – men själva outboxen är sedan H3.4 säker även om två processer delar databasen: varje rad tas med en atomisk `UPDATE` (`BEGIN IMMEDIATE`) och en lease (`claimed_by`, `lease_until`), så en rad kan bara levereras av en process i taget. En lease som gått ut (processen dog) får tas över, och en levande lease rörs inte.
+
+**Leveransen är at-least-once, inte exakt en gång.** Om leverantören har tagit emot meddelandet men processen dör innan `sent_at` hunnit skrivas, ligger raden kvar som osänd. När leasen går ut tar en annan process över den och skickar samma händelse igen. Leasen förhindrar att två processer levererar samtidigt – den kan inte avgöra om ett meddelande som skickades precis före en krasch nådde fram. Därför ska mottagaren alltid behandla händelser idempotent, med `eventId` som nyckel. Svix egen deduplicering på `eventId` minskar risken för dubbletter hos mottagaren, men är ingen garanti för exakt-en-gång-leverans. Säkerhetskopiering/återställning kräver fortfarande att servern är stoppad. Databasen väntar i upp till fem sekunder på ett lås (`busy_timeout`) i stället för att ge upp direkt; en Stripe-webhook som ändå möter ett lås svarar 500 och levereras om av Stripe, utan att någon betalning tappas eller aktiveras två gånger.
+
+### Schemaversion och rollback
+
+Databasschemat har `schema_version = 5`. H3.5 höjer versionen från 4 därför att H3.4 lade till `webhook_outbox.claimed_by` och `lease_until` utan att höja den: en H3.3-server (som också stöder 4) skulle annars acceptera databasen, ignorera leasen och kunna leverera en rad som en annan process redan äger. Med version 5 avvisar äldre kod databasen innan något skrivs. Kolumnerna och deras index läggs till idempotent även på en befintlig v4-databas; ingen rad, inget försöksantal och inget lease-värde ändras av migreringen. Versionen höjdes i H3.3 när `subscriptions.status_seq`, `webhook_outbox_retries` och ett outboxindex tillkom, och i H3.5 när lease-kolumnerna blev en del av schemat. H3.2 lade additiva kolumner och tabeller ovanpå version 3 utan att höja den – det är rättat här, eftersom ett versionsnummer som inte ändras när schemat ändras inte längre kan skilja en äldre server från en nyare.
+
+En sparad version läses på en **skrivskyddad** anslutning **före** huvudanslutningen, varje DDL, ALTER, backfill och WAL-läget. En databas med högre version avvisas därför utan att en enda rad, kolumn eller avvikelsestatus ändras (`Databasen har schema_version 6, men servern stöder högst 5`; huvudfilens SHA-256 är oförändrad). Ett värde som inte är ett icke-negativt heltal – `4x`, tomt, negativt – avvisas också i stället för att tyst tolkas som 0 och migreras. Saknas `schema_meta`, eller raden `schema_version` (en avbruten allra första start), behandlas databasen som version 0 och migreras.
+
+SQLite skapar `-wal`/`-shm` även när en databas i WAL-läge öppnas skrivskyddat. Huvudfilen ändras inte av ett avslag, men dessa sidofiler kan tillkomma; de innehåller ingen ny data och städas vid en normal avstängning. På ett helt skrivskyddat filsystem kan versionskontrollen därför inte öppna databasen – servern stoppar då med ett tydligt fel i stället för att starta utan kontroll.
+
+**H3.1 finns inte som commit i det här repot.** Det enda committade förstadiet är `dd01f19` (H3), som saknar både schema_version-kontroll och outbox. Att bara byta tillbaka koden är därför inte en säker rollback: `dd01f19` öppnar en v4-databas utan att klaga, känner inte igen outboxen och kan lämna köade händelser osända. Guards i H3.1/H3.2/H3.3 skyddar bara mot databaser med en **högre** version; kod utan guard påverkas inte av versionen. En säker rollback kräver en verifierad säkerhetskopia tagen före uppgraderingen.
+
+Säker rollback kräver en verifierad säkerhetskopia tagen före uppgraderingen:
+
+1. Stoppa servern helt och kontrollera att inga `-wal`/`-shm`-filer ligger kvar.
+2. Kör `node scripts/backup.mjs --verify data/backups/clean-<tidsstämpel>` och fortsätt bara vid `PASS`.
+3. Kontrollera att kopians `schema_version` är den förväntade för den kod du går tillbaka till.
+4. Återställ enligt runbooken nedan och starta den äldre koden.
+5. Verifiera efteråt: `/api/health`, `schema_version`, `PRAGMA foreign_key_check`, samt antal ordrar, prenumerationer och avvikelser mot kopian.
+
+En återställning kastar bort allt som hänt efter kopian – även betalningar och webhookhändelser. Det är ett medvetet databortfall, inte en nedgradering.
+
+`NODE_ENV` måste vara uttryckligen satt: `production` i drift, `development` lokalt och `test` i testsviten. Saknas variabeln, eller har den ett okänt värde, startar servern inte – ett saknat `NODE_ENV` får aldrig tyst ge svagare skydd. Kör lokalt med `NODE_ENV=development npm run dev` och i drift med `NODE_ENV=production npm start`.
+
+I produktion gäller dessutom:
+
+- `APP_ORIGIN` måste vara en ren **https**-adress och är obligatorisk i drift. En osäker, ogiltig eller saknad adress stoppar starten med ett tydligt fel: utan den kan varken verifieringslänkar eller återställningslänkar byggas.
+- `COOKIE_SECURE` måste vara `1`, eller `auto` tillsammans med `TRUST_PROXY=1` bakom en betrodd TLS-proxy som sätter `X-Forwarded-Proto` och tar bort klientens egna värden för samma header. `COOKIE_SECURE=0` och en `auto` utan betrodd proxy stoppar starten, eftersom sessionscookien då skulle kunna skickas i klartext.
+- Sessionscookien är `SameSite=Lax` som standard, eller `strict`. `COOKIE_SAMESITE=none` och `COOKIE_PARTITIONED=1` finns bara för inbäddade HTTPS-förhandsvisningar (t.ex. en panel) och **stoppar starten i produktion**; kör en sådan förhandsvisning med `NODE_ENV=development`.
+- `REQUIRE_EMAIL_VERIFICATION=1` är obligatoriskt i produktion, tillsammans med `RESEND_API_KEY` och `MAIL_FROM`. Registreringen ger då ingen session förrän adressen är verifierad. Konton som fanns när kravet slogs på markeras som verifierade en gång (flagga i `schema_meta`), så befintliga användare låses inte ute.
+- `TRUST_PROXY=1` kräver ett uttryckligt `TRUST_PROXY_HOPS` (1–10). Antalet hopp avgör vilket värde i `X-Forwarded-For` som räknas som klientens: värdet läses från höger, alltså det som den betrodda proxyn själv skrev, och måste vara en giltig IP-adress. Annars faller IP:t tillbaka på socket-adressen. `TRUST_CF_CONNECTING_IP=1` används bara när Cloudflare är enda vägen in.
+- `RATE_LIMIT_STORE=sqlite` (standard) delar räknarna mellan alla processer som använder samma databas och överlever en omstart. `memory` avvisas i produktion.
+- `PAYMENT_RECONCILIATION` måste vara `on` eller `off`. `off` avvisas i produktion när `STRIPE_SECRET_KEY` är satt, eftersom sparade återbetalningar och tvister då aldrig stäms av automatiskt.
+- Med Secure-cookien sätter servern även `Strict-Transport-Security` (HSTS) på krypterade svar.
+- `STRIPE_API_BASE` (lokal Stripe-attrapp för testerna) används **bara** när `NODE_ENV=test`. I alla andra fall används riktig Stripe.
+- `CHECKOUT_RATE_WINDOW_MS` kan korta checkoutfönstret i testerna och läses **bara** när `NODE_ENV=test`. I drift är fönstret alltid tio minuter.
+- `SVIX_SERVER_URL` (lokal Svix-attrapp) och `OUTBOX_RETRY_BASE_MS` (snabbare backoff) läses **bara** när `NODE_ENV=test`. I drift används riktig Svix och normal backoff.
+
+Alla variabler finns dokumenterade i `.env.example`, inklusive betalningsuppgifterna för fakturaflödet (`PAYMENT_RECIPIENT`, `PAYMENT_BANKGIRO`, `PAYMENT_SWISH`, `PAYMENT_EMAIL`).
+
+### Betalningshändelser, återbetalningar och tvister
+
+Stripe-webhooken är idempotent: varje händelse-id behandlas en gång, och en order kan bara bli betald en gång. En betald händelse för ett okänt order-id svarar `500` så att Stripe levererar igen, och en avstämningspost sparas i `stripe_incidents` (händelse-id, session, betalningsreferens, belopp, valuta, tidpunkt och orsak – aldrig kortdata eller rå payload). Upprepade leveranser ger bara en post, och posten stängs när händelsen senare kan hanteras.
+
+- **Full återbetalning** återkallar Premium för den ordern; perioden och betalningshistoriken ligger kvar. En full återbetalning är slutgiltig: en fördröjd eller upprepad delåterbetalning sänker inte läget, öppnar ingen ny manuell post och skriver inte över orderns förklaring.
+- **Delåterbetalning** ändrar aldrig Premium automatiskt. Ordern noteras och händelsen sparas för manuell bedömning. En delåterbetalning som senare blir full stänger den tidigare manuella posten.
+- **Öppen tvist** pausar perioden. Vunnen tvist återställer en pausad period; förlorad tvist återkallar Premium. En fördröjd tvisthändelse kan inte ändra en redan avgjord tvist.
+- Händelser som inte kan kopplas till en order eller en period sparas som avstämningspost i stället för att tyst ignoreras.
+- **Ordningen spelar ingen roll för det slutliga läget.** En återbetalning eller tvist som levereras innan betalningen sparas varaktigt – på ordern när den redan är kopplad, annars per `payment_intent`/`charge` i `payment_refunds` och `payment_disputes`. När betalningen sedan registreras tillämpas läget i samma transaktion: full återbetalning och förlorad tvist återkallar perioden direkt, en öppen tvist pausar den. En fullt återbetald order lämnar därför aldrig ett aktivt Premium. Delåterbetalning ändrar aldrig Premium automatiskt utan skapar en öppen avstämningspost för manuell bedömning.
+
+  Saknar en `charge.refunded`- eller `charge.dispute.*`-händelse `payment_intent` hämtas det från Stripe (`GET /v1/charges/:id`) innan transaktionen öppnas. Det är Stripes egen koppling och alltså ingen gissning. Anropet görs aldrig i testsviten utan lokal attrapp, och bara när kopplingen inte redan kan avgöras lokalt. Misslyckas det, eller är charge-id:t delat mellan flera ordrar, sparas händelsen som en **öppen** avstämningspost och ingen Premium aktiveras eller ändras. Posten stängs först när en säker koppling har tillämpats.
+
+- `metadata.order_id` är inte ensam sanning. Om charge-id:t eller `payment_intent` pekar ut en annan order än metadata gör, vidtas ingen åtgärd: händelsen sparas som `CHARGE_ORDER_MISMATCH` (eller `PAYMENT_MISMATCH`) och varken period eller återbetalning rörs. Samma sak gäller ett charge-id som finns på flera ordrar (`AMBIGUOUS_CHARGE`) och ett delat `payment_intent`.
+
+  Stripe skickar `dispute.metadata` **tomt** – det ärver inte PaymentIntent-metadata. Kopplingen sker därför via `dispute.payment_intent` (och `dispute.charge`), aldrig via ett order-id i tvisten. En tvist som ännu inte kan kopplas till en order ligger kvar som `DISPUTE_UNKNOWN_ORDER` och stängs automatiskt när betalningen registreras och läget har tillämpats. En tvist som inte har någon kopplingsnyckel alls (varken betalning eller charge) gissas aldrig mot en order: den ligger kvar som öppen avstämningspost tills en administratör granskar den, och Premium kan då rättas med `POST /api/admin/stripe-incidents/:eventId/premium`.
+
+- Ett charge-id används bara som väg till en order när ordern själv har sparat charge-id:t, eller när en redan sparad återbetalning/tvist med samma charge pekar ut **exakt en** betalning. Flera ordrar eller betalningar (eller ingen) ger ingen automatisk koppling: händelsen blir en manuell avstämningspost. Charge-id:t är aldrig i sig en ordernyckel.
+- Flera tvister kan höra till samma order. Orderns `dispute_state` räknas fram ur alla tvister: förlorad väger tyngst, därefter öppen, sist vunnen. En vunnen tvist återställer Premium bara om ingen annan tvist för samma order är öppen eller förlorad; en förlorad tvist återkallar Premium och ordern visas som förlorad även om en annan tvist vanns.
+- `charge.refunded` innehåller charge-metadata som Stripe kopierar från PaymentIntent, så order-id finns normalt där. Även om metadata skulle saknas sparas återbetalningen per `payment_intent`/`charge` och tillämpas vid betalningen. En delåterbetalning som senare blir full stänger den tidigare `PARTIAL_REFUND_MANUAL`-posten automatiskt.
+
+### Mutabakat av ospårade återbetalningar och tvister (H3.6)
+
+Bevis som inte kunde bindas till en order när händelsen kom ligger kvar i `payment_refunds` och `payment_disputes`. En köpost i `payment_reconciliation` ger dem en livscykel i stället för att bli liggande för alltid, eftersom Stripe inte levererar om en händelse som redan markerats som hanterad.
+
+- **Arbetaren är begränsad.** Den kör var femte minut (`PAYMENT_RECONCILIATION_INTERVAL_MS`, lägst 60 sekunder), tar högst 20 poster per omgång och kan stängas av med `PAYMENT_RECONCILIATION=off` (avvisas i produktion när `STRIPE_SECRET_KEY` är satt). Utan `STRIPE_SECRET_KEY` gör den inga anrop. En post tas med en atomisk lease på 60 sekunder, så två processer aldrig försöker samtidigt; en kraschad process låser inte posten för alltid.
+- **Kön fylls på löpande.** Varje omgång läser alla ospårade bevis i batchar (inte bara de första 500 vid uppstart), så ett längre avbrott kan inte lämna återbetalningar eller tvister utanför kön. `GET /api/admin/payment-evidence` visar `unqueuedTotal`: bevis som ännu saknar köpost.
+- **Backoff, inte storm.** Ett tillfälligt fel (timeout, 429, 5xx, nätverk) ger nytt försök efter 5 min, 15 min, 1 timme, 6 timmar och därefter 24 timmar. Efter åtta försök blir posten `unverifiable` och kräver en människa. Ett bevis utan både charge-id och betalnings-id blir `unverifiable` direkt: det finns ingen koppling att verifiera och ingen gissning görs.
+- **Ingen gissning.** En order binds bara när Stripe säger att charge-id:t tillhör exakt en betalning som i sin tur hör till exakt en order. E-post, belopp, tidpunkt eller kundlikhet används aldrig. Ett delat charge- eller betalnings-id ger `ambiguous` och ingen åtgärd.
+- **Ingen automatisk återkallelse när verifieringen misslyckas.** Misslyckas Stripe-uppslaget ändras varken orderns `refund_state`/`dispute_state` eller periodens status. Först när kopplingen är verifierad tillämpas samma idempotenta funktioner som webhooken använder: full återbetalning och förlorad tvist återkallar, öppen tvist pausar, vunnen tvist återupptar. Delåterbetalning lämnar Premium aktivt och skapar en öppen manuell post.
+- **Bara den egna ordern.** En ospårad rad som hör till en annan kund eller ett annat köp blockerar aldrig en ny checkout. Saknar en äldre session order-id får globala rader inte heller spärra aktiveringen; de ligger kvar som avstämningspost. Kön rör bara den order som beviset bevisligen hör till, aldrig en annan period för samma kund.
+- **Admin.** `GET /api/admin/payment-evidence` listar ospårade bevis med könstatus (inga e-postadresser, kortdata eller rå payload). `POST /api/admin/reconciliation/run` kör en begränsad omgång manuellt (högst 20 poster, rate limit) och kräver Stripe-nyckel. `POST /api/admin/orders/:id/premium` återkallar, pausar eller återupptar Premium för exakt den orderns period när Stripe inte kan nås eller avvikelsen saknar egen periodkoppling. Den rör aldrig betalningen eller Stripes data, kräver en orsak och sparas append-only i `payment_admin_actions` tillsammans med utföraren. En redan återkallad period kan inte återuppstå, och en utgången pausad period kan inte återupptas.
+- **Schema.** De två tabellerna är additiva och `schema_version` är kvar på 5. En äldre server ignorerar dem och rör inga befintliga rader; en äldre databas utan tabellerna startar den nya servern på, varefter de skapas idempotent. Det finns ett eget regressionstest för båda riktningarna.
+- **Punkter och belöningar rörs inte.** En iade återkallar bara Premium för den berörda ordern. Intjänade poäng i `points_ledger`, historiken och redan inlösta ödelskoder ligger kvar oförändrade. Redan förbrukad Premium-användning (t.ex. AI-kvot) kan inte tas tillbaka och försöker inte heller göra det.
+
+### Abonnemangshändelser till externa system
+
+Abonnemangshändelser skickas via en **transactional outbox** (`webhook_outbox`): raden skrivs i samma databastransaktion som statusändringen och levereras först efter att transaktionen committats. Rullas transaktionen tillbaka skickas ingenting, och en period som skapas och återkallas i samma transaktion rapporteras aldrig som aktiverad.
+
+- Händelserna är `subscription.activated`, `subscription.paused`, `subscription.resumed` och `subscription.revoked`. Payloaden innehåller alltid periodens slutliga `status`.
+- Statusändringen och outbox-raden skrivs i **samma databastransaktion**. Kan raden inte skrivas rullas även statusändringen tillbaka – appens Premium och de externa händelserna kan inte glida isär. Ingen extern tjänst anropas inuti transaktionen.
+- Varje övergång får en idempotensnyckel (`period-id + status + status_seq`). `status_seq` är ett monotont löpnummer som bara ökar vid en faktisk statusändring, så `pause → resume → pause` inom samma millisekund blir tre distinkta händelser. Rader som skrivits före schema v4 (där `status_seq` är 0) behåller den gamla nyckelformen, så en redan köad övergång inte dubbleras vid uppgraderingen. Outboxens unika nyckel är permanent, medan Svix `eventId` bara är unikt i cirka 24 timmar. Svix-fönstret är alltså **inte** en permanent dedupe-garanti; den lokala outboxen och `stripe_events` är det.
+- En rad får en global, monoton sekvens när den skrivs. Leveransen är dessutom **ordnad per period**: en rad skickas inte om en tidigare rad för samma `subscription_id` ännu inte levererats – även om den ligger i backoff eller är dead-letter. Andra perioder blockeras inte. Det förhindrar att ett `resumed` går före det `paused` som aldrig kom fram.
+- En misslyckad leverans ligger kvar med felorsak och försöks igen med backoff (30 s, 60 s, 2 min … högst en timme). Kön töms vid start, efter varje Stripe-händelse som ändrat en period och därefter varje minut. En trasig Svix-leverans påverkar aldrig svaret till Stripe. Ett `409` från Svix (samma händelse finns redan, t.ex. efter en krasch mellan leverans och markering) räknas som levererad: ingen dubblett skickas och raden fastnar inte i evig retry.
+- `429`, timeout och `5xx` är tillfälliga och retryas vidare. Permanenta `4xx` (utom `408`, `409` och `429`) blir **dead-letter** efter tre försök: raden ligger kvar med felorsak, försöksantal och tidpunkt, men skickas inte automatiskt igen. Dead-letter-rader raderas aldrig och räknas inte som levererade. En administratör kan lista dem på `GET /api/admin/webhook-outbox?limit=&cursor=` och köa om en rad med `POST /api/admin/webhook-outbox/:id/retry`; listan innehåller ingen payload, inget användar-id och inga betalningsuppgifter. En omkörning avvisas med `409` om en nyare händelse för samma period redan levererats (`NEWER_EVENT_DELIVERED`) eller om radens status inte längre är periodens (`STALE_EVENT`); annars köas den om. Varje försök sparas i `webhook_outbox_retries` (admin-id, händelse-id, tidigare dead-letter/tidigare försök, resultat och orsak).
+
+### Kontoradering och betalningshistorik
+
+Ett köp är en bokföringspost. När ett konto raderas tas kopplingen till kontot bort (`payment_orders.user_id` blir `NULL`), medan orderns belopp, plan, referens och Stripes betalnings-id ligger kvar. Prenumerationen (behörigheten) raderas med kontot och kan aldrig återaktiveras automatiskt. Tvister anonymiseras på samma sätt men behåller orderkopplingen. Därmed kan återbetalningar, tvister och avstämning hanteras även efter en radering, utan att mer personuppgifter än nödvändigt sparas. Hur länge historiken ska sparas är ett rättsligt beslut och ska inte avgöras av koden.
+
+Betalningsskrivningar sker aldrig blint efter ett `await`. Checkout och confirm kontrollerar sessionen och kontot igen innan en order eller period sparas. Har kontot raderats under väntan avbryts i stället den externa Checkout-sessionen som en separat kompensationsåtgärd. En betalning som ändå kommer för ett raderat konto bokförs anonymt, aktiverar inget och sparas som avstämningspost för manuell återbetalning.
 
 ## Säkerhetskopiering och återställning
 
@@ -316,6 +518,16 @@ KEEP_TMP=1 npm test   # behåll testernas katalog under TMPDIR för felsökning
 ```
 
 Testernas katalog städas automatiskt vid avslut, även vid fel; `KEEP_TMP=1` är enda undantaget.
+
+### Rökprov mot en körande testserver
+
+`scripts/smoke-test.mjs` prövar hela flödet över HTTP med samma HttpOnly-sessioncookie som webbläsaren – ingen Bearer-token, ingen token i URL eller på disk. Det körs bara mot en lokal testinstans med en uttryckligen angiven datakatalog under `TMPDIR`:
+
+```bash
+DATA_DIR=/tmp/sr-smoke BASE=http://127.0.0.1:3100 node scripts/smoke-test.mjs
+```
+
+Rökprovet avvisar `NODE_ENV=production`, en `DATA_DIR` utanför `TMPDIR` och en `BASE` som inte är loopback. Det kontrollerar att servern använder samma databas, att CSRF-skyddet nekar en cookie-mutation utan appens header och att utloggning rensar sessionen. Det anropar aldrig `/api/chat` och därmed ingen AI-, Stripe-, Svix- eller e-posttjänst.
 
 Testkrokarna (`STUDYREWARD_RESTORE_TEST`) är avstängda om inte `NODE_ENV=test` är satt: en produktionskörning med variabeln satt avbryts innan något rörs.
 
