@@ -6,10 +6,20 @@
 import { Svix } from 'svix';
 
 const APP_PREFIX = 'studyreward_';
-let cachedClient = { key: null, client: null };
+let cachedClient = { key: null, serverUrl: null, client: null };
 const appIds = new Map();
 
 const apiKey = () => String(process.env.SVIX_API_KEY || '').trim();
+
+/**
+ * Testsviten pekar Svix mot en lokal attrapp, så att hela leveransflödet kan
+ * prövas utan nätverk. Adressen används bara när NODE_ENV är exakt "test"; i
+ * alla andra miljöer används riktig Svix, så en attrapp kan aldrig aktiveras i
+ * drift.
+ */
+const serverUrl = () => (process.env.NODE_ENV === 'test' && process.env.SVIX_SERVER_URL
+  ? String(process.env.SVIX_SERVER_URL)
+  : null);
 
 /** True när servern har en Svix-nyckel och kan skicka webhooks. */
 export const webhooksConfigured = () => Boolean(apiKey());
@@ -17,7 +27,10 @@ export const webhooksConfigured = () => Boolean(apiKey());
 function client() {
   const key = apiKey();
   if (!key) return null;
-  if (cachedClient.key !== key) cachedClient = { key, client: new Svix(key) };
+  const url = serverUrl();
+  if (cachedClient.key !== key || cachedClient.serverUrl !== url) {
+    cachedClient = { key, serverUrl: url, client: new Svix(key, url ? { serverUrl: url } : {}) };
+  }
   return cachedClient.client;
 }
 
