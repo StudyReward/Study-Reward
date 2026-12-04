@@ -87,8 +87,12 @@ function renderChild(el, ctx, data) {
   });
 
   el.querySelector('#leave-child').addEventListener('click', async () => {
+    // Förälderns lösenord krävs för att lämna barnläget; det kontrolleras på
+    // servern och får inte kunna gissas obegränsat.
+    const password = prompt('Bekräfta med förälderns lösenord för att gå till vuxens sida:');
+    if (!password) return;
     try {
-      await ctx.api.post('/api/parent/active-child', {});
+      await ctx.api.post('/api/parent/active-child', { password });
       await ctx.refreshAll();
     } catch (error) {
       toast(error.message, 'error');

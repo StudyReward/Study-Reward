@@ -7,8 +7,9 @@ import { studyView } from './views/study.js';
 import { quizView } from './views/quiz.js';
 import { chatView } from './views/chat.js';
 import { timerView } from './views/timer.js';
-import { rewardsView } from './views/rewards.js';
 import { adminView } from './views/admin.js';
+import { adminMarketplaceView } from './views/admin-marketplace.js';
+import { partnersView } from './views/partners.js';
 import { accountView } from './views/account.js';
 import { gymView } from './views/gym.js';
 import { gymQuizView } from './views/gym-quiz.js';
@@ -35,7 +36,7 @@ const NAV = [
   { path: '/utveckling', label: 'Utveckling', icon: '📈' },
   { path: '/chatt', label: 'Chatt', icon: '💬' },
   { path: '/timer', label: 'Timer', icon: '⏱️' },
-  { path: '/beloningar', label: 'Belöningar', icon: '🎁' },
+  { path: '/partner', label: 'Partner', icon: '🛍️' },
   { path: '/foralder', label: 'Förälder', icon: '👨‍👩‍👧' },
   { path: '/premium', label: 'Premium', icon: '⭐' },
 ];
@@ -68,7 +69,10 @@ function parseRoute() {
 
 function activePath() {
   const { parts } = parseRoute();
-  return parts[0] ? `/${parts[0]}` : '/start';
+  if (!parts[0]) return '/start';
+  // Admin har två egna sidor; markera rätt av dem i menyn.
+  if (parts[0] === 'admin' && parts[1]) return `/admin/${parts[1]}`;
+  return `/${parts[0]}`;
 }
 
 async function loadMe() {
@@ -91,8 +95,13 @@ function renderShell() {
   const audioGrade = audioGradeFor(state.profile, state.child);
   const showAudio = audioGrade !== null && audioGrade >= 1 && audioGrade <= 3;
   const nav = [
-    ...NAV.filter((item) => (!item.premiumOnly || state.subscription?.premium) && (!item.audioOnly || showAudio)),
-    ...(isAdmin ? [{ path: '/admin', label: 'Admin', icon: '🛠️' }] : []),
+    ...NAV.filter((item) => (!item.premiumOnly || state.subscription?.premium)
+      && (!item.audioOnly || showAudio)
+      && (!state.child || item.path !== '/premium')),
+    ...(isAdmin ? [
+      { path: '/admin', label: 'Admin', icon: '🛠️' },
+      { path: '/admin/partner', label: 'Partneradmin', icon: '🏬' },
+    ] : []),
   ];
   app.innerHTML = `
     <div class="shell">
@@ -110,10 +119,14 @@ function renderShell() {
               <b>${esc(state.user?.name || 'Elev')}</b>
               ${state.child
                 ? `<span>Barnprofil · Årskurs ${esc(state.child.grade)} · <a href="#/foralder">Byt</a></span>`
-                : state.profile?.track === 'gym'
+                : state.profile?.accountType === 'parent'
+                  ? '<span>Förälder · <a href="#/foralder">Mina barn</a></span>'
+                  : state.profile?.track === 'gym'
                   ? `<span>${esc(state.profile.program || 'Gymnasiet')} · ${esc(state.profile.scope || '')} · <a href="#/konto">Konto</a></span>`
                   : `<span>Årskurs ${esc(state.profile?.scope || '')} · <a href="#/konto">Konto</a></span>`}
-              ${state.subscription?.premium ? '<span style="color:var(--green);font-weight:700">Premium</span>' : '<a href="#/premium" style="font-size:11px;font-weight:700">Uppgradera</a>'}
+              ${state.child
+                ? ''
+                : state.subscription?.premium ? '<span style="color:var(--green);font-weight:700">Premium</span>' : '<a href="#/premium" style="font-size:11px;font-weight:700">Uppgradera</a>'}
             </div>
           </div>
         </div>
@@ -144,8 +157,12 @@ function renderShell() {
     doLogout();
   });
   document.getElementById('leave-child')?.addEventListener('click', async () => {
+    // Att lämna barnläget ger full tillgång till vuxens konto och kräver därför
+    // förälderns lösenord, som kontrolleras på servern.
+    const password = prompt('Bekräfta med förälderns lösenord för att gå till vuxens konto:');
+    if (!password) return;
     try {
-      await api.post('/api/parent/active-child', {});
+      await api.post('/api/parent/active-child', { password });
       await ctx.refreshAll();
     } catch (error) {
       toast(error.message, 'error');
@@ -208,9 +225,12 @@ async function route() {
     else if (parts[0] === 'premium') node = await premiumView(ctx, query);
     else if (parts[0] === 'chatt') node = await chatView(ctx, query);
     else if (parts[0] === 'timer') node = await timerView(ctx);
-    else if (parts[0] === 'beloningar') node = await rewardsView(ctx);
-    else if (parts[0] === 'admin') node = await adminView(ctx);
-    else if (parts[0] === 'konto') node = await accountView(ctx);
+    else if (parts[0] === 'partner') node = await partnersView(ctx);
+    else if (parts[0] === 'admin') node = parts[1] === 'partner' ? await adminMarketplaceView(ctx) : await adminView(ctx);
+    // Konto- och premiumsidorna visar vuxens uppgifter. I barnläget finns de
+    // inte; barnet har sin egen sida i stället.
+    else if (parts[0] === 'konto' && !ctx.state.child) node = await accountView(ctx);
+    else if ((parts[0] === 'konto' || parts[0] === 'premium') && ctx.state.child) node = await foralderView(ctx);
     else node = errorView(new Error('Sidan finns inte.'));
     viewEl.replaceChildren(node);
     window.scrollTo({ top: 0 });
@@ -227,6 +247,10 @@ async function route() {
 function renderAuth() {
   app.replaceChildren(authView(ctx, async () => {
     await loadMe();
+    // Föräldrakonton börjar på Förälder-sidan. En gymnasieelev som ännu inte
+    // valt program börjar i programväljaren i stället för på en tom startsida.
+    if (state.profile?.accountType === 'parent') location.hash = '#/foralder';
+    else if (state.profile?.track === 'gym' && !state.profile.program) location.hash = '#/gymnasiet';
     renderShell();
   }));
 }

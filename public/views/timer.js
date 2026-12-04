@@ -4,9 +4,13 @@ import { esc, fmtClock, fmtMinutes, toast } from '../ui.js';
 const STORE = 'sr_timer_state';
 let interval = null;
 
-function readState() {
+// Barnläget har en egen nyckel, så en pågående föräldratimer aldrig visas för
+// barnet i samma webbläsare.
+const timerStoreKey = (ctx) => (ctx.state?.childMode ? `${STORE}:child:${ctx.state.user?.id ?? ''}` : STORE);
+
+function readState(key) {
   try {
-    const raw = localStorage.getItem(STORE);
+    const raw = localStorage.getItem(key);
     if (!raw) return { accMs: 0, startedAt: null };
     const parsed = JSON.parse(raw);
     return { accMs: Number(parsed.accMs) || 0, startedAt: parsed.startedAt || null };
@@ -15,8 +19,8 @@ function readState() {
   }
 }
 
-function writeState(state) {
-  localStorage.setItem(STORE, JSON.stringify(state));
+function writeState(key, state) {
+  localStorage.setItem(key, JSON.stringify(state));
 }
 
 function elapsedSeconds(state) {
@@ -27,7 +31,8 @@ function elapsedSeconds(state) {
 export async function timerView(ctx) {
   if (interval) { clearInterval(interval); interval = null; }
   let stats = await ctx.api.get('/api/timer/stats');
-  let state = readState();
+  const storeKey = timerStoreKey(ctx);
+  let state = readState(storeKey);
 
   const el = document.createElement('div');
   el.innerHTML = `
@@ -97,7 +102,7 @@ export async function timerView(ctx) {
 
   startButton.addEventListener('click', () => {
     state = { accMs: state.accMs, startedAt: new Date().toISOString() };
-    writeState(state);
+    writeState(storeKey, state);
     paint();
   });
 
@@ -105,7 +110,7 @@ export async function timerView(ctx) {
     if (!state.startedAt) return;
     const runningMs = Date.now() - new Date(state.startedAt).getTime();
     state = { accMs: state.accMs + runningMs, startedAt: null };
-    writeState(state);
+    writeState(storeKey, state);
     paint();
   });
 
@@ -116,7 +121,7 @@ export async function timerView(ctx) {
     try {
       const result = await ctx.api.post('/api/timer/sessions', { seconds });
       state = { accMs: 0, startedAt: null };
-      writeState(state);
+      writeState(storeKey, state);
       stats = result.timer;
       toast(`Studietid sparad: ${fmtMinutes(Math.round(seconds / 60))}.`, 'success');
       if (stats.studyDaysThisWeek >= 5) toast('Fem studiedagar den här veckan!', 'success');

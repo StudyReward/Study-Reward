@@ -18,9 +18,12 @@ const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).to
 
 export async function chatView(ctx, query) {
   const areaKey = query.get('area') || '';
+  // Bilagor tillhör föräldrakontot och är stängda i barnläget. Vi hämtar dem
+  // inte ens, så sidan fungerar även om uppladdningsrutterna svarar 403.
+  const childMode = Boolean(ctx.state.childMode);
   const [history, uploadsData] = await Promise.all([
     ctx.api.get('/api/chat/history'),
-    ctx.api.get('/api/uploads'),
+    childMode ? Promise.resolve({ uploads: [] }) : ctx.api.get('/api/uploads'),
   ]);
   const ai = history.ai;
   const allowance = history.allowance ?? null;
@@ -44,6 +47,7 @@ export async function chatView(ctx, query) {
 
       ${ai.temporary ? `<div class="banner" style="margin-bottom:16px"><div><b>Tillfällig gratis-AI.</b> Pollinations används eftersom GROQ_API_KEY saknas. En fråga per 30 sekunder. Bildfrågor kräver Groq. Ladda inte upp känsliga personuppgifter.</div></div>` : ''}
       ${ai.available ? '' : `<div class="banner" style="margin-bottom:16px"><div><b>AI-coachen är inte aktiverad ännu.</b>${esc(ai.message)}</div></div>`}
+      ${childMode ? `<div class="banner" style="margin-bottom:16px"><div><b>Bilagor är avstängda i barnläget.</b>Ställ frågan med text i stället. Uppladdat material tillhör föräldrakontot.</div></div>` : ''}
 
       <div class="chat-wrap">
         <section class="card chat-card">
@@ -57,7 +61,7 @@ export async function chatView(ctx, query) {
           <form class="chat-input" id="chat-form">
             <textarea id="chat-text" rows="2" placeholder="${ai.available ? (ai.temporary ? 'Skriv din fråga … (en fråga per 30 sekunder)' : 'Skriv din fråga … t.ex. sammanfatta materialet eller förklara begreppet') : 'AI-coachen är inte aktiverad ännu'}" ${ai.available ? '' : 'disabled'}></textarea>
             <div class="chat-actions">
-              <button type="button" class="btn btn-ghost btn-sm upload-trigger">📎 Ladda upp material</button>
+              ${childMode ? '' : '<button type="button" class="btn btn-ghost btn-sm upload-trigger">📎 Ladda upp material</button>'}
               <button class="btn btn-primary btn-sm" type="submit" ${ai.available ? '' : 'disabled'}>Skicka</button>
             </div>
           </form>
@@ -67,10 +71,12 @@ export async function chatView(ctx, query) {
         <aside class="stack">
           <section class="card">
             <div class="between" style="margin-bottom:4px">
-              <h3 style="margin:0">Mina studiematerial</h3>
-              <button type="button" class="btn btn-ghost btn-sm upload-trigger">＋ Ladda upp</button>
+              <h3 style="margin:0">${childMode ? 'Bilagor' : 'Mina studiematerial'}</h3>
+              ${childMode ? '' : '<button type="button" class="btn btn-ghost btn-sm upload-trigger">＋ Ladda upp</button>'}
             </div>
-            <p class="muted tiny">PDF, Word, PowerPoint, text och bilder (max 15 MB). Materialet är privat för ditt konto. Ladda inte upp känsliga personuppgifter.</p>
+            <p class="muted tiny">${childMode
+              ? 'Bilagor tillhör föräldrakontot och kan inte läsas eller laddas upp i barnläget.'
+              : 'PDF, Word, PowerPoint, text och bilder (max 15 MB). Materialet är privat för ditt konto. Ladda inte upp känsliga personuppgifter.'}</p>
             <div class="material-list" id="material-list"></div>
           </section>
           <section class="card" id="material-questions"></section>
@@ -102,6 +108,10 @@ export async function chatView(ctx, query) {
   scrollDown();
 
   const renderMaterials = () => {
+    if (childMode) {
+      list.innerHTML = '<div class="empty" style="padding:18px"><b style="display:block">Inga bilagor i barnläget</b><span class="small muted">Be en vuxen logga in på föräldrakontot för att ladda upp material.</span></div>';
+      return;
+    }
     if (!materials.length) {
       list.innerHTML = '<div class="empty" style="padding:18px"><b style="display:block">Inget material ännu</b><span class="small muted">Ladda upp en fil för att börja.</span></div>';
       return;

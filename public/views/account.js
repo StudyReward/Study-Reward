@@ -8,16 +8,12 @@ export async function accountView(ctx) {
   ctx.state.profile = profile;
 
   const el = document.createElement('div');
-  el.innerHTML = `
-    <div class="page account-page">
-      <p class="eyebrow"><a href="#/start">Hem</a> / Konto</p>
-      <header class="page-head">
-        <div>
-          <h1>Ditt konto</h1>
-          <p class="muted">Ändra din nivå eller hantera kontot. Innehållet anpassas direkt.</p>
-        </div>
-      </header>
-
+  const schoolSection = profile.accountType === 'parent' ? `
+      <section class="card account-card">
+        <h2>Förälderkonto</h2>
+        <p class="muted small" style="margin-top:-4px">Du är registrerad som förälder. Skapa barnprofiler och hantera belöningar på Förälder-sidan.</p>
+        <a class="btn btn-primary" href="#/foralder" style="margin-top:12px">Till Förälder</a>
+      </section>` : `
       <section class="card account-card">
         <h2>Skolnivå</h2>
         <div class="gym-chips" style="margin-top:8px">
@@ -30,7 +26,7 @@ export async function accountView(ctx) {
       <section class="card account-card">
         <h2>Ditt gymnasieval</h2>
         <p class="muted small" style="margin-top:-4px">Program, inriktning och studieår sparas på kontot och finns kvar efter utloggning.</p>
-        <p style="margin:12px 0 0"><b>${esc(profile.programName || profile.program || '')}</b></p>
+        <p style="margin:12px 0 0"><b>${esc(profile.programName || profile.program || 'Välj program')}</b></p>
         <p class="muted small" style="margin:2px 0 0">${esc(profile.inriktningName || 'Ingen inriktning')} · ${esc(profile.scope || 'GY1')}</p>
         <a class="btn btn-primary" href="#/gymnasiet/${esc(profile.program || '')}?year=${esc(profile.scope || 'GY1')}" style="margin-top:12px">Byt program eller inriktning</a>
       </section>` : `
@@ -41,7 +37,18 @@ export async function accountView(ctx) {
           <button type="button" class="chip ${String(g.grade) === String(profile.scope) ? 'active' : ''}" data-grade="${g.grade}">Årskurs ${g.grade}</button>`).join('')}
         </div>
         <p class="muted tiny" style="margin:16px 0 0">Du går i årskurs ${esc(profile.scope)}.</p>
-      </section>`}
+      </section>`}`;
+  el.innerHTML = `
+    <div class="page account-page">
+      <p class="eyebrow"><a href="#/start">Hem</a> / Konto</p>
+      <header class="page-head">
+        <div>
+          <h1>Ditt konto</h1>
+          <p class="muted">Ändra din nivå eller hantera kontot. Innehållet anpassas direkt.</p>
+        </div>
+      </header>
+
+      ${schoolSection}
 
       <section class="card account-card">
         <h2>Uppgifter</h2>
@@ -88,8 +95,11 @@ export async function accountView(ctx) {
 
   el.querySelector('#delete-account').addEventListener('click', async () => {
     if (!confirm('Vill du radera ditt konto? Alla poäng, quizresultat och belöningar tas bort och går inte att återställa.')) return;
+    // Raderingen kräver lösenordet igen: en kvarglömd session räcker inte.
+    const password = prompt('Bekräfta med ditt lösenord för att radera kontot:');
+    if (!password) return;
     try {
-      await ctx.api.del('/api/auth/account');
+      await ctx.api.del('/api/auth/account', { password });
       ctx.state.user = null;
       toast('Ditt konto är raderat.');
       location.hash = '#/start';
