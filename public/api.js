@@ -10,7 +10,10 @@ export class ApiError extends Error {
 }
 
 async function request(path, { method = 'GET', body } = {}) {
-  const headers = {};
+  // H3.6.13: appen intygar sitt ursprung även när webbläsaren inte skickar
+  // Origin/Referer. En annan sajt kan inte sätta den här headern utan en
+  // CORS-förfrågan, så den fungerar som ett extra CSRF-skydd.
+  const headers = { 'X-Requested-With': 'studyreward' };
   if (body) headers['Content-Type'] = 'application/json';
   let response;
   try {

@@ -25,7 +25,7 @@ export function authView(ctx, onAuthed) {
         <h1>Plugga. Samla poäng.<br>Få belöningar.</h1>
         <p>Study Reward hjälper dig att studera smartare, följa din progress och belöna dig för varje avklarad studieinsats.</p>
         <div class="auth-features">
-          <span>📚 Anpassat innehåll för årskurs 1–9 enligt Lgr22</span>
+          <span>📚 Anpassat innehåll för årskurs 1–9 och gymnasiet</span>
           <span>🧠 Quiz med förklaringar och poäng</span>
           <span>💬 Personlig AI-studiecoach</span>
           <span>🎁 Poäng till rabatter och belöningar</span>
@@ -48,9 +48,25 @@ export function authView(ctx, onAuthed) {
             <input id="name" type="text" autocomplete="name" placeholder="Förnamn">
           </div>
           <div id="level-fields" style="display:none">
+            <div class="field" id="reg-role-field">
+              <label>Jag är</label>
+              <div class="segmented" id="reg-role" role="group" aria-label="Kontotyp">
+                <button type="button" data-role="student" class="active">Elev</button>
+                <button type="button" data-role="parent">Förälder</button>
+              </div>
+            </div>
             <div class="field" id="reg-grade-field">
               <label for="reg-grade">Årskurs</label>
-              <select id="reg-grade">${Array.from({ length: 9 }, (_, i) => `<option value="${i + 1}" ${i + 1 === 7 ? 'selected' : ''}>Årskurs ${i + 1}</option>`).join('')}</select>
+              <select id="reg-grade">
+                <optgroup label="Grundskola">
+                  ${Array.from({ length: 9 }, (_, i) => `<option value="${i + 1}" ${i + 1 === 7 ? 'selected' : ''}>Årskurs ${i + 1}</option>`).join('')}
+                </optgroup>
+                <optgroup label="Gymnasiet">
+                  <option value="GY1">Gy 1</option>
+                  <option value="GY2">Gy 2</option>
+                  <option value="GY3">Gy 3</option>
+                </optgroup>
+              </select>
             </div>
           </div>
           <div class="field" id="email-field">
@@ -89,6 +105,17 @@ export function authView(ctx, onAuthed) {
   const emailInput = el.querySelector('#email');
   const passwordInput = el.querySelector('#password');
   const confirmInput = el.querySelector('#password2');
+  const regGradeField = el.querySelector('#reg-grade-field');
+  let accountRole = 'student';
+
+  el.querySelectorAll('#reg-role button').forEach((button) => {
+    button.addEventListener('click', () => {
+      accountRole = button.dataset.role;
+      el.querySelectorAll('#reg-role button').forEach((other) => other.classList.toggle('active', other === button));
+      // Ett föräldrakonto har ingen årskurs; fältet döljs helt.
+      regGradeField.style.display = accountRole === 'parent' ? 'none' : '';
+    });
+  });
 
   const showError = (message) => {
     errorBox.textContent = message;
@@ -183,10 +210,32 @@ export function authView(ctx, onAuthed) {
       const payload = { email, password };
       if (mode === 'register') {
         payload.name = el.querySelector('#name').value.trim();
-        payload.track = 'grund';
-        payload.scope = el.querySelector('#reg-grade').value;
+        payload.accountType = accountRole;
+        if (accountRole === 'student') {
+          const year = el.querySelector('#reg-grade').value;
+          if (year.startsWith('GY')) {
+            payload.track = 'gym';
+            payload.year = year;
+          } else {
+            payload.track = 'grund';
+            payload.scope = year;
+          }
+        }
       }
-      await ctx.api.post(mode === 'register' ? '/api/auth/register' : '/api/auth/login', payload);
+      const result = await ctx.api.post(mode === 'register' ? '/api/auth/register' : '/api/auth/login', payload);
+      // När e-postverifiering krävs får registreringen ingen session: visa
+      // beskedet i stället för att försöka öppna appen.
+      if (mode === 'register' && result?.emailVerification?.required) {
+        setMode('login');
+        passwordInput.value = '';
+        confirmInput.value = '';
+        showSuccess(result.emailVerification.delivery === 'unconfigured'
+          ? 'Kontot är skapat, men e-postutskick är inte aktiverat i den här installationen. Kontakta administratören för att verifiera adressen.'
+          : 'Kontot är skapat. Öppna verifieringslänken i mejlet innan du loggar in – kontrollera även skräpposten.');
+        submit.disabled = false;
+        submit.textContent = MODE_TEXT.register.submit;
+        return;
+      }
       await onAuthed();
     } catch (error) {
       showError(error.message);

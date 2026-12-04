@@ -3,7 +3,8 @@
 // Sessionstoken lagras endast som SHA-256-hash i databasen, så en läsning av
 // databasen avslöjar inga giltiga sessioner.
 import { randomBytes, scryptSync, timingSafeEqual, randomUUID, createHash } from 'node:crypto';
-import { db, nowIso } from './db.mjs';
+import { db, nowIso, walCheckpoint } from './db.mjs';
+import { forwardedProto } from './rate-limit.mjs';
 
 const SESSION_DAYS = 30;
 export const SESSION_COOKIE = 'sr_session';
@@ -62,6 +63,15 @@ export function verifyPasswordOrDummy(password, stored) {
     return false;
   }
   return verifyPassword(password, stored);
+}
+
+/**
+ * Verifierar ett lösenord för ett konto utan att lämna ut hashen. Används när
+ * en känslig åtgärd kräver att användaren bekräftar sitt lösenord igen.
+ */
+export function verifyUserPassword(userId, password) {
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId) ?? null;
+  return verifyPasswordOrDummy(String(password ?? ''), row?.password_hash ?? null);
 }
 
 /** True när hashen använder ett äldre format och bör skrivas om vid inloggning. */
@@ -158,12 +168,27 @@ export function userFromRequest(req) {
   return sessionFromToken(cookies[SESSION_COOKIE]);
 }
 
+/**
+ * Tolkar Cookie-headern. En trasig procentkodning ger ett kontrollerat fel
+ * (code BAD_COOKIE) i stället för ett ohanterat URIError som blir 500. Anropande
+ * kod svarar 400 – cookien är klientdata och får aldrig krascha en förfrågan.
+ */
 export function parseCookies(header) {
   const out = {};
-  for (const part of header.split(';')) {
+  for (const part of String(header ?? '').split(';')) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    const name = part.slice(0, idx).trim();
+    const raw = part.slice(idx + 1).trim();
+    let value;
+    try {
+      value = decodeURIComponent(raw);
+    } catch {
+      const error = new Error('BAD_COOKIE');
+      error.code = 'BAD_COOKIE';
+      throw error;
+    }
+    out[name] = value;
   }
   return out;
 }
@@ -174,13 +199,26 @@ export function parseCookies(header) {
  * cookie som sattes, annars kan webbläsaren behålla en död cookie.
  */
 export function sessionCookie(token, { clear = false, secure = false } = {}) {
+  // Standardläget är oförändrat: SameSite=Lax och ingen Partitioned. När appen
+  // bäddas in i en annan sajt (t.ex. en förhandsvisningspanel) blockerar
+  // webbläsaren en Lax-cookie som tredjepart, och då tappas sessionen direkt
+  // efter inloggningen. Med COOKIE_PARTITIONED=1 sätts i stället en partitionerad
+  // cookie (CHIPS), som måste vara Secure och SameSite=None. Inställningen är
+  // opt-in och ska bara användas för inbäddade HTTPS-förhandsvisningar.
+  const configured = String(process.env.COOKIE_SAMESITE || 'lax').trim().toLowerCase();
+  const partitioned = String(process.env.COOKIE_PARTITIONED || '') === '1';
+  const sameSite = partitioned
+    ? 'none'
+    : (['lax', 'strict', 'none'].includes(configured) ? configured : 'lax');
+  const secureCookie = secure || sameSite === 'none';
   const parts = [
     `${SESSION_COOKIE}=${clear ? '' : token}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    `SameSite=${sameSite === 'none' ? 'None' : sameSite === 'strict' ? 'Strict' : 'Lax'}`,
   ];
-  if (secure) parts.push('Secure');
+  if (secureCookie) parts.push('Secure');
+  if (partitioned) parts.push('Partitioned');
   parts.push(`Max-Age=${clear ? 0 : SESSION_DAYS * 86400}`);
   return parts.join('; ');
 }
@@ -191,11 +229,10 @@ export function requestIsHttps(req) {
   if (['1', 'true', 'yes'].includes(configured)) return true;
   if (['0', 'false', 'no'].includes(configured)) return false;
   if (req?.socket?.encrypted) return true;
-  // Bakom proxy: lita bara på X-Forwarded-Proto när proxykedjan är betrodd.
-  if (process.env.TRUST_PROXY === '1') {
-    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-    if (proto) return proto === 'https';
-  }
+  // Bakom proxy: lita bara på X-Forwarded-Proto när proxykedjan är betrodd, och
+  // då på det värde som den betrodda proxyn själv skrev (från höger i kedjan).
+  const proto = forwardedProto(req);
+  if (proto) return proto === 'https';
   return false;
 }
 
@@ -218,7 +255,30 @@ export function rotateSession(token, userId, { activeChildId = null } = {}) {
 }
 
 export function deleteAccount(userId) {
-  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  // question_rewards saknar foreign key till users (nyckeln är learner), så
+  // raderna måste tas bort explicit. Annars blir de kvar som orphan-data efter
+  // en kontoradering. Andra användares belöningar rörs inte.
+  db.exec('BEGIN');
+  try {
+    db.prepare("DELETE FROM question_rewards WHERE learner_kind = 'user' AND learner_id = ?").run(userId);
+    db.prepare(`DELETE FROM question_rewards
+      WHERE learner_kind = 'child' AND learner_id IN (SELECT id FROM children WHERE parent_user_id = ?)`).run(userId);
+    // Betalningshistoriken bevaras anonymt. Orderraderna behövs för bokföring,
+    // återbetalningar och tvister och innehåller inga personuppgifter utöver
+    // kontokopplingen. Prenumerationer (behörigheten) kaskadraderas som vanligt.
+    // Uppdateringen görs explicit även om foreign key-regeln skulle göra samma
+    // sak, så att livscykeln framgår av raderingskoden.
+    db.prepare('UPDATE payment_orders SET user_id = NULL WHERE user_id = ?').run(userId);
+    db.prepare('UPDATE payment_disputes SET user_id = NULL WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+    throw error;
+  }
+  // Efter en lyckad commit får WAL trunkeras, så att raderat innehåll inte
+  // ligger kvar i WAL-filen. En upptagen databas skjuter upp städningen.
+  walCheckpoint('radering av konto');
 }
 
 // ---------------------------------------------------------------- engångstoken
@@ -234,13 +294,35 @@ export function createAuthToken(userId, purpose, minutes) {
   return token;
 }
 
-/** Förbrukar en token och returnerar användarens id, eller null. */
+/**
+ * Förbrukar en token och returnerar användarens id, eller null.
+ *
+ * Täckningen sker med en enda villkorad UPDATE i en IMMEDIATE-transaktion.
+ * Två samtidiga anrop kan därför aldrig båda se token som oanvänd och båda
+ * lyckas: bara det anrop vars UPDATE faktiskt ändrar raden (changes === 1) får
+ * användarens id. Tidigare lästes raden först och markerades sedan, vilket
+ * lämnade ett fönster mellan kontrollen och skrivningen (TOCTOU).
+ */
 export function consumeAuthToken(token, purpose) {
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null;
-  const row = db.prepare('SELECT * FROM auth_tokens WHERE token_hash = ? AND purpose = ?').get(hashToken(token), purpose);
-  if (!row || row.used_at || row.expires_at <= nowIso()) return null;
-  db.prepare('UPDATE auth_tokens SET used_at = ? WHERE id = ?').run(nowIso(), row.id);
-  return row.user_id;
+  const hash = hashToken(token);
+  const now = nowIso();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const used = db.prepare(`UPDATE auth_tokens SET used_at = ?
+      WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?`)
+      .run(now, hash, purpose, now);
+    let userId = null;
+    if (used.changes === 1) {
+      userId = db.prepare('SELECT user_id FROM auth_tokens WHERE token_hash = ? AND purpose = ? AND used_at = ?')
+        .get(hash, purpose, now)?.user_id ?? null;
+    }
+    db.exec('COMMIT');
+    return userId;
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+    throw error;
+  }
 }
 
 /** Ogiltigförklarar alla oanvända tokens av en viss typ för ett konto. */
