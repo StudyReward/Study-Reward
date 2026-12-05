@@ -123,14 +123,24 @@ try {
       for (const name of ['db.mjs', 'db-guard.mjs']) {
         fs.copyFileSync(path.join(ROOT, 'server', name), path.join(fakeRepo, 'server', name));
       }
+      // Barnet får en egen TMPDIR som varken omfattar projektet eller DATA_DIR.
+      // Annars träffar db.mjs först spärren "TMPDIR ligger inuti eller omfattar
+      // projektet", och då prövas aldrig NODE_ENV=test-kravet. DATA_DIR ligger
+      // alltså utanför barnets TMPDIR, precis som en delad produktionskatalog
+      // skulle göra, och flaggan ALLOW_SHARED får inte släppa igenom den.
+      const childTmp = path.join(base, 'tmp-root');
+      fs.mkdirSync(childTmp, { recursive: true });
       const env = {};
-      for (const key of ['PATH', 'HOME', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) {
+      for (const key of ['PATH', 'HOME', 'SystemRoot', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) {
         if (process.env[key] !== undefined) env[key] = process.env[key];
       }
       Object.assign(env, {
         NODE_ENV: 'test',
         DATA_DIR: path.join(fakeRepo, 'data'),
         STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1',
+        TMPDIR: childTmp,
+        TMP: childTmp,
+        TEMP: childTmp,
       });
       const code = `
         const module = await import(${JSON.stringify(pathToFileURL(path.join(fakeRepo, 'server', 'db.mjs')).href)});
@@ -140,7 +150,10 @@ try {
         cwd: os.tmpdir(), env, encoding: 'utf8', timeout: 40_000,
       });
       check('Windows: STUDYREWARD_ALLOW_SHARED_DATA_DIR kringgår inte NODE_ENV=test',
-        run.status !== 0 && /NODE_ENV=test/.test(run.stderr), run.stderr.slice(-300));
+        run.status !== 0
+          && /NODE_ENV=test får bara använda en isolerad tillfällig katalog/.test(run.stderr)
+          && !/TMPDIR .* omfattar projektet/.test(run.stderr),
+        run.stderr.slice(-300));
     } finally {
       try { fs.rmSync(base, { recursive: true, force: true }); } catch { /* redan borta */ }
     }
