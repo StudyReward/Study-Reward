@@ -81,7 +81,7 @@ Ingen optimering gjordes utan mätning.
 
 ## LOW
 
-1. `login:email:<hash>` byggs och nollställs fortfarande men läses inte längre.
+1. `login:email:<hash>` byggdes och nollställdes men lästes inte längre. **Åtgärdad i H3.7.16:** nyckeln är borttagen ur `server/index.mjs`; `login:fail:`, `login:ip:` och `login:ip-hard:` är kvar som aktiva räknare.
 2. Varje avbruten väntan loggas; loggvolymen styrs av angriparen men är bunden
    av IP-gränserna.
 3. Testlucka för H-1 är nu stängd; övriga avstängningsvägar har egna tester.

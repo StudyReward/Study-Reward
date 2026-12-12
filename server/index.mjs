@@ -31,7 +31,11 @@ import { attempt, checkLimit, recordFailure, resetLimit, clientIp, clientIpKey, 
 import {
   createLoginDelayGate, loginDelayScale, loginFailureDelayMs,
 } from './login-delay.mjs';
-import { createRawBodyReader } from './raw-body.mjs';
+import { HttpError } from './http-error.mjs';
+import {
+  readRawBody, readJsonBody,
+  MAX_JSON_BODY, MAX_AUTH_JSON_BODY, MAX_WEBHOOK_BODY, MAX_UPLOAD_BODY,
+} from './body.mjs';
 import { sendMail, mailConfigured } from './mailer.mjs';
 import {
   POINTS, DAILY_CAPS, LEVELS, award, balance, history, levelProgress, isoWeekKey,
@@ -130,8 +134,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const MAX_BODY = 25 * 1024 * 1024;
 const MAX_UPLOAD = 15 * 1024 * 1024;
+// Endast uppladdningsvägen använder den här texten. Den skickas till läsaren
+// som en explicit parameter, så ingen annan 413-väg får fel meddelande.
+const UPLOAD_TOO_LARGE_MESSAGE = 'Förfrågan är för stor. Maximal filstorlek är 15 MB.';
 // H3.6.11: kvot per konto utöver den enskilda filens storlek. Gränsen gäller
 // sparat material, så ett konto kan inte fylla disken med många små filer.
 const UPLOAD_MAX_FILES = 100;
@@ -368,15 +374,6 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-class HttpError extends Error {
-  constructor(status, code, message, extra = {}) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.extra = extra;
-  }
-}
-
 const json = (res, status, data, headers = {}) => {
   // H3.7.13: efter en tvingad avstängning (closeAllConnections) kan en handler
   // som redan arbetat klart försöka svara på en förstörd socket. Svaret ska då
@@ -391,14 +388,6 @@ const json = (res, status, data, headers = {}) => {
   res.end(body);
 };
 
-// JSON-API:er behöver aldrig mer än så här; uppladdningar har egen gräns.
-const MAX_JSON_BODY = 1024 * 1024;
-// Autentiseringsbodyn innehåller bara e-post, lösenord och token. Ett litet tak
-// gör att en anstormning mot login/register/reset inte kan buffra 1 MiB per
-// anslutning innan intagskontrollen ens har fått chansen.
-const MAX_AUTH_JSON_BODY = 16 * 1024;
-// Stripe skickar små händelser. Taket gäller innan något buffras.
-const MAX_WEBHOOK_BODY = 1024 * 1024;
 // H3.6.13 (N-05): bara misslyckade signaturförsök räknas. En giltig Stripe-
 // leverans nollställer räknaren, så Stripe kan retry:a obehindrat även efter
 // en attack från samma adress. Tröskeln är hög eftersom den bara ska stoppa
@@ -478,12 +467,6 @@ const WEBHOOK_BODY_TIMEOUT_MS = (() => {
   return Math.min(60_000, Math.max(100, Math.trunc(value)));
 })();
 
-// H3.7.15 (M-1): läsaren ligger i server/raw-body.mjs, så att den kan prövas
-// direkt med en falsk request. Den har ett enda slut och städar sina lyssnare.
-const readRawBody = createRawBodyReader(
-  (status, code, message) => new HttpError(status, code, message),
-);
-
 const AUTH_BODY_TIMEOUT_MS = (() => {
   const value = Number(process.env.AUTH_BODY_TIMEOUT_MS ?? 10_000);
   if (!Number.isFinite(value)) return 10_000;
@@ -506,72 +489,6 @@ const UPLOAD_BODY_TIMEOUT_MS = (() => {
   if (!Number.isFinite(value)) return 120_000;
   return Math.min(300_000, Math.max(1_000, Math.trunc(value)));
 })();
-
-const readBody = (req, limit = MAX_JSON_BODY, timeoutMs = 0) => new Promise((resolve, reject) => {
-  let size = 0;
-  let settled = false;
-  const chunks = [];
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let timer = null;
-  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
-  const fail = (error) => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-    reject(error);
-  };
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      // En långsam eller avsiktligt ofullständig kropp får inte hålla en
-      // anslutning och dess minne i upp till Nodes 300-sekundersstandard.
-      fail(new HttpError(408, 'REQUEST_TIMEOUT', 'Förfrågan tog för lång tid.'));
-      req.pause();
-    }, timeoutMs);
-  }
-  req.on('data', (chunk) => {
-    if (settled) return;
-    size += chunk.length;
-    if (size > limit) {
-      // Stoppa buffringen men låt svaret skickas innan anslutningen stängs.
-      fail(new HttpError(413, 'TOO_LARGE', limit > MAX_JSON_BODY
-        ? 'Förfrågan är för stor. Maximal filstorlek är 15 MB.'
-        : 'Förfrågan är för stor.'));
-      req.pause();
-      return;
-    }
-    chunks.push(chunk);
-  });
-  const complete = () => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-    if (!chunks.length) return resolve({});
-    try {
-      resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-    } catch {
-      reject(new HttpError(400, 'BAD_JSON', 'Ogiltig JSON i förfrågan.'));
-    }
-  };
-  req.on('end', complete);
-  // H3.6.73: en klient som kopplar ner mitt i kroppen ska inte lämna kvar en
-  // väntande Promise (och, för auth-vägar, en upptagen budgetplats) tills
-  // tidsgränsen.
-  //
-  // Node kan avfyra 'close' innan 'end' när klienten stänger skrivsidan direkt
-  // efter kroppen, även om hela kroppen kommit fram. Därför avslutas
-  // förfrågan som vanligt när alla deklarerade byte (eller en komplett chunked
-  // kropp) redan finns; bara en verkligt ofullständig kropp är ett avbrott.
-  req.on('close', () => {
-    if (settled) return;
-    if (req.complete) { complete(); return; }
-    const declared = Number(req.headers['content-length']);
-    if (Number.isInteger(declared) && declared >= 0 && size >= declared) { complete(); return; }
-    fail(new HttpError(400, 'REQUEST_ABORTED', 'Förfrågan avbröts.'));
-  });
-  req.on('error', (error) => {
-    fail(error);
-  });
-});
 
 // Extra webbadresser som får skicka formulär till appen, t.ex. via en tunnel
 // eller proxy. Sätts som kommaseparerad lista i APP_ORIGINS. Varje post måste
@@ -1803,7 +1720,9 @@ const handlers = {
     const { email, password } = ctx.body;
     const normalized = String(email ?? '').trim().toLowerCase();
     const ip = clientIp(ctx.req);
-    const accountKey = `login:email:${emailKey(normalized)}`;
+    // H3.7.16: den gamla kontonyckeln login:email:<hash> skrevs aldrig och
+    // lästes aldrig efter M-1. Den är borttagen; login:fail:<hash> är den aktiva
+    // kontoräknaren och login:ip/login:ip-hard de aktiva adressräknarna.
     const failureKey = loginFailureKey(normalized);
     // H3.6.98: räknaren använder en /64-grupperad nyckel, så ett IPv6-/64 inte
     // ger en ny kvot per adress och ::ffff:x räknas som x.
@@ -1860,8 +1779,7 @@ const handlers = {
     if (emailVerificationRequired() && !isEmailVerified(user.id)) {
       throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
     }
-    resetLimit(accountKey);
-    // H3.7.12: rätt lösenord nollställer även den kontoanknutna felräknaren, så
+    // H3.7.12: rätt lösenord nollställer den kontoanknutna felräknaren, så
     // att en tidigare ägare av enheten inte lämnar kvar en fördröjning.
     resetLimit(failureKey);
     // H3.7.02: en lyckad inloggning nollställer även den mjuka adressräknaren.
@@ -1971,7 +1889,8 @@ const handlers = {
     // En lyckad återställning ska inte lämna kvar en inloggningsspärr.
     const account = getUserById(result.userId);
     if (account?.email) {
-      resetLimit(`login:email:${emailKey(account.email)}`);
+      // Endast den aktiva kontoräknaren. Den döda login:email-nyckeln togs bort
+      // i H3.7.16.
       resetLimit(loginFailureKey(account.email));
     }
     return { body: { ok: true } };
@@ -6501,9 +6420,12 @@ async function handleRequest(req, res) {
           // samtidiga kroppar kunde ett konto binda hundratals megabyte.
           releaseUploadBudget = uploadBodyBudget.acquire(clientIpKey(clientIp(req)));
         }
-        parsedBody = await readBody(req, isUpload ? MAX_BODY : jsonLimit,
-          isUpload ? UPLOAD_BODY_TIMEOUT_MS
-            : isAuthBodyPath ? AUTH_BODY_TIMEOUT_MS : JSON_BODY_TIMEOUT_MS);
+        parsedBody = await readJsonBody(req, {
+          limit: isUpload ? MAX_UPLOAD_BODY : jsonLimit,
+          timeoutMs: isUpload ? UPLOAD_BODY_TIMEOUT_MS
+            : isAuthBodyPath ? AUTH_BODY_TIMEOUT_MS : JSON_BODY_TIMEOUT_MS,
+          tooLargeMessage: isUpload ? UPLOAD_TOO_LARGE_MESSAGE : '',
+        });
       } finally {
         if (releaseBodyBudget) releaseBodyBudget();
         if (releaseUploadBudget) releaseUploadBudget();

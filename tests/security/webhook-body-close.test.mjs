@@ -12,19 +12,12 @@ import net from 'node:net';
 import { EventEmitter } from 'node:events';
 
 import { check, summary, startServer } from '../support/server-harness.mjs';
-import { createRawBodyReader } from '../../server/raw-body.mjs';
+import { readRawBody } from '../../server/body.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LIMIT = 1024 * 1024;
 
-class TestHttpError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-const reader = createRawBodyReader((status, code, message) => new TestHttpError(status, code, message));
+const reader = readRawBody;
 
 class FakeReq extends EventEmitter {
   constructor(headers = {}) {

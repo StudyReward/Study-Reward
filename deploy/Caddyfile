@@ -25,7 +25,7 @@
 	# (obegränsad i äldre versioner); 10 s räcker för en normal anslutning. Kroppen får
 	# generös tid eftersom en uppladdning kan vara 25 MiB (appen har ett eget
 	# tak på 25 MiB och 15 MiB per fil). Caddy 2.6 saknar `request_body`;
-	# storleksgränsen ligger därför kvar i appen (server/index.mjs MAX_BODY).
+	# storleksgränsen ligger därför kvar i appen (server/body.mjs MAX_UPLOAD_BODY).
 	servers {
 		timeouts {
 			read_header 10s
