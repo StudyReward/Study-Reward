@@ -4,6 +4,11 @@
 
 import { buildMathQuiz, MATH_TIERS, MATH_TIER_IDS } from './engine.mjs';
 
+/**
+ * Slug-/titelregler. Tuplen skrivs ut så att `pattern` är en RegExp och
+ * `families` en stränglista; utan den blir varje element `RegExp | string[]`.
+ * @type {Array<[RegExp, string[]]>}
+ */
 const RULES = [
   [/komplex/, ['complex']],
   [/trigonometri|enhetscirkeln|sinus|cosinus/, ['trigonometry']],

@@ -13,6 +13,7 @@ const isLanguageSubject = (subjectId) => languageIds.includes(String(subjectId))
 const cache = new Map();
 
 function siblingsFor(subjectId, levelId, slug) {
+  /** @type {any[]} */
   const siblings = [];
   for (const level of getGymSubject(subjectId)?.levels ?? []) {
     for (const chapter of getGymChapters(subjectId, level.id)) {
@@ -35,6 +36,9 @@ export function getGymQuiz(subjectId, levelId, slug) {
   // Moderna språk har en egen frågemotor med betydelse, form och förståelse.
   if (isLanguageSubject(subjectId)) {
     const languageQuiz = buildLanguageQuiz({ languageId: subjectId, levelId, areaSlug: slug, areaTitle: chapter.title });
+    // Språkdata kan sakna nivån (t.ex. en ny levelId). Tidigare kraschade
+    // anropet då på `languageQuiz.tierQuestions`; nu blir svaret null i stället.
+    if (!languageQuiz) return null;
     const payload = {
       key,
       engine: 'sprak',

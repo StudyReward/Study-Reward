@@ -246,7 +246,7 @@ const fromOther = (pool, what = 'påståendet', limit = 3) => {
  * Bygger en fråga. `correct` är rätt text, `distractors` är minst tre feltexter
  * med egen förklaring. Returnerar null om frågan inte kan bli entydig.
  */
-function makeQuestion(rand, { tier, type, prompt, correct, correctWhy, wrong, explanation, figure }) {
+function makeQuestion(rand, { tier, type, prompt, correct, correctWhy, wrong, explanation, figure = null }) {
   if (!correct || !correctWhy) return null;
   const seen = new Set([clean(correct).toLowerCase()]);
   const options = [{ text: clean(correct), why: correctWhy, ok: true }];
@@ -923,7 +923,11 @@ function dedupe(items) {
  * Bygger 30 frågor för ett kapitel.
  * `siblings` är andra kapitel i samma ämne och används bara för felalternativ.
  */
-export function buildChapterQuiz(chapter, { siblings = [], key = '' } = {}) {
+/**
+ * @param {{ siblings?: any[], key?: string }} [options]
+ */
+export function buildChapterQuiz(chapter, options = {}) {
+  const { siblings = [], key = '' } = options;
   const facts = factsOf(chapter);
   const figure = buildProcessFigure(chapter.process);
   const tiers = {};

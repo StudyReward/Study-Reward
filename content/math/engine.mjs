@@ -78,6 +78,27 @@ function withUnit(text, unit) {
 /**
  * Bygger en fråga. `mistakes` är typiska räknefel med egen förklaring; om de
  * inte räcker fyller motorn på med nära felvärden.
+ *
+ * Typerna beskriver det som funktionen faktiskt kräver. Utan dem blev
+ * standardvärdet `[]` typat som `never[]`, vilket gjorde att varje anrop med
+ * typiska fel underkändes av typkontrollen.
+ *
+ * @param {{
+ *   tier: string,
+ *   topic: string,
+ *   prompt: string,
+ *   value: number,
+ *   text?: string | null,
+ *   unit?: string,
+ *   mistakes?: Array<{ value: number, text?: string, why: string }>,
+ *   steps: string[],
+ *   expr: string,
+ * }} spec
+ * @returns {{
+ *   tier: string, type: string, topic: string, prompt: string,
+ *   options: string[], correctIndex: number, explanation: string,
+ *   optionExplanations: string[], math: { expr: string, value: number },
+ * } | null}
  */
 function question({ tier, topic, prompt, value, text = null, unit = '', mistakes = [], steps, expr }) {
   if (!Number.isFinite(value)) return null;

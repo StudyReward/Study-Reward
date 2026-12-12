@@ -164,7 +164,8 @@ const TEACHING = {
 };
 
 const BAND_ORDER = ['lag', 'mellan', 'hog'];
-const GRADE_PREFIX = (grade) => (grade ? `I årskurs ${grade}` : 'På den här nivån');
+const GRADE_PREFIX = (/** @type {number | string | null | undefined} */ grade) =>
+  (grade ? `I årskurs ${grade}` : 'På den här nivån');
 
 function bandFor(grade) {
   if (!grade) return 'mellan';
@@ -182,6 +183,10 @@ function conceptText(concepts, area) {
  * Returns a complete, grade-aware lesson for one Lgr22 area.
  * Every subject uses the same six-part teaching structure, while the subject
  * framework supplies the relevant way of thinking and working.
+ */
+/**
+ * @param {Record<string, any>} area @param {Record<string, any>} subject
+ * @param {{ grade?: number|null, levelName?: string|null }} [options]
  */
 export function buildLesson(area, subject, { grade = null, levelName = null } = {}) {
   const featured = getFeaturedLesson(subject.id, area.slug, grade);

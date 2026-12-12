@@ -377,6 +377,7 @@ export function programOverview() {
 }
 
 /** Uppslag begrepp → förklaring, byggt en gång för alla kapitel. */
+/** @type {Map<string, { sentence: string, tier: number, score: number }> | null} */
 let conceptIndex = null;
 function gymConceptIndex() {
   if (!conceptIndex) {

@@ -12,6 +12,22 @@ import { buildChapterQuiz, buildConceptMapFigure, QUIZ_TIERS } from './quiz-stan
 import { getGrundMathQuiz } from './math/index.mjs';
 import { buildLanguageQuiz, languageIds } from './sprak/index.mjs';
 
+/**
+ * Lektionen från buildLesson har olika form beroende på ämne (Lgr22-mall,
+ * lärarbyggd lektion, språk eller matematik). Det här är de fält som quizbygget
+ * läser; alla är valfria eftersom en form kan sakna dem.
+ * @typedef {{
+ *   sections?: Array<{ title?: string, body?: string, paragraphs?: string[] }>,
+ *   practiceSections?: Array<{ title?: string, body?: string, paragraphs?: string[] }>,
+ *   conceptExplanations?: string[],
+ *   intro?: string,
+ *   model?: any,
+ *   workedExample?: { steps?: string[] } | null,
+ *   misconceptions?: Array<{ myth?: string, correction?: string }>,
+ *   independentQuestions?: string[],
+ *   figures?: any[],
+ * }} LessonForQuiz
+ */
 const isLanguageSubject = (subjectId) => languageIds.includes(String(subjectId));
 
 const cache = new Map();
@@ -19,7 +35,11 @@ const chapterCache = new Map();
 
 function chapterFor(resolved) {
   if (chapterCache.has(resolved.key)) return chapterCache.get(resolved.key);
-  const lesson = buildLesson(resolved.area, resolved.subject, { grade: resolved.grade });
+  // Den dynamiska lektionsformen smalnas av en gång här, så resten av filen
+  // läser valfria fält utan att varje anrop behöver en egen kontroll.
+  const lesson = /** @type {LessonForQuiz} */ (/** @type {unknown} */ (
+    buildLesson(resolved.area, resolved.subject, { grade: resolved.grade })
+  ));
   const sections = [...(lesson.sections ?? []), ...(lesson.practiceSections ?? [])]
     .map((section) => ({
       heading: String(section.title ?? '').trim(),
@@ -49,6 +69,7 @@ function chapterFor(resolved) {
 }
 
 function siblingsFor(resolved) {
+  /** @type {any[]} */
   const siblings = [];
   for (let grade = 1; grade <= 9; grade++) {
     const subject = getSubjects('grund', String(grade)).find((item) => item.id === resolved.subject.id);
@@ -81,6 +102,8 @@ export function getAreaQuiz(areaKey) {
       areaSlug: resolved.area.slug,
       areaTitle: resolved.area.title,
     });
+    // Saknas nivån i språkbanken blir svaret null i stället för en krasch.
+    if (!languageQuiz) return null;
     const payload = {
       key: areaKey,
       engine: 'sprak',

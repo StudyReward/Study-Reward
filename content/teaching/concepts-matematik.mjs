@@ -77,7 +77,7 @@ export const matematikConcepts = {
   hastighet:
     'Hur långt något rör sig per tidsenhet. Exempel: 80 km/h betyder 80 km på en timme, vilket är ungefär 22,2 m/s.',
   graf:
-    'En bild av hur två storheter hänger ihop, ritad i ett koordinatsystem. Exempel: grafen y = 2x går genom punkterna (0, 0) och (2, 4).',
+    'En bild av ett samband i ett koordinatsystem. Exempel: grafen till y = 2x blir en rät linje som går genom origo.',
   additionsmetoden:
     'Att lösa ett ekvationssystem genom att addera ekvationerna så att en variabel försvinner. Exempel: x + y = 7 och x − y = 1 ger 2x = 8, alltså x = 4 och y = 3.',
   amortering:
@@ -146,8 +146,6 @@ export const matematikConcepts = {
     'Det tal du multiplicerar ett värde med för att få det nya värdet. Exempel: en ökning med 25 procent ger förändringsfaktorn 1,25.',
   gradskiva:
     'Ett verktyg för att mäta och rita vinklar i grader. Exempel: en rät vinkel mäts till 90 grader med gradskiva.',
-  graf:
-    'En bild av ett samband i ett koordinatsystem. Exempel: grafen till y = 2x blir en rät linje som går genom origo.',
   halvtimme:
     '30 minuter, alltså en halv timme. Exempel: klockan 8.30 är en halvtimme efter 8.00.',
   hel:

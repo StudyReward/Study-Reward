@@ -88,6 +88,7 @@ function patternsFor(term) {
   const words = squash(term).toLowerCase().split(' ').filter(Boolean);
   if (!words.length) return { strict: [], loose: [] };
   const options = words.map(wordVariants);
+  /** @type {string[][]} */
   let combinations = [[]];
   for (const variants of options) {
     combinations = combinations.flatMap((prefix) => variants.map((variant) => [...prefix, variant]));
@@ -211,7 +212,14 @@ function chapterCandidates(chapter) {
 }
 
 /** Bästa meningen för mönstren, med möjlighet att hoppa över redan använda. */
-function bestIn(candidates, patterns, { used = null, minTier = 1 } = {}) {
+/**
+ * @param {any[]} candidates
+ * @param {RegExp[]} patterns
+ * @param {{ used?: Set<string> | null, minTier?: number }} [options]
+ */
+function bestIn(candidates, patterns, options = /** @type {{ used?: Set<string> | null, minTier?: number }} */ ({})) {
+  const { used = null, minTier = 1 } = options;
+  /** @type {{ sentence: string, tier: number, total: number } | null} */
   let best = null;
   for (const { sentence, weight } of candidates) {
     if (used?.has(sentence)) continue;
@@ -227,6 +235,7 @@ function bestIn(candidates, patterns, { used = null, minTier = 1 } = {}) {
 }
 
 /** Första definierande meningen i den del vars rubrik motsvarar begreppet. */
+/** @param {Set<string> | null | undefined} used */
 function headingDefinition(chapter, patterns, used) {
   const part = (chapter?.parts ?? []).find((item) =>
     patterns.some((pattern) => pattern.test(item.heading ?? '')),
@@ -284,8 +293,10 @@ export function createConceptIndex(entries) {
  * En kort förklaring per begrepp, med källa till var den kom ifrån. Källan
  * används av kontrollskriptet och av den vanliga listan i kapitlet.
  */
-export function explainConceptsDetailed(concepts, index, { chapter, subjectId } = {}) {
+export function explainConceptsDetailed(concepts, index, options = /** @type {{ chapter?: any, subjectId?: string }} */ ({})) {
+  const { chapter, subjectId } = options;
   const local = chapter ? chapterCandidates(chapter) : [];
+  /** @type {Set<string>} */
   const used = new Set();
 
   return (concepts ?? []).map((term) => {

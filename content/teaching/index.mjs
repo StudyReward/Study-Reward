@@ -327,6 +327,10 @@ function pitfallQuestion(pitfall) {
  * Builds the complete student-facing lesson. Returns null only when the
  * subject has no teaching model, so the caller can fall back.
  */
+/**
+ * @param {Record<string, any>} area @param {Record<string, any>} subject
+ * @param {{ grade?: number|null, levelName?: string|null }} [options]
+ */
 export function buildTeacherLesson(area, subject, { grade = null, levelName = null } = {}) {
   const teaching = SUBJECT_TEACHING[subject.id];
   if (!teaching) return null;

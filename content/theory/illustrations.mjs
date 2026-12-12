@@ -513,6 +513,21 @@ function partText(label, entries, title) {
  * Bygger en förklaringsbild för ett teoriområde.
  * Samma område ger alltid samma bild, eftersom allt härleds från titel och begrepp.
  */
+/**
+ * Bygger en illustration. `grade` kan komma som tal eller sträng beroende på
+ * anropare; den skrivs alltid ut som text i bylinen. Typerna beskriver det som
+ * funktionen faktiskt klarar av.
+ *
+ * @param {{
+ *   subjectId?: string,
+ *   subjectName?: string,
+ *   title?: string,
+ *   grade?: string | number | null,
+ *   level?: string | null,
+ *   entries?: Array<{ term?: string } | string>,
+ *   concepts?: string[],
+ * }} [options]
+ */
 export function buildIllustration({ subjectId = '', subjectName = '', title = '', grade = '', level = '', entries = [], concepts = [] } = {}) {
   const cleanTitle = String(title ?? '').trim() || 'Kapitlet';
   const labels = collectLabels({ entries, concepts, title: cleanTitle });

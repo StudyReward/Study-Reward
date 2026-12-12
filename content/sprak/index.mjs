@@ -162,6 +162,10 @@ function areaTheory(area, level, language) {
  * buildLesson i content/lessons.mjs: sex delar, intro, steg, exempel och
  * sammanfattning.
  */
+/**
+ * @param {Record<string, any>} area @param {Record<string, any>} subject
+ * @param {{ grade?: number|null, levelName?: string|null }} [options]
+ */
 export function buildLanguageLesson(area, subject, { grade = null, levelName = null } = {}) {
   const levelId = grade ? `g${grade}` : null;
   const found = languageLevel(subject.id, levelId);
@@ -265,7 +269,15 @@ function shuffle(list, seed) {
   return out;
 }
 
-function question({ tier, type, prompt, correct, wrong, explanation, figure }) {
+/**
+ * Bygger en fråga med fyra unika alternativ. `figure` är en färdig SVG-figur
+ * och får vara vilket objekt som helst som frågepayloaden kan bära.
+ * @param {{
+ *   tier: string, type: string, prompt: string, correct: string,
+ *   wrong: any[], explanation: string, figure?: object | null,
+ * }} spec
+ */
+function question({ tier, type, prompt, correct, wrong, explanation, figure = null }) {
   const ok = clean(correct);
   if (!ok) return null;
   const seen = new Set([ok.toLowerCase()]);
@@ -475,6 +487,7 @@ export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) 
     }));
   }
 
+  /** @type {Array<{ prompt: string, tier: string, figure?: unknown }>} */
   const unique = [];
   const seen = new Set();
   for (const item of pool) {
@@ -485,6 +498,7 @@ export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) 
     unique.push(item);
   }
 
+  /** @type {{ grund: any[], medel: any[], avancerad: any[] }} */
   const tiers = { grund: [], medel: [], avancerad: [] };
   for (const item of unique) (tiers[item.tier] ?? tiers.grund).push(item);
   // Figurfrågan ska alltid finnas med i grundnivån, annars kapas den bort.
@@ -506,6 +520,7 @@ export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) 
   for (const tierId of ['grund', 'medel', 'avancerad']) {
     while (tiers[tierId].length < 10 && leftovers.length) {
       const item = leftovers.shift();
+      if (!item) break;
       used.add(item.prompt);
       tiers[tierId].push(item);
     }

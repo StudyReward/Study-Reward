@@ -398,6 +398,11 @@ function pattern(rand) {
 
 // ---------------------------------------------------------------- selection
 
+/**
+ * Ämnesregler: första elementet är ett mönster, andra en generator. Tuplen
+ * skrivs ut så att mönstret inte blandas ihop med generatorn.
+ * @type {Array<[RegExp, (rand: any, band?: any) => any]>}
+ */
 const TOPICS = [
   [/taluppfattning|jamfora tal|storleksordning/, (rand, band) => numberSense(rand, band)],
   [/avrundning|stora-tal/, (rand, band) => rounding(rand, band)],

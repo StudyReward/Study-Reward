@@ -159,7 +159,7 @@ function hash(text) {
  * Bygger en fråga med fyra unika alternativ. `distractors` är en lista av
  * { text, why }. Returnerar null om fyra alternativ inte kan bildas.
  */
-function makeQuestion({ type, prompt, correct, distractors, explanation, correctWhy, wrongWhy }) {
+function makeQuestion({ type, prompt, correct, distractors, explanation, correctWhy = '', wrongWhy = '' }) {
   const ok = clean(correct);
   if (!ok) return null;
   const seen = new Set([ok.toLowerCase()]);

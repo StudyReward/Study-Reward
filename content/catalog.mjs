@@ -86,6 +86,9 @@ export function getAreas(track, scope, subjectId, levelId) {
   const grade = getGrade(scope);
   const subject = grade?.subjects.find((s) => s.id === subjectId) ?? getBandSubject(grade?.grade, subjectId);
   if (!subject) return null;
+  // Ett ämne kan bara slås upp via årskursen. Saknas den finns ingen nyckel att
+  // bygga, och tidigare kraschade anropet på `grade.grade`.
+  if (!grade) return null;
   return subject.areas.map((area) => ({
     ...area,
     key: areaKey('grund', `g${grade.grade}`, subject.id, area.slug),
