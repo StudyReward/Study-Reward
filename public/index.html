@@ -55,7 +55,7 @@ footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #
 </style>
 </head>
 <body>
-<nav><div class="navin"><a href="#top" aria-label="StudyReward startsida"><img class="brand-logo" src="/assets/logo.png" alt="StudyReward logotyp"></a><div class="links"><a href="#how">Så fungerar det</a><a href="#personal">Personligt lärande</a><a href="#business">För företag</a><a class="btn primary" href="#join">Kommer snart</a></div></div></nav>
+<nav><div class="navin"><a href="#top" aria-label="StudyReward startsida"><img class="brand-logo" src="/assets/logo.png" alt="StudyReward logotyp"></a><div class="links"><a href="#how">Så fungerar det</a><a href="#personal">Personligt lärande</a><a href="#business">För företag</a><a class="btn primary" href="/app">Starta appen</a></div></div></nav>
 
 <header class="hero" id="top">
 <div class="hero-grid">
@@ -63,7 +63,7 @@ footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #
 <div class="badge">🎓 Ett nytt sätt att motivera till lärande</div>
 <h1>Plugga.<br><em>Samla poäng.</em><br>Få belöningar.</h1>
 <p>StudyReward kombinerar lärande och motivation. Få poäng för tiden och arbetet du lägger på dina studier — och använd dem till riktiga belöningar.</p>
-<div class="actions"><a class="btn primary" href="#how">Upptäck StudyReward →</a><a class="btn secondary" href="#join">Coming soon</a></div>
+<div class="actions"><a class="btn primary" href="/app">Starta appen</a><a class="btn secondary" href="#how">Upptäck StudyReward →</a></div>
 </div>
 <div class="mock">
 <div class="mocktop"><span>StudyReward</span><span>✨</span></div>
@@ -94,5 +94,8 @@ footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #
 
 <section class="cta" id="join"><div class="wrap"><div class="eyebrow">StudyReward</div><h2>Something rewarding<br>is coming.</h2><p class="lead">Study smarter. Stay motivated. Get rewarded.</p><a class="btn primary" href="mailto:studyreward@outlook.com">Kontakta oss</a></div></section>
 <footer><div class="foot"><img class="brand-logo" src="/assets/logo.png" alt="StudyReward logotyp" style="width:145px"><span>© 2026 StudyReward</span><span>Learn · Earn · Get rewarded</span></div></footer>
+<!-- H3.6.96: gamla länkar till appen (/#/..., /app) ska öppna appen, inte den
+     här sidan. Skriptet rör ingenting när adressen är landningssidan själv. -->
+<script src="/app-entry.js"></script>
 </body>
 </html>

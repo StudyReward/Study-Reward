@@ -5355,8 +5355,17 @@ function matchRoute(method, pathname) {
   return null;
 }
 
+// H3.6.96: appens egen ingång. Den publika landningssidan ligger på "/" och
+// appen på /app.html. Utan den här mappningen föll "/app" (och "/app/") igenom
+// till SPA-fallbacken och gav landningssidan – alltså såg det ut som att
+// "Starta appen" öppnade marknadssidan i stället för appen. Mappningen gäller
+// bara dessa två exakta sökvägar; den publika sidan och appen förblir separata.
+const APP_ENTRY_PATHS = new Set(['/app', '/app/']);
+
 function serveStatic(req, res, pathname) {
-  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const relative = pathname === '/'
+    ? 'index.html'
+    : APP_ENTRY_PATHS.has(pathname) ? 'app.html' : pathname.replace(/^\/+/, '');
   const filePath = path.join(PUBLIC_DIR, relative);
   // H3.6.96: jämför med kataloggräns, inte med enbart strängprefix. Annars
   // godkänns en syskonkatalog som börjar med samma namn (t.ex. public-old).

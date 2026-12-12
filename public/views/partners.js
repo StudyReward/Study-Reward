@@ -70,6 +70,7 @@ export async function partnersView(ctx) {
             ${logoMarkup(partner)}
             <div class="partner-meta">
               <h2>${esc(partner.name)}</h2>
+              <span class="badge">🤝 Samarbetspartner</span>
               <p class="muted small">${esc(partner.description)}</p>
             </div>
           </div>

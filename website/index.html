@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StudyReward — Plugga smart. Få poäng för rätt svar.</title>
+<meta name="description" content="StudyReward är ett studieverktyg under utveckling. Du samlar poäng när du svarar rätt – inte för tiden du sitter vid skärmen.">
+<meta name="theme-color" content="#7A1E36">
+<link rel="icon" href="assets/logo.png" type="image/png">
+<link rel="stylesheet" href="styles.css">
+<script src="script.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Hoppa till innehåll</a>
+
+<nav class="nav">
+  <div class="navin">
+    <a href="#top" class="brand" aria-label="StudyReward – startsida">
+      <img class="brand-logo" src="assets/logo-cropped.png" alt="StudyReward logotyp" width="719" height="670">
+    </a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu" aria-label="Öppna meny">
+      <span></span><span></span><span></span>
+    </button>
+    <ul class="links" id="menu">
+      <li><a href="#hur">Hur det fungerar</a></li>
+      <li><a href="#poang">Poäng</a></li>
+      <li><a href="#beloningar">Belöningar</a></li>
+      <li><a href="#foretag">För företag</a></li>
+      <li><a class="btn btn-primary" href="mailto:studyreward@outlook.com">Kontakta oss</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="hero-grid">
+    <div>
+      <p class="badge">Under utveckling · Ingen inloggning krävs för att läsa</p>
+      <h1>Plugga smart.<br><em>Få poäng för rätt svar.</em></h1>
+      <p class="lead hero-lead">
+        StudyReward är ett studieverktyg som gör det roligare att repetera. Du samlar
+        poäng när du svarar rätt på frågor i dina ämnen. Tiden du sitter vid skärmen
+        ger inga poäng.
+      </p>
+      <div class="actions">
+        <a class="btn btn-primary" href="#hur">Så fungerar det</a>
+        <a class="btn btn-secondary" href="#beloningar">Om belöningarna</a>
+      </div>
+      <p class="note">Sidan är en fristående informationssida. Appen och inloggningen ligger någon annanstans.</p>
+    </div>
+
+    <div class="mock" aria-hidden="true">
+      <div class="mocktop"><span>Övningsquiz · Biologi</span><span class="dot">●</span></div>
+      <div class="question">
+        <p class="q-label">Fråga 4 av 10</p>
+        <p class="q-text">Vilken del av cellen bildar energi?</p>
+        <p class="q-answer"><span class="check">✓</span> Mitokondrien</p>
+      </div>
+      <div class="points">
+        <small>Poäng från rätta svar</small>
+        <strong>+10</strong>
+        <div class="bar"><i></i></div>
+      </div>
+      <div class="chips">
+        <span class="chip chip-pink">3 rätt i rad</span>
+        <span class="chip chip-cream">Biologi · åk 9</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="section" id="hur">
+    <div class="wrap">
+      <p class="eyebrow">Hur det fungerar</p>
+      <h2>Läs, svara, samla.</h2>
+      <p class="lead">Tre steg. Poängen kommer från kunskaperna, inte från klockan.</p>
+      <ol class="steps">
+        <li class="step">
+          <span class="step-icon" aria-hidden="true">📖</span>
+          <span class="num">01 — LÄR</span>
+          <h3>Välj ämne</h3>
+          <p>Välj årskurs och ämne. Repetera med korta frågor som passar din nivå.</p>
+        </li>
+        <li class="step">
+          <span class="step-icon" aria-hidden="true">✓</span>
+          <span class="num">02 — SVARA</span>
+          <h3>Svara rätt</h3>
+          <p>Varje rätt svar ger poäng. Ett fel svar ger inga poäng, men du kan försöka igen.</p>
+        </li>
+        <li class="step">
+          <span class="step-icon" aria-hidden="true">🎁</span>
+          <span class="num">03 — SAMLA</span>
+          <h3>Samla poäng</h3>
+          <p>Poängen samlas på ditt konto och ska senare kunna användas i belöningsbutiken.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section section-pink" id="poang">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Poäng</p>
+        <h2>Rätt svar ger poäng.<br>Inte sitttid.</h2>
+        <p class="lead">
+          Vi vill belöna det du faktiskt lär dig. Därför räknas bara rätta svar.
+          Att ha appen öppen, att scrolla eller att sitta länge ger inga poäng.
+        </p>
+      </div>
+      <ul class="factlist">
+        <li><span class="tick" aria-hidden="true">✓</span><div><b>Poäng per rätt svar</b><span>Antalet beror på frågans svårighetsgrad.</span></div></li>
+        <li><span class="tick" aria-hidden="true">✓</span><div><b>Inga poäng för tid</b><span>En timer ger inga poäng och inga bonusar.</span></div></li>
+        <li><span class="tick" aria-hidden="true">✓</span><div><b>Egna frågor</b><span>Du ska kunna öva på eget material, till exempel PDF:er.</span></div></li>
+        <li><span class="tick" aria-hidden="true">✓</span><div><b>Ingen tävling mot klockan</b><span>Du väljer tempo. Poängen blir densamma.</span></div></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="beloningar">
+    <div class="wrap">
+      <p class="eyebrow">Belöningar</p>
+      <h2>Butiken byggs just nu.</h2>
+      <p class="lead">
+        Vi har inga färdiga partnerskap och inga aktiva rabatter. Inget på den här
+        sidan är ett löfte om en rabatt du kan använda i dag.
+      </p>
+      <div class="cards">
+        <article class="card">
+          <h3>Planerat</h3>
+          <p>Ett belöningssortiment för dig som studerar. Innehållet är inte klart.</p>
+        </article>
+        <article class="card card-berry">
+          <h3>Inga avtal ännu</h3>
+          <p>Vi pratar med möjliga samarbetspartner, men inget avtal är tecknat.</p>
+        </article>
+        <article class="card card-outline">
+          <h3>Öppen information</h3>
+          <p>När ett samarbete är klart skriver vi det här. Tills dess är inget aktivt.</p>
+        </article>
+      </div>
+      <p class="note">Poängsaldo och belöningsbutik finns inte i den här statiska sidan.</p>
+    </div>
+  </section>
+
+  <section class="section section-burgundy" id="foretag">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow eyebrow-light">För företag</p>
+        <h2>Vill du prata samarbete?</h2>
+        <p class="lead lead-light">
+          Vi undersöker vilka företag som vill nå elever som pluggar. Det är samtal,
+          inte ett färdigt erbjudande. Hör av dig om du vill veta mer.
+        </p>
+        <a class="btn btn-light" href="mailto:studyreward@outlook.com?subject=Samarbete%20med%20StudyReward">Skicka e-post</a>
+      </div>
+      <div class="panel">
+        <h3>Det här är klart – och det här är det inte</h3>
+        <ul class="panel-list">
+          <li><span aria-hidden="true">✓</span> Studienisch tydlig: elever i grundskola och gymnasium.</li>
+          <li><span aria-hidden="true">✓</span> Poängmodell: rätt svar, inte tid.</li>
+          <li><span aria-hidden="true">✕</span> Inga tecknade partneravtal.</li>
+          <li><span aria-hidden="true">✕</span> Inga aktiva rabattkoder.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section cta" id="kontakt">
+    <div class="wrap">
+      <p class="eyebrow">Kontakt</p>
+      <h2>Frågor om StudyReward?</h2>
+      <p class="lead">Skriv till oss. Vi svarar så snart vi kan.</p>
+      <a class="btn btn-primary" href="mailto:studyreward@outlook.com">studyreward@outlook.com</a>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="foot">
+    <img class="foot-logo" src="assets/logo-cropped.png" alt="StudyReward logotyp" width="719" height="670">
+    <p>© <span id="year">2026</span> StudyReward</p>
+    <p class="foot-note">Informationssida. Ingen inloggning, inget konto, ingen betalning.</p>
+  </div>
+</footer>
+</body>
+</html>
