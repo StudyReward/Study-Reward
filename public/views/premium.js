@@ -276,7 +276,10 @@ function premiumStatus(subscription) {
 }
 
 function pricing(data) {
-  const configured = data.paymentsConfigured;
+  // H3.7.11: paymentsEnabled kan stänga av hela köpflödet. Då visas inga
+  // köpknappar och ingen fakturatext alls – servern svarar dessutom 503.
+  const enabled = data.paymentsEnabled !== false;
+  const configured = Boolean(data.paymentsConfigured) && enabled;
   const monthlyFull = data.plans[0]?.totalKr ?? 49;
   return `
     <section>
@@ -291,17 +294,21 @@ function pricing(data) {
               ? `<p class="small" style="color:var(--green);font-weight:700;margin:6px 0 0">Du sparar ${kr0(plan.savingKr)} mot ${kr0(monthlyFull)}/månad</p>`
               : `<p class="small muted" style="margin:6px 0 0">${kr0(monthlyFull)} per månad utan bindning</p>`}
             <p class="tiny muted">Engångsköp för ${plan.months} månad${plan.months > 1 ? 'er' : ''}. Ingen automatisk förnyelse.</p>
-            <button class="btn ${plan.months === 6 ? 'btn-primary' : 'btn-secondary'} btn-block" data-plan="${plan.id}" data-method="${configured ? 'card' : 'invoice'}">${configured ? `Betala ${kr0(plan.totalKr)} med kort` : 'Välj och få betalningsuppgifter'}</button>
-            ${configured ? `<button class="btn btn-ghost btn-sm" data-plan="${plan.id}" data-method="invoice">eller betala med faktura</button>` : ''}
+            ${enabled
+              ? `<button class="btn ${plan.months === 6 ? 'btn-primary' : 'btn-secondary'} btn-block" data-plan="${plan.id}" data-method="${configured ? 'card' : 'invoice'}">${configured ? `Betala ${kr0(plan.totalKr)} med kort` : 'Välj och få betalningsuppgifter'}</button>
+            ${configured ? `<button class="btn btn-ghost btn-sm" data-plan="${plan.id}" data-method="invoice">eller betala med faktura</button>` : ''}`
+              : '<p class="small muted" style="margin:8px 0 0">Kan inte köpas just nu.</p>'}
           </div>`).join('')}
       </div>
-      <div class="banner info" style="margin-top:14px">
+      ${enabled ? `<div class="banner info" style="margin-top:14px">
         <div><b>Så fungerar betalningen.</b>${esc(data.terms.description)} Du betalar hela perioden på en gång. Ingen uppsägning behövs eftersom inget förnyas automatiskt.</div>
-      </div>
+      </div>` : ''}
       <div class="banner ${configured ? 'info' : ''}" style="margin-top:14px">
-        <div><b>${configured ? 'Kortbetalning är aktiverad.' : 'Kortbetalning är inte aktiverad i den här installationen.'}</b>${configured
-          ? 'Betalningen sker i Stripe Checkout med beloppet satt på servern. Premium aktiveras automatiskt när betalningen är bekräftad.'
-          : 'Du kan ändå köpa Premium: välj period och få en betalningsreferens. Skolan registrerar betalningen och då aktiveras Premium. Lägg till <code>STRIPE_SECRET_KEY</code> för att även ta emot kortbetalningar.'}</div>
+        <div>${enabled
+          ? `<b>${configured ? 'Kortbetalning är aktiverad.' : 'Kortbetalning är inte aktiverad i den här installationen.'}</b>${configured
+            ? 'Betalningen sker i Stripe Checkout med beloppet satt på servern. Premium aktiveras automatiskt när betalningen är bekräftad.'
+            : 'Du kan ändå köpa Premium: välj period och få en betalningsreferens. Skolan registrerar betalningen och då aktiveras Premium.'}`
+          : '<b>Betalningar är inte aktiverade ännu.</b>Premium kan inte köpas just nu. Alla gratisfunktioner, dina poäng och dina framsteg fungerar som vanligt.'}</div>
       </div>
     </section>`;
 }

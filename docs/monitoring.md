@@ -9,7 +9,8 @@ admin-endpointerna. Inget är kopplat till en molntjänst.
 
 | Metrik | Källa (exakt) | Typ | Föreslagen varning | Föreslagen kritisk | Motivering |
 |---|---|---|---|---|---|
-| Hälsa | `GET /api/health` → `{"ok":true,"time":...}` (`handlers.health`, `server/index.mjs:1513`, ingen DB-fråga) | extern probe var 10 s; Caddy och Docker-proben var 30 s | 2 missade svar i rad | 3 i rad (30 s) | Enkel, billig och oberoende av databasen. |
+| Hälsa (liveness) | `GET /api/health` → `{"ok":true,"time":...}` (`handlers.health`, ingen DB-fråga) | extern probe var 10 s; Caddy var 30 s | 2 missade svar i rad | 3 i rad (30 s) | Enkel, billig och oberoende av databasen. Mäter bara att processen och event-loopen lever. |
+| Readiness | `GET /api/ready` → `{"ok":true,"checks":{"database":"ok"}}`, 503 vid DB-fel (`handlers.ready`, en `SELECT` mot schemat) | Docker-proben var 30 s; extern probe var 60 s | 2 svar i rad med 503 | 3 i rad (90 s) | Skiljer "processen lever" från "appen kan läsa databasen". Svaret namnger aldrig tabeller, sökvägar eller felmeddelanden. Docker-proben använder den här endpointen; Caddy använder `/api/health`. |
 | Health-latens P95 | samma probe, mät i proben | histogram | > 500 ms i 5 min | > 2000 ms i 5 min | 2000 ms är projektets egen lastgräns (oförändrad). Uppmätt på 2 vCPU: P95 **643 ms**, max **4712 ms** (H3.6.73) och **6693/6883 ms** i två av fyra 300 s-körningar i H3.6.94 – en enstaka main-thread-paus, inte en lastnivå. Se `docs/capacity-report.md` §6–§7. P50 för login **~490 ms** (450 ms floor). På 4 vCPU förväntas P95 under 100 ms. |
 | HTTP 5xx | access-logg/proxy | räknare | > 1 på 5 min | > 0,1 % av trafiken | Varje 500 är en bugg; appen svarar kontrollerat på allt annat. |
 | `503 SERVICE_BUSY` | status + `error.code` | räknare | > 5/min | > 30/min i 5 min | Kommer från admission (18), body-budget (64) eller scrypt-kön (2+16). Edge-faserna i lasttestet ger legitima bursts på 12–14 st; sustained nivå är onormal. |
@@ -128,7 +129,8 @@ provade mot en riktig mottagare**.
 | Offsite | samma journal, offsite-raden | ingen ”överförd och innehållsverifierad” på 26 h | `FEL`-rad | kör `backup.sh` manuellt |
 | Återställningsövning | `/var/lib/studyreward-offsite/restore-drill.last` | > 90 dagar | > 180 dagar | `docs/backup-restore-drill.md` |
 | Certifikat | `openssl s_client` eller Caddy-loggen | < 21 dagar | < 7 dagar | kontrollera DNS, port 80/443, `ACME_EMAIL` |
-| Health | `/api/health` | 2 missade svar | 3 missade (30 s) | incident-response 7 |
+| Health (liveness) | `/api/health` | 2 missade svar | 3 missade (30 s) | incident-response 7 |
+| Readiness | `/api/ready` | 503 i 30 s | 503 i 90 s | kontrollera SQLite-lås, disk och WAL; incident-response 5 |
 
 ```bash
 # disk 80/90

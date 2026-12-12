@@ -91,7 +91,8 @@ import {
   discardOutboxRow,
 } from './outbox.mjs';
 import {
-  PLANS, priceList, planById, planSummary, paymentsConfigured, subscriptionFor, isPremium, activate,
+  PLANS, priceList, planById, planSummary, paymentsConfigured, paymentsEnabled,
+  paymentsEnabledValueUnknown, subscriptionFor, isPremium, activate,
   createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, expireCheckoutSession,
   createPremiumCode, redeemPremiumCode, premiumCodeList, aiAllowance,
   createOrder, orderById, orderPayloadById, userOrders, pendingOrders, allOrders, markOrderPaid, cancelOrder, invoiceInstructions,
@@ -290,6 +291,11 @@ function validateProductionConfig(env = process.env) {
   }
 }
 validateProductionConfig();
+// H3.7.11: ett okänt PAYMENTS_ENABLED-värde stänger av betalningar. Skriv det
+// en gång, så att en felstavning inte ser ut som en tom konfiguration.
+if (paymentsEnabledValueUnknown()) {
+  console.error('PAYMENTS_ENABLED har ett okänt värde. Betalningar är avstängda. Använd 0 eller 1.');
+}
 const UPLOAD_TYPES = new Map([
   ['application/pdf', 'pdf'],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
@@ -837,7 +843,7 @@ function guardLocked(ctx, key, message) {
  * Skickar verifieringslänk om e-postutskick är konfigurerat. Länken byggs
  * aldrig från förfrågans Host-header; saknas en säker APP_ORIGIN skickas inget.
  */
-function sendVerificationEmail(user) {
+async function sendVerificationEmail(user) {
   if (!mailConfigured()) return { delivery: 'unconfigured' };
   const base = publicBaseUrl();
   if (!base) {
@@ -848,11 +854,19 @@ function sendVerificationEmail(user) {
   // Länken måste peka på appen. Enbart base plus hash (utan /app.html) är
   // landningssidan, inte appen.
   const link = `${base}/app.html#/verifiera?token=${token}`;
-  sendMail({
+  // H3.7.11: utskicket inväntas, så att svaret kan säga att det misslyckades.
+  // Ett misslyckat utskick lämnar ingen giltig token kvar, och loggen får
+  // aldrig innehålla adressen eller länken.
+  const result = await sendMail({
     to: user.email,
     subject: 'Verifiera din e-postadress – Study Reward',
     text: `Hej!\n\nBekräfta din e-postadress för Study Reward genom att öppna länken:\n${link}\n\nLänken gäller i 48 timmar. Om du inte skapade kontot kan du ignorera mejlet.\n`,
-  }).catch(() => {});
+  });
+  if (!result.sent) {
+    console.error(`Verifieringsmejl kunde inte skickas (${result.reason ?? 'UNKNOWN'}).`);
+    revokeAuthTokens(user.id, 'verify');
+    return { delivery: 'failed' };
+  }
   return { delivery: 'email' };
 }
 
@@ -1657,7 +1671,25 @@ async function runReconciliationTick({ limit = 20, actorUserId = null } = {}) {
 // ---------------------------------------------------------------- handlers
 
 const handlers = {
+  // Liveness: svarar så länge processen och event-loopen lever. Gör medvetet
+  // ingen databasfråga, så att en tillfällig låsning inte ser ut som en död
+  // process. Används av Docker-proben före H3.7.11 och av Caddy.
   health: () => ({ ok: true, time: nowIso() }),
+
+  // H3.7.11: readiness. Kräver att SQLite faktiskt kan köra en fråga mot
+  // schemat. Svaret innehåller bara 'ok' eller 'error' – inga sökvägar,
+  // tabellnamn eller felmeddelanden.
+  ready() {
+    try {
+      // En riktig tabell, inte bara en konstant: frågan ska bevisa att schemat
+      // kan läsas, inte bara att anslutningen finns.
+      const row = db.prepare('SELECT COUNT(*) AS total FROM users').get();
+      if (!row || !Number.isFinite(Number(row.total))) throw new Error('oväntat svar');
+      return { status: 200, body: { ok: true, checks: { database: 'ok' }, time: nowIso() } };
+    } catch {
+      return { status: 503, body: { ok: false, checks: { database: 'error' }, time: nowIso() } };
+    }
+  },
 
   content() {
     return {
@@ -1752,7 +1784,7 @@ const handlers = {
     // verkningslöst. Sessionen skapas först vid inloggning efter verifiering.
     const verificationRequired = emailVerificationRequired();
     const session = verificationRequired ? null : createSession(user.id);
-    const verification = sendVerificationEmail(user);
+    const verification = await sendVerificationEmail(user);
     // H3.6.97 (§6): mottagaren behöver bara identifieraren. E-post och namn
     // skickas inte till en tredje part när de inte behövs.
     emitWebhookEvent(user.id, 'user.registered', {
@@ -1763,7 +1795,13 @@ const handlers = {
       body: {
         user: publicUser(user),
         profile: getProfile(user.id),
-        emailVerification: { required: verificationRequired, delivery: verification.delivery },
+        emailVerification: {
+          required: verificationRequired,
+          delivery: verification.delivery,
+          // H3.7.11: säger till klienten att utskicket misslyckades, så att
+          // den kan erbjuda ett nytt försök i stället för "kontrollera mejlen".
+          retryable: verification.delivery === 'failed',
+        },
       },
       ...(session
         ? { cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })] }
@@ -1919,6 +1957,33 @@ const handlers = {
     const userId = verifyEmailWithToken(String(ctx.body?.token ?? ''));
     if (!userId) throw new HttpError(400, 'BAD_TOKEN', 'Verifieringslänken är ogiltig eller har gått ut.');
     return { body: { ok: true } };
+  },
+
+  async resendVerification(ctx) {
+    // H3.7.11: e-postverifieringen kan skickas om. Svaret är identiskt oavsett
+    // om adressen finns, redan är verifierad eller saknas, så att endpointen
+    // inte kan användas för att räkna upp konton. Gränserna gäller före
+    // uppslaget.
+    enforceAttempt(ctx, `verify-resend:ip:${clientIpKey(clientIp(ctx.req))}`, {
+      limit: 10,
+      windowMs: 60 * 60_000,
+      message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
+    });
+    const normalized = String(ctx.body?.email ?? '').trim().toLowerCase();
+    if (EMAIL_RE.test(normalized)) {
+      enforceAttempt(ctx, `verify-resend:email:${emailKey(normalized)}`, {
+        limit: 3,
+        windowMs: 15 * 60_000,
+        message: 'Vi har redan skickat ett verifieringsmejl nyligen. Vänta {seconds} sekunder innan du försöker igen.',
+      });
+    }
+    const user = EMAIL_RE.test(normalized) ? getUserByEmail(normalized) : null;
+    let delivery = mailConfigured() ? 'email' : 'unconfigured';
+    if (user && emailVerificationRequired() && !isEmailVerified(user.id)) {
+      revokeAuthTokens(user.id, 'verify');
+      delivery = (await sendVerificationEmail(user)).delivery;
+    }
+    return { body: { ok: true, delivery } };
   },
 
   logout(ctx) {
@@ -3229,6 +3294,7 @@ const handlers = {
       body: {
         plans: priceList(),
         paymentsConfigured: paymentsConfigured(),
+        paymentsEnabled: paymentsEnabled(),
         terms: {
           autoRenew: false,
           type: 'Engångsköp',
@@ -3249,7 +3315,10 @@ const handlers = {
       body: {
         subscription: subscriptionFor(user.id),
         paymentsConfigured: paymentsConfigured(),
-        invoice: invoiceInstructions(),
+        paymentsEnabled: paymentsEnabled(),
+        // H3.7.11: när betalningar är avstängda lämnas inga betalningsuppgifter
+        // ut, så att gränssnittet aldrig kan visa en tom faktura.
+        invoice: paymentsEnabled() ? invoiceInstructions() : null,
         orders: userOrders(user.id),
         pending: pendingOrders(user.id),
         aiAllowance: aiAllowance(user.id),
@@ -3259,6 +3328,16 @@ const handlers = {
 
   async checkout(ctx) {
     const user = requireUser(ctx);
+    // H3.7.11: PAYMENTS_ENABLED=0 stänger av hela köpflödet. Kontrollen ligger
+    // före planval, order och Stripe-anrop, så varken en orderrad eller en
+    // betalning kan skapas. Gratisfunktionerna påverkas inte.
+    if (!paymentsEnabled()) {
+      throw new HttpError(
+        503,
+        'PAYMENTS_DISABLED',
+        'Betalningar är inte aktiverade ännu. Premium kan inte köpas just nu, men alla gratisfunktioner fungerar som vanligt.',
+      );
+    }
     const plan = planById(String(ctx.body.planId ?? ''));
     if (!plan) throw new HttpError(400, 'BAD_PLAN', 'Välj 1, 3 eller 6 månader.');
     if (isPremium(user.id)) throw new HttpError(409, 'ALREADY_PREMIUM', 'Du har redan Premium. Perioden förlängs när den tar slut.');
@@ -5198,6 +5277,7 @@ function parseQuestions(raw) {
  */
 const ROUTES = [
   ['GET', '/api/health', handlers.health, { public: true }],
+  ['GET', '/api/ready', handlers.ready, { public: true }],
   ['GET', '/api/content', handlers.content, { public: true }],
   ['GET', '/api/auth/me', handlers.me, { public: true }],
   ['POST', '/api/auth/register', handlers.register, { public: true }],
@@ -5206,6 +5286,7 @@ const ROUTES = [
   ['POST', '/api/auth/forgot', handlers.forgotPassword, { public: true }],
   ['POST', '/api/auth/reset', handlers.resetPassword, { public: true }],
   ['POST', '/api/auth/verify', handlers.verifyEmail, { public: true }],
+  ['POST', '/api/auth/verify/resend', handlers.resendVerification, { public: true }],
   ['DELETE', '/api/auth/account', handlers.deleteAccount, { parentOnly: true }],
   ['GET', '/api/profile', handlers.profile],
   ['PUT', '/api/profile', handlers.updateProfile, { parentOnly: true }],
@@ -5411,6 +5492,12 @@ function serveStatic(req, res, pathname) {
  * aktiveras. Endpointen tar rå bodyn eftersom signaturen räknas på exakta bytes.
  */
 async function handleStripeWebhook(req, res) {
+  // H3.7.11: är betalningar avstängda ska en kvarlämnad webhook-hemlighet inte
+  // kunna aktivera Premium. Endpointen svarar 503 innan signaturen läses.
+  if (!paymentsEnabled()) {
+    json(res, 503, { error: { code: 'PAYMENTS_DISABLED', message: 'Betalningar är avstängda i den här installationen.' } });
+    return;
+  }
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!secret) {
     json(res, 503, { error: { code: 'WEBHOOK_NOT_CONFIGURED', message: 'STRIPE_WEBHOOK_SECRET saknas.' } });

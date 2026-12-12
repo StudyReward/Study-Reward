@@ -60,10 +60,17 @@ USER node
 VOLUME ["/var/lib/studyreward"]
 EXPOSE 8080
 
-# /api/health svarar utan databasfråga; den mäter att processen och event-loopen
-# lever. Timeout 5 s och start-period 30 s täcker första migreringen.
+# H3.7.11: två prober med olika syfte.
+#   /api/health  = liveness. Svarar utan databasfråga, mäter bara att processen
+#                  och event-loopen lever. Caddy använder den (se Caddyfile).
+#   /api/ready   = readiness. Kör en riktig SQLite-fråga; svarar 503 när
+#                  databasen inte kan användas. Docker-proben använder den här,
+#                  så att `docker ps` visar unhealthy vid en databasstörning.
+# Docker startar inte om en unhealthy container (restart: unless-stopped), så
+# larmet i docs/monitoring.md är fortfarande det som väcker en operatör.
+# Timeout 5 s och start-period 30 s täcker första migreringen.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 
 # Utan STOPSIGNAL skickar Docker SIGTERM till PID 1, vilket är Node här.
 # Servern fångar SIGTERM/SIGINT i server/shutdown.mjs och tömmer anslutningar,

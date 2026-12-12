@@ -41,6 +41,30 @@ export const priceList = () => PLANS.map(planSummary);
 /** Betalningsleverantören är valfri: utan nyckel visas ett tydligt meddelande. */
 export const paymentsConfigured = () => Boolean(process.env.STRIPE_SECRET_KEY);
 
+/**
+ * H3.7.11: styr om ett köp får startas alls. PAYMENTS_ENABLED=0 stänger av
+ * hela köpflödet: ingen order, ingen faktura, ingen Stripe-session.
+ *
+ * Ett okänt värde (t.ex. en felstavning) behandlas som avstängt, så att en
+ * trasig konfiguration aldrig kan slå på betalningar av misstag. Tomt värde
+ * betyder oförändrat beteende, eftersom fakturaflödet är en riktig funktion
+ * för skolor som betalar manuellt.
+ */
+export function paymentsEnabled(env = process.env) {
+  const raw = String(env.PAYMENTS_ENABLED ?? '').trim().toLowerCase();
+  if (!raw) return true;
+  if (['0', 'false', 'off', 'no', 'nej'].includes(raw)) return false;
+  if (['1', 'true', 'on', 'yes', 'ja'].includes(raw)) return true;
+  return false;
+}
+
+/** Sant när PAYMENTS_ENABLED har ett värde som inte känns igen. */
+export function paymentsEnabledValueUnknown(env = process.env) {
+  const raw = String(env.PAYMENTS_ENABLED ?? '').trim().toLowerCase();
+  if (!raw) return false;
+  return !['0', 'false', 'off', 'no', 'nej', '1', 'true', 'on', 'yes', 'ja'].includes(raw);
+}
+
 export function subscriptionRow(userId) {
   return db.prepare(`SELECT * FROM subscriptions
     WHERE user_id = ? AND status = 'active' AND expires_at > ?
@@ -1199,6 +1223,13 @@ export function invoiceInstructions() {
     swish: process.env.PAYMENT_SWISH || null,
     email: process.env.PAYMENT_EMAIL || null,
   };
+}
+
+/** Sant när fakturaflödet har minst en betalväg som kunden faktiskt kan använda. */
+export function invoiceConfigured(env = process.env) {
+  return Boolean(String(env.PAYMENT_BANKGIRO ?? '').trim()
+    || String(env.PAYMENT_SWISH ?? '').trim()
+    || String(env.PAYMENT_EMAIL ?? '').trim());
 }
 
 // ---------------------------------------------------------------- Stripe

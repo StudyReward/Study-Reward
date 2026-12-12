@@ -137,7 +137,7 @@ Förväntat (app-tjänsten):
 | `user` | `1000:1000` |
 | `stop_grace_period` | `30s` |
 | `tmpfs` | `/tmp` med `noexec,nosuid` (appen 256 MB, backupjobbet 2 GB) |
-| `healthcheck` | `node -e fetch(.../api/health)` |
+| `healthcheck` | `node -e fetch(.../api/ready)` (readiness; Caddy använder `/api/health`) |
 
 Kontrollera också att inga hemligheter fastnar i den utskrivna configen:
 

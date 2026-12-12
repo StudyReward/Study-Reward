@@ -129,6 +129,37 @@ export function authView(ctx, onAuthed) {
     successBox.textContent = message;
     successBox.classList.remove('hidden');
   };
+  // H3.7.11: när verifieringsmejlet inte kunde skickas ska användaren kunna
+  // begära ett nytt direkt i stället för att kontakta supporten.
+  const offerResend = (address) => {
+    if (!address) return;
+    const existing = el.querySelector('#resend-verification');
+    if (existing) existing.remove();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'resend-verification';
+    button.className = 'btn btn-secondary btn-block';
+    button.style.marginTop = '10px';
+    button.textContent = 'Skicka nytt verifieringsmejl';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const data = await ctx.api.post('/api/auth/verify/resend', { email: address });
+        if (data.delivery === 'email') {
+          showSuccess('Ett nytt verifieringsmejl är skickat. Kontrollera inkorgen och skräpposten.');
+        } else if (data.delivery === 'failed') {
+          showError('Mejlet kunde inte skickas just nu. Försök igen om en stund.');
+        } else {
+          showSuccess('E-postutskick är inte aktiverat i den här installationen. Kontakta administratören för att verifiera adressen.');
+        }
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    errorBox.insertAdjacentElement('afterend', button);
+  };
   const clearMessages = () => {
     errorBox.classList.add('hidden');
     successBox.classList.add('hidden');
@@ -233,9 +264,17 @@ export function authView(ctx, onAuthed) {
         setMode('login');
         passwordInput.value = '';
         confirmInput.value = '';
-        showSuccess(result.emailVerification.delivery === 'unconfigured'
-          ? 'Kontot är skapat, men e-postutskick är inte aktiverat i den här installationen. Kontakta administratören för att verifiera adressen.'
-          : 'Kontot är skapat. Öppna verifieringslänken i mejlet innan du loggar in – kontrollera även skräpposten.');
+        const delivery = result.emailVerification.delivery;
+        if (delivery === 'failed') {
+          // Kontot finns, men mejlet gick inte iväg. Säg det rakt ut och erbjud
+          // ett nytt försök – aldrig "kontrollera inkorgen".
+          showError('Kontot är skapat, men verifieringsmejlet kunde inte skickas just nu. Begär ett nytt mejl nedan.');
+          offerResend(email);
+        } else {
+          showSuccess(delivery === 'unconfigured'
+            ? 'Kontot är skapat, men e-postutskick är inte aktiverat i den här installationen. Kontakta administratören för att verifiera adressen.'
+            : 'Kontot är skapat. Öppna verifieringslänken i mejlet innan du loggar in – kontrollera även skräpposten.');
+        }
         submit.disabled = false;
         submit.textContent = MODE_TEXT.register.submit;
         return;
@@ -243,6 +282,8 @@ export function authView(ctx, onAuthed) {
       await onAuthed();
     } catch (error) {
       showError(error.message);
+      // H3.7.11: ett overifierat konto ska kunna begära ett nytt mejl direkt.
+      if (error?.code === 'EMAIL_NOT_VERIFIED') offerResend(email);
       submit.disabled = false;
       submit.textContent = MODE_TEXT[mode].submit;
     }

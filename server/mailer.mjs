@@ -13,10 +13,17 @@ const fromAddress = () => String(process.env.MAIL_FROM || '').trim();
 
 export const mailConfigured = () => Boolean(apiKey() && fromAddress());
 
+// H3.7.11: testsviten pekar mot en lokal attrapp, så att både lyckat och
+// misslyckat utskick kan prövas utan nätverk. Adressen används bara när
+// NODE_ENV är exakt "test"; i drift gäller alltid api.resend.com.
+const endpoint = () => (process.env.NODE_ENV === 'test' && process.env.RESEND_API_BASE
+  ? `${String(process.env.RESEND_API_BASE).replace(/\/+$/, '')}/emails`
+  : 'https://api.resend.com/emails');
+
 export async function sendMail({ to, subject, text }) {
   if (!mailConfigured()) return { sent: false, reason: 'NOT_CONFIGURED' };
   try {
-    const response = await fetch('https://api.resend.com/emails', {
+    const response = await fetch(endpoint(), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey()}`,

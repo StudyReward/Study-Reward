@@ -76,6 +76,10 @@
 	# Appens CSP innehåller dessutom frame-ancestors 'self' som standard.
 
 	reverse_proxy 127.0.0.1:8080 {
+		# Liveness, inte readiness (H3.7.11). Caddy ska inte sluta skicka
+		# trafik bara för att databasen är låst ett ögonblick – appen svarar
+		# då ett kontrollerat fel. Docker-proben använder /api/ready och
+		# visar unhealthy i stället. Se docs/monitoring.md.
 		health_uri /api/health
 		health_interval 30s
 		health_timeout 5s

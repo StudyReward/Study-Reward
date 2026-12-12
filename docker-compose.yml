@@ -117,12 +117,16 @@ services:
     stop_signal: SIGTERM
     stop_grace_period: 30s
 
+    # H3.7.11: readiness, inte liveness. /api/ready kör en SQLite-fråga, så
+    # `docker ps` visar unhealthy när databasen inte kan användas. Caddy
+    # använder fortfarande /api/health (liveness) och slutar därför inte
+    # skicka trafik till appen vid en kortvarig databaslåsning.
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       start_period: 30s

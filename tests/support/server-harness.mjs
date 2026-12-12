@@ -152,9 +152,10 @@ export async function startServer({
     for (const key of ['APP_ORIGIN', 'APP_ORIGINS', 'TRUST_PROXY', 'TRUST_PROXY_HOPS',
       'TRUST_CF_CONNECTING_IP', 'RATE_LIMIT_STORE', 'RATE_LIMIT_DISABLED',
       'COOKIE_SAMESITE', 'COOKIE_PARTITIONED', 'PAYMENT_RECONCILIATION',
+      'PAYMENTS_ENABLED', 'PAYMENT_BANKGIRO', 'PAYMENT_SWISH', 'PAYMENT_EMAIL', 'PAYMENT_RECIPIENT',
       'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_API_BASE', 'REQUIRE_EMAIL_VERIFICATION',
       // E-postutskick ska aldrig gå till en riktig tjänst från testsviten.
-      'RESEND_API_KEY', 'MAIL_FROM',
+      'RESEND_API_KEY', 'MAIL_FROM', 'RESEND_API_BASE',
       // Utgående webhooks ska aldrig gå till riktig Svix från testsviten.
       'SVIX_API_KEY', 'SVIX_SERVER_URL', 'OUTBOX_RETRY_BASE_MS']) {
       delete env[key];
