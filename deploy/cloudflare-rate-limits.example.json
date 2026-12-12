@@ -1,0 +1,93 @@
+{
+  "$comment": "EXEMPEL – inte tillämpat eller validerat mot ett riktigt Cloudflare-konto. Två faser: http_ratelimit (hastighetsgränser) och http_request_firewall_custom (kroppsstorlek). Anpassa zone/account och verifiera i Cloudflares dashboard eller via API innan användning. Gränserna är medvetet lösare än appens egna gränser; se docs/edge-rate-limiting.md.",
+  "http_ratelimit": {
+    "rules": [
+      {
+        "description": "SR: login flood (30/min per IP, block 60 s). Appen har 5 misslyckade/15 min per konto och 50 per IP.",
+        "expression": "(http.request.method eq \"POST\" and http.request.uri.path eq \"/api/auth/login\")",
+        "action": "block",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 30,
+          "mitigation_timeout": 60
+        }
+      },
+      {
+        "description": "SR: registrering (10/min per IP, block 60 s). Appen har 10/10 min per IP.",
+        "expression": "(http.request.method eq \"POST\" and http.request.uri.path eq \"/api/auth/register\")",
+        "action": "block",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 10,
+          "mitigation_timeout": 60
+        }
+      },
+      {
+        "description": "SR: glömt lösenord (10/min per IP, managed challenge). Appen har 20/h per IP och 3/15 min per adress.",
+        "expression": "(http.request.method eq \"POST\" and http.request.uri.path eq \"/api/auth/forgot\")",
+        "action": "managed_challenge",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 10,
+          "mitigation_timeout": 60
+        }
+      },
+      {
+        "description": "SR: återställning (10/min per IP, block 60 s). Appen har 20/15 min per IP.",
+        "expression": "(http.request.method eq \"POST\" and http.request.uri.path eq \"/api/auth/reset\")",
+        "action": "block",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 10,
+          "mitigation_timeout": 60
+        }
+      },
+      {
+        "description": "SR: checkout (10/min per IP, managed challenge). Appen har 10/10 min per konto.",
+        "expression": "(http.request.method eq \"POST\" and http.request.uri.path eq \"/api/subscription/checkout\")",
+        "action": "managed_challenge",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 10,
+          "mitigation_timeout": 60
+        }
+      },
+      {
+        "description": "SR: kontoradering (3/timme per IP, block). Oåterkallelig handling; appen har 5/15 min per konto.",
+        "expression": "(http.request.method eq \"DELETE\" and http.request.uri.path eq \"/api/auth/account\")",
+        "action": "block",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 3600,
+          "requests_per_period": 3,
+          "mitigation_timeout": 300
+        }
+      },
+      {
+        "description": "SR: slow-body-flood mot auth-vägarna (60/min per IP, managed challenge). Appens body-budget är 64 samtidiga per process.",
+        "expression": "(http.request.method eq \"POST\" and starts_with(http.request.uri.path, \"/api/auth/\"))",
+        "action": "managed_challenge",
+        "ratelimit": {
+          "characteristics": ["ip.src"],
+          "period": 60,
+          "requests_per_period": 60,
+          "mitigation_timeout": 60
+        }
+      }
+    ]
+  },
+  "http_request_firewall_custom": {
+    "rules": [
+      {
+        "description": "SR: kropp över 15 MiB avvisas (MAX_UPLOAD). Appen svarar 413 ändå, detta sparar bandbredd och tid.",
+        "expression": "(http.request.body.size gt 15728640)",
+        "action": "block"
+      }
+    ]
+  }
+}

@@ -1,0 +1,243 @@
+# StudyReward – produktionsstack för en egen server (Hetzner CX33, Debian 12).
+#
+# Användning på servern (se docs/hosting-setup.md):
+#   cd /opt/studyreward
+#   docker compose build
+#   docker compose up -d
+#   docker compose ps
+#
+# Varför compose i stället för handskrivna docker run-flaggor: env-fil, volymer,
+# ulimits, loggrotation och stop_grace_period ska vara versionerade och
+# granskade. Ett fel här ska synas i git, inte bara i serverns historik.
+#
+# Hemligheter ligger ALDRIG här. Appen läser /etc/studyreward/env (root:root
+# 0600) via env_file. Compose interpolerar inte env_file, så värdena kan inte
+# råkavslöjas i `docker compose config`.
+#
+# M-06 (H3.6.89): värdens sökvägar är variabler. Genom att sätta
+# STUDYREWARD_BACKUP_DIR till en katalog på en annan disk kan backuperna ligga
+# fysiskt skilda från live-datan, så att en full datadisk inte samtidigt
+# förstör både datan och dess backuper:
+#   STUDYREWARD_DATA_DIR=/srv/studyreward-data
+#   STUDYREWARD_BACKUP_DIR=/srv/studyreward-backups
+# Sätt dem i /etc/studyreward/compose.env eller i skalet före `docker compose`.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: studyreward:${STUDYREWARD_TAG:-local}
+    container_name: studyreward-app
+    restart: unless-stopped
+
+    env_file:
+      - /etc/studyreward/env
+
+    # Dessa fyra sätts här, inte i env-filen, så att de inte kan glömmas eller
+    # skrivas över av misstag. De måste stämma med Caddy: all trafik kommer in
+    # via 127.0.0.1:8080 och Caddy är det enda betrodda hoppet
+    # (TRUST_PROXY=1, TRUST_PROXY_HOPS=1 i env-filen).
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DATA_DIR: /var/lib/studyreward
+
+    # Uttrycklig UID/GID i stället för att bara lita på USER i imagen. Värdens
+    # data- och backupkataloger måste ägas av samma uid (se deploy/host-setup.sh),
+    # annars kan SQLite inte skapa DB/WAL/SHM. Ett explicit värde gör kravet
+    # synligt i `docker compose config` och i `docker inspect`.
+    user: "1000:1000"
+
+    # H3.6.97: hårt minnes- och PID-tak i stället för att låta Node växa fritt.
+    #
+    # Minnesräkning (uppmätt, se docs/capacity-report.md och
+    # docs/multi-instance-policy.md):
+    #   Node-baslinje                          122 MB
+    #   2 samtidiga scrypt à 128 MiB          256 MB
+    #   3 samtidiga uppladdningskroppar        210 MB (3 x ~70 MB)
+    #   auth-body-budget 64 x 16 KiB             1 MB
+    #   Summa värsta fall                      ~589 MB
+    # Uppmätt topp-RSS under 300 s blandad last är 404 MB. 1 GiB är ~2,5 gånger
+    # den toppen och ligger över larmgränsen 900 MB, så appen når larmet innan
+    # containern dödas. Utan tak kan Node växa tills värdens OOM-killer dödar
+    # något annat, till exempel Caddy. Värdens 4 GB räcker: taket är en gräns,
+    # inte en reservation.
+    mem_limit: 1g
+    # Node använder ungefär 15 trådar (main, libuv, 2 scrypt, dokumenttolkning).
+    # 256 ger god marginal men stoppar en fork-bomb i containern. Taket gäller
+    # processer/trådar i cgroupen, inte värdens totala antal.
+    pids_limit: 256
+    # Inget CPU-tak: värden dimensioneras efter 4 vCPU (docs/capacity-4vcpu.md)
+    # och ett `cpus:`-tak skulle tyst sänka den uppmätta kapaciteten. Caddy kör
+    # dessutom på värden, utanför containern, så ett apptak skulle kunna svälta
+    # proxyn. CPU-belastningen mäts och larmas i stället (docs/monitoring.md).
+
+    ports:
+      # ENDAST loopback. Caddy äger 80/443 och terminerar TLS.
+      # Publiceras aldrig som "8080:8080" – då skulle appen nås direkt förbi
+      # Caddy, utan HTTPS och med fel klient-IP i rate-limitarna.
+      - "127.0.0.1:8080:8080"
+
+    volumes:
+      # DB + WAL + SHM + uploads på en lokal, persistent disk. WAL och SHM
+      # måste ligga i samma katalog som databasen – SQLite öppnar dem själv.
+      - ${STUDYREWARD_DATA_DIR:-/srv/studyreward-data}:/var/lib/studyreward
+      # Backuper på egen katalog (helst egen disk) så att en full datadisk
+      # inte samtidigt förstör live-datan och dess backuper. H3.6.98: katalogen
+      # monteras på /backup, skild från datakatalogen, så backupjobbet aldrig
+      # behöver skrivrätt i datakatalogen för att kunna skriva en backup.
+      # H3.6.95: skrivskyddad i appcontainern. Appen skriver aldrig där, och en
+      # komprometterad app ska inte kunna radera historiken eller lägga in en
+      # förfalskad backup som en senare återställning godtar. Bara
+      # engångsjobbet (profilen ops) har katalogen skrivbar.
+      - ${STUDYREWARD_BACKUP_DIR:-/srv/studyreward-backups}:/backup:ro
+
+    # Appen skriver bara i DATA_DIR (mountad ovan) och i /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    ulimits:
+      # 64 auth-body-platser + uppmätta ~155 öppna filer kräver mer än
+      # Docker-standardens 1024. Se docs/hosting-decision.md.
+      nofile:
+        soft: 8192
+        hard: 8192
+
+    # Servern fångar SIGTERM, tömmer anslutningar, checkpointar WAL och
+    # stänger databasen inom SHUTDOWN_TIMEOUT_MS (10 s). 30 s ger marginal.
+    # Caddy försöker igen i upp till 3 s medan containern byts ut (L-08).
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+    logging:
+      # Utan tak fyller json-file-loggen disken och kan då även skada SQLite.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Engångsjobb för säkerhetskopiering och verifiering, startas av
+  # deploy/backup.sh via: docker compose --profile ops run --rm --no-deps backup
+  # Startar aldrig med `docker compose up` (profilen "ops" är inte aktiv).
+  #
+  # Körs som image-användaren node (uid 1000), så filer som skapas i data- och
+  # backuppkatalogen får rätt ägare och kan läsas av appen (L-06).
+  backup:
+    profiles: ["ops"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: studyreward:${STUDYREWARD_TAG:-local}
+    user: "1000:1000"
+    environment:
+      DATA_DIR: /var/lib/studyreward
+    volumes:
+      # H3.6.98: datakatalogen är read-only i backupjobbet. SQLite kan läsa en
+      # WAL-databas via en read-only anslutning och VACUUM INTO skriver bara
+      # den nya filen (bevisat med ett riktigt read-only bind mount i
+      # tests/security/backup-isolation.test.mjs). Därför kan jobbet varken
+      # ändra DB, WAL eller SHM – inte ens om koden skulle försöka.
+      - ${STUDYREWARD_DATA_DIR:-/srv/studyreward-data}:/var/lib/studyreward:ro
+      # Utdata och låset ligger i den skrivbara backupkatalogen. Den är skild
+      # från datakatalogen, så en fristående disk kan användas.
+      - ${STUDYREWARD_BACKUP_DIR:-/srv/studyreward-backups}:/backup
+    read_only: true
+    tmpfs:
+      # Verifieringen (scripts/backup.mjs --verify) packar upp hela
+      # uploads.tar.gz i /tmp innan den jämför innehållet. Kvoten är 200 MB
+      # per konto, så det uppackade arkivet kan bli större än 128 MB. Med ett
+      # för litet /tmp får verifieringen ENOSPC och en frisk backup underkänns.
+      # Storleken är ett tak, inte en reservation: tmpfs tar bara det minne som
+      # faktiskt används. Höj värdet om uploads är större än standardvärdet.
+      - /tmp:rw,noexec,nosuid,size=${STUDYREWARD_BACKUP_TMPFS_SIZE:-1280m},mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # H3.7.00: minnesbudgeten räknas mot värdens 4 GB (docs/hosting-decision.md).
+    # Verifieringen packar upp uploads.tar.gz i /tmp, som är tmpfs och därför
+    # räknas mot cgroup-minnet. Standard är 1280 MiB tmpfs + 512 MiB för Node
+    # och tarbollar = 1792 MiB. Appen har 1024 MiB. Tillsammans 2816 MiB,
+    # alltså ~1,1 GB kvar till OS, Caddy och diskcache. Höjer du
+    # STUDYREWARD_BACKUP_TMPFS_SIZE måste du höja mem_limit med samma värde och
+    # kontrollera att apptaket + det nya taket ryms i värdens RAM.
+    mem_limit: 1792m
+    # H3.7.00: backupjobbet får högst en kärna. Det hindrar en lång
+    # verifiering från att ta all CPU från appen och Caddy på en 4 vCPU-värd.
+    # Appen har medvetet inget CPU-tak (se ovan).
+    cpus: "1.0"
+    pids_limit: 128
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    command: ["node", "scripts/backup.mjs", "--data-dir", "/var/lib/studyreward", "--backup-dir", "/backup", "--keep", "7"]
+
+  # H3.6.98: återställning och städning kräver skrivrätt i datakatalogen och kan
+  # därför inte köras i backupjobbet, som monterar den read-only. Den här
+  # tjänsten har samma image, användare och gränser men datakatalogen skrivbar.
+  # Den startar aldrig med `docker compose up` (profilen ops).
+  #
+  # Körs av docs/restore-runbook.md:
+  #   docker compose --profile ops run --rm --no-deps restore \
+  #     node scripts/restore.mjs /backup/clean-<tidsstämpel> --data-dir /var/lib/studyreward --yes --app-stopped
+  # H3.7.04: containern ser bara sin egen PID- och nätverksnamnrymd. Därför
+  # krävs --app-stopped innan något skrivs; det är operatörens kvitto på att
+  # appen på värden är stoppad.
+  restore:
+    profiles: ["ops"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: studyreward:${STUDYREWARD_TAG:-local}
+    user: "1000:1000"
+    environment:
+      DATA_DIR: /var/lib/studyreward
+    volumes:
+      - ${STUDYREWARD_DATA_DIR:-/srv/studyreward-data}:/var/lib/studyreward
+      - ${STUDYREWARD_BACKUP_DIR:-/srv/studyreward-backups}:/backup
+    read_only: true
+    tmpfs:
+      # H3.6.98 (granskning): verifieringen kopierar databasen och packar upp
+      # hela uploads.tar.gz i /tmp. Med 256 MB misslyckades en återställning av
+      # en realistisk backup (300 MB DB + 600 MB uploads) med ENOSPC. Samma
+      # storlek som backupjobbet, och samma knapp för att höja den. H3.7.00
+      # sänkte standarden från 2 GiB till 1280 MiB så att app + ops-jobb ryms i
+      # en 4 GB-värd; höj både tmpfs och mem_limit om uploads är större.
+      - /tmp:rw,noexec,nosuid,size=${STUDYREWARD_RESTORE_TMPFS_SIZE:-1280m},mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # H3.7.00: samma budget som backupjobbet – 1280 MiB tmpfs + 512 MiB för
+    # Node och tarbollar = 1792 MiB. Bara ett ops-jobb kör i taget, så appen
+    # (1024 MiB) och ett ops-jobb kan aldrig överstiga 2816 MiB av värdens 4 GB.
+    mem_limit: 1792m
+    cpus: "1.0"
+    pids_limit: 128
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    # Utan kommandon kör tjänsten bara --help: ett misstag ska inte kunna
+    # starta en återställning.
+    command: ["node", "scripts/restore.mjs", "--help"]

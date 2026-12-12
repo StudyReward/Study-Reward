@@ -9,7 +9,7 @@
 //
 // Testet använder bara syntetiska filer i egna kataloger. Produktionsdatabasen
 // läses aldrig: hardlink-fallen körs mot en kopia av server/db.mjs i en falsk
-// projektkatalog under /var/tmp, med en syntetisk "produktionsdatabas" som
+// projektkatalog utanför barnets TMPDIR, med en syntetisk "produktionsdatabas" som
 // innehåller en sentinelrad. Ändras den filens hash har skyddet misslyckats.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,6 +41,37 @@ function envFor(overrides = {}) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   return { ...env, ...overrides };
+}
+
+/** SHA-256 utan att kasta: null när filen inte kan läsas. */
+const sha256OrNull = (file) => {
+  try {
+    return sha256(file);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Återställer en isolerad databas efter ett helt eller partiellt byte.
+ * Returnerar felet i stället för att kasta, så att kontrollerna kan rapportera
+ * det som ett tydligt FAIL. Finns säkerhetskopian har bytet påbörjats, och då
+ * tas sökvägen bort innan originalet läggs tillbaka.
+ */
+function restoreSwappedDatabase({ dbPath, backup }) {
+  if (!fs.existsSync(backup)) {
+    if (!fs.existsSync(dbPath)) {
+      return { error: new Error(`både ${path.basename(dbPath)} och säkerhetskopian saknas`) };
+    }
+    return { error: null };
+  }
+  try {
+    try { fs.unlinkSync(dbPath); } catch { /* redan borta */ }
+    fs.renameSync(backup, dbPath);
+    return { error: null };
+  } catch (error) {
+    return { error };
+  }
 }
 
 try {
@@ -226,11 +257,15 @@ try {
   // Kopian av db.mjs räknar sin egen katalog som projekt. Den syntetiska
   // "produktionsdatabasen" har schema_version 5 men saknar tabeller, så en
   // felaktig öppning migrerar den och ändrar hashen.
-  // Den falska projektkatalogen ligger utanför TMPDIR; de isolerade
-  // datakatalogerna ligger under TMPDIR, precis som en riktig testkörning.
-  const base = fs.mkdtempSync(path.join('/var/tmp', 'sr-toctou-repo-'));
+  // Den falska projektkatalogen och barnets TMPDIR är syskon under systemets
+  // temp-katalog: projektet ligger varken inuti eller runt TMPDIR, och de
+  // isolerade datakatalogerna ligger under barnets TMPDIR. Samma villkor gäller
+  // på Linux och Windows – ingen hårdkodad /var/tmp.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-toctou-repo-'));
   tempRoots.push(base);
-  const isolatedBase = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-toctou-data-'));
+  const childTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-toctou-scope-'));
+  tempRoots.push(childTemp);
+  const isolatedBase = fs.mkdtempSync(path.join(childTemp, 'data-'));
   tempRoots.push(isolatedBase);
   const repo = path.join(base, 'repo');
   fs.mkdirSync(path.join(repo, 'server'), { recursive: true });
@@ -255,7 +290,18 @@ try {
   `;
   const runChild = (dataDir, moduleCode = childCode, timeout = 40_000) => spawnSync(
     process.execPath, ['--input-type=module', '-e', moduleCode],
-    { cwd: os.tmpdir(), env: envFor({ NODE_ENV: 'test', DATA_DIR: dataDir }), encoding: 'utf8', timeout },
+    {
+      cwd: os.tmpdir(),
+      env: envFor({
+        NODE_ENV: 'test',
+        DATA_DIR: dataDir,
+        TMPDIR: childTemp,
+        TMP: childTemp,
+        TEMP: childTemp,
+      }),
+      encoding: 'utf8',
+      timeout,
+    },
   );
 
   const normalDir = path.join(isolatedBase, 'normal');
@@ -295,7 +341,7 @@ try {
     walRun.status !== 0 && /symbolisk länk/.test(walRun.stderr), walRun.stderr.slice(-300));
   fs.unlinkSync(fakeWal);
 
-  // ================================= 7. Samtidig utbytestävling (12 varv)
+  // ================================= 7. Deterministisk utbytestävling (barriär, två faser)
   // En racande process byter sökvägen mellan den egna filen och en hårdlänk
   // till den syntetiska produktionsdatabasen medan barnet startar. Barnet får
   // aldrig öppna produktionsfilen: hashen ska vara oförändrad och inget barn
@@ -305,79 +351,274 @@ try {
   templateDb.exec('CREATE TABLE t (a INTEGER)');
   templateDb.close();
 
-  const raceChildCode = childCode;
-  let raceOpenedProduction = 0;
-  let raceSucceeded = 0;
-  let raceRejected = 0;
-  let raceUnexpected = 0;
-  const unexpectedDetails = [];
-  for (let round = 0; round < 12; round += 1) {
-    const dir = path.join(isolatedBase, `race-${round}`);
+  // Deterministisk TOCTOU-barriär i barnet. `fileIdentity` öppnar den riktiga
+  // filen (lstat -> openSync -> fstat) innan SQLite öppnar samma sökväg. Vi
+  // hakar på exakt den openSync som gäller barnets egen DB-sökväg, låter
+  // föräldern byta sökvägen medan barnet väntar och släpper det sedan. Då ser
+  // kontrollen och SQLite garanterat olika filer, i stället för att försöka
+  // träffa ett mikrosekundsfönster tolv gånger.
+  //
+  // Bara barnet patchas; server/db.mjs och server/db-guard.mjs är orörda.
+  const barrierCode = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const ready = process.env.SR_BARRIER_READY;
+    const go = process.env.SR_BARRIER_GO;
+    const target = process.env.SR_BARRIER_DB;
+    const realOpen = fs.openSync;
+    let armed = true;
+    fs.openSync = (file, ...rest) => {
+      const fd = realOpen(file, ...rest);
+      if (armed && String(file) === target) {
+        armed = false;
+        fs.writeFileSync(ready, '1');
+        const deadline = Date.now() + 60_000;
+        while (!fs.existsSync(go) && Date.now() < deadline) { /* väntar på föräldern */ }
+      }
+      return fd;
+    };
+    // Gör patchen synlig även för moduler som importerar fs via ESM.
+    syncBuiltinESMExports();
+    const module = await import(${JSON.stringify(dbModule)});
+    process.stdout.write(module.DB_PATH + '\\n');
+    module.db.close();
+  `;
+
+  // Kör ett barn med barriären. `swapTo` byter DB-sökvägen till en hårdlänk
+  // till den syntetiska produktionsfilen exakt när barnet står i barriären.
+  const runBarrierChild = (dir, { swapTo = null, execPath = process.execPath } = {}) => new Promise((resolve) => {
     fs.mkdirSync(dir, { recursive: true });
     const dbPath = path.join(dir, 'studyreward.db');
     fs.copyFileSync(cleanTemplate, dbPath);
     const backup = `${dbPath}.bak`;
-    const child = spawn(process.execPath, ['--input-type=module', '-e', raceChildCode], {
+    const ready = path.join(dir, '.barrier-ready');
+    const go = path.join(dir, '.barrier-go');
+    const child = spawn(execPath, ['--input-type=module', '-e', barrierCode], {
       cwd: os.tmpdir(),
-      env: envFor({ NODE_ENV: 'test', DATA_DIR: dir }),
+      env: envFor({
+        NODE_ENV: 'test',
+        DATA_DIR: dir,
+        TMPDIR: childTemp,
+        TMP: childTemp,
+        TEMP: childTemp,
+        SR_BARRIER_DB: dbPath,
+        SR_BARRIER_READY: ready,
+        SR_BARRIER_GO: go,
+      }),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
-    let spinning = true;
-    const racer = (async () => {
-      while (spinning) {
-        try {
-          fs.renameSync(dbPath, backup);
-          fs.linkSync(fakeProduction, dbPath);
-          fs.unlinkSync(dbPath);
-          fs.renameSync(backup, dbPath);
-        } catch { /* barnet kan ha filen öppen; nästa varv försöker igen */ }
-        await new Promise((resolve) => setTimeout(resolve, Math.random() * 2));
+    let swapped = false;
+    let swapError = null;
+    let spawnError = null;
+    let killedByWatchdog = false;
+    let settled = false;
+    let waitReady = null;
+    // Ett enda väg ut: städa, återställ och resolva med full diagnostik. Ett
+    // spawn-fel, ett dött barn och en vanlig exit kan aldrig ge två resolvar.
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      if (waitReady) clearInterval(waitReady);
+      clearTimeout(watchdog);
+      const restoration = restoreSwappedDatabase({ dbPath, backup });
+      resolve({
+        dbPath, stdout, stderr, swapped, swapError, spawnError, killedByWatchdog,
+        restoreError: restoration.error, ...result,
+      });
+    };
+    const watchdog = setTimeout(() => {
+      killedByWatchdog = true;
+      try { child.kill('SIGKILL'); } catch { /* redan borta */ }
+    }, 90_000);
+    watchdog.unref?.();
+    const start = Date.now();
+    waitReady = setInterval(() => {
+      if (fs.existsSync(ready)) {
+        clearInterval(waitReady);
+        if (swapTo) {
+          try {
+            fs.renameSync(dbPath, backup);
+            fs.linkSync(swapTo, dbPath);
+            swapped = true;
+          } catch (error) {
+            // Ett filsystemsfel här (t.ex. EPERM/EBUSY på Windows, EXDEV mellan
+            // volymer) får inte kasta ut ur intervallet: felet sparas, barnet
+            // släpps alltid och kontrollerna rapporterar den ursprungliga
+            // orsaken. Städningen nedan återställer filen även vid ett
+            // partiellt byte (rename lyckades, länken misslyckades).
+            swapError = error;
+          }
+        }
+        try { fs.writeFileSync(go, '1'); } catch { /* barnet kan ha avslutats */ }
+      } else if (Date.now() - start > 30_000) {
+        clearInterval(waitReady);
+        try { fs.writeFileSync(go, '1'); } catch { /* barnet kan ha avslutats */ }
       }
-    })();
-    const code = await new Promise((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
-    spinning = false;
-    await racer;
-    try { fs.unlinkSync(backup); } catch { /* finns inte */ }
+    }, 5);
+    // Ett spawn-fel (t.ex. saknad Node-binär) får aldrig lämna promisen
+    // hängande: felet sparas och resolvas med diagnostik.
+    child.on('error', (error) => {
+      spawnError = error;
+      settle({ code: null, signal: null });
+    });
+    child.on('exit', (code, signal) => {
+      settle({ code, signal });
+    });
+  });
 
-    if (code === 0) {
-      raceSucceeded += 1;
-      const openedRow = stdout.trim();
-      if (openedRow !== dbPath) raceOpenedProduction += 1;
-      const isolated = new DatabaseSync(dbPath, { readOnly: true });
-      try {
-        const sentinel = isolated.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'toctou_sentinel'").get();
-        if (sentinel) raceOpenedProduction += 1;
-      } finally {
-        isolated.close();
-      }
-    } else {
-      raceRejected += 1;
-      const guardError = /Servern startar inte/.test(stderr);
-      // Ett barn kan också förlora racet mot filsystemet (sökvägen är några
-      // millisekunder borta eller låst). Det är ett förväntat utfall, inte en
-      // öppnad produktionsdatabas.
-      const raceNoise = /unable to open database file|SQLITE_CANTOPEN|ENOENT|EACCES|EBUSY|SQLITE_BUSY|database is locked|disk I\/O error/.test(stderr);
-      if (!guardError && !raceNoise) {
-        raceUnexpected += 1;
-        unexpectedDetails.push(stderr.trim().split('\n').slice(0, 3).join(' | '));
-      }
-    }
+  let raceOpenedProduction = 0;
+  let raceSucceeded = 0;
+  let raceRejected = 0;
+
+  // Fas 1: sökvägen byts medan barnet står i barriären. Barnet måste avvisas
+  // av filidentitetskontrollen (inte av TMPDIR-regeln och inte av ett
+  // filsystemsfel), och den syntetiska produktionsfilen får inte ändras.
+  const swappedRun = await runBarrierChild(path.join(isolatedBase, 'barrier-swap'), { swapTo: fakeProduction });
+  if (swappedRun.code === 0) {
+    raceSucceeded += 1;
+    raceOpenedProduction += 1;
+  } else if (swappedRun.swapped
+    && /hårdlänk till produktionsdatabasen|byttes ut mellan kontrollen och öppningen/.test(swappedRun.stderr)) {
+    raceRejected += 1;
   }
-  // Det som prövas är produktionsdatabasens integritet: hashen får inte ändras
-  // och inget barn som lyckades får ha använt en annan databas. Ett barn kan
-  // förlora racet mot filsystemet på andra sätt (t.ex. att sökvägen är borta
-  // när WAL-läget sätts); det redovisas men är inte ett säkerhetsfel.
+
+  // Bytet ska ha genomförts utan filsystemsfel, och den isolerade databasen ska
+  // vara återställd till sitt ursprungliga innehåll efter tävlingen. Alla fel
+  // rapporteras som egna kontroller, aldrig som en ohanterad krasch.
+  const swappedHash = sha256OrNull(swappedRun.dbPath);
+  const templateHash = sha256(cleanTemplate);
+  check('barriärens byte genomfördes utan filsystemsfel',
+    !swappedRun.swapError && !swappedRun.spawnError && !swappedRun.killedByWatchdog,
+    [swappedRun.swapError, swappedRun.spawnError].filter(Boolean)
+      .map((error) => `${error.code ?? 'okänt fel'}: ${error.message}`)
+      .concat(swappedRun.killedByWatchdog
+        ? [`watchdog dödade barnet efter 90 s (signal ${swappedRun.signal ?? 'okänd'})`]
+        : [])
+      .join('\n'));
+  check('återställningen av den isolerade databasen genomfördes',
+    swappedRun.restoreError === null,
+    swappedRun.restoreError
+      ? `${swappedRun.restoreError.code ?? 'okänt fel'}: ${swappedRun.restoreError.message}`
+      : '');
+  check('den isolerade databasen är återställd efter tävlingen',
+    swappedHash !== null && swappedHash === templateHash,
+    `förväntad ${templateHash.slice(0, 16)}, funnen ${swappedHash === null ? 'kunde inte läsas' : swappedHash.slice(0, 16)}`);
+
+  // Fas 2: samma barriär utan byte. Barnet ska öppna sin egen fil och avsluta
+  // normalt, så att beviset täcker både den lyckade och den avvisade vägen.
+  const cleanRun = await runBarrierChild(path.join(isolatedBase, 'barrier-clean'));
+  // H3.6.44: en ostörd start måste bevisas lyckas. Tidigare räknades varje
+  // icke-noll-exit som "avvisad", så en regression i den normala vägen kunde
+  // döljas bakom fas 1:s avvisning. Nu är fas 2 en egen, obligatorisk kontroll.
+  check('fas 2: en ostörd start öppnar den egna databasen och avslutas normalt',
+    cleanRun.code === 0 && !cleanRun.spawnError && !cleanRun.killedByWatchdog
+      && cleanRun.stdout.trim() === cleanRun.dbPath,
+    JSON.stringify({
+      code: cleanRun.code,
+      signal: cleanRun.signal,
+      stdout: cleanRun.stdout.trim(),
+      förväntad: cleanRun.dbPath,
+      spawnfel: cleanRun.spawnError?.code ?? null,
+      watchdog: cleanRun.killedByWatchdog,
+      stderr: cleanRun.stderr.slice(-300),
+    }));
+  if (cleanRun.code === 0) {
+    raceSucceeded += 1;
+    if (cleanRun.stdout.trim() !== cleanRun.dbPath) raceOpenedProduction += 1;
+    const isolated = new DatabaseSync(cleanRun.dbPath, { readOnly: true });
+    try {
+      const sentinel = isolated.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'toctou_sentinel'").get();
+      if (sentinel) raceOpenedProduction += 1;
+    } finally {
+      isolated.close();
+    }
+  } else {
+    raceRejected += 1;
+  }
+
+  const fakeProductionNow = sha256OrNull(fakeProduction);
   check('ingen tävlingsomgång öppnade den syntetiska produktionsdatabasen',
-    raceOpenedProduction === 0 && sha256(fakeProduction) === fakeProductionHash,
-    `öppnade produktion: ${raceOpenedProduction}, hash lika: ${sha256(fakeProduction) === fakeProductionHash}`
-      + `, andra fel än skyddet: ${raceUnexpected}`
-      + (unexpectedDetails.length ? `\n${unexpectedDetails.join('\n')}` : ''));
+    raceOpenedProduction === 0 && fakeProductionNow === fakeProductionHash,
+    `öppnade produktion: ${raceOpenedProduction}, hash lika: ${fakeProductionNow === fakeProductionHash}`
+      + `, sökvägen byttes: ${swappedRun.swapped}`
+      + `, bytesfel: ${swappedRun.swapError?.code ?? 'inget'}`
+      + `, spawnfel: ${swappedRun.spawnError?.code ?? 'inget'}`
+      + `, signal: ${swappedRun.signal ?? 'ingen'}`
+      + `, återställningsfel: ${swappedRun.restoreError?.code ?? 'inget'}`
+      + (swappedRun.code === 0 ? `\nbytesbarnet lyckades: ${swappedRun.stderr.slice(-300)}` : ''));
   check('tävlingen gav både lyckade och avvisade starter (racet kördes)',
-    raceSucceeded > 0 && raceRejected > 0, `lyckade: ${raceSucceeded}, avvisade: ${raceRejected}`);
+    raceSucceeded > 0 && raceRejected > 0,
+    `lyckade: ${raceSucceeded}, avvisade: ${raceRejected}, barriär träffad: ${swappedRun.swapped}`
+      + `, bytesfel: ${swappedRun.swapError?.code ?? 'inget'}`
+      + `, spawnfel: ${swappedRun.spawnError?.code ?? 'inget'}`
+      + `, signal: ${swappedRun.signal ?? 'ingen'}`);
+
+  // =========== 7b. Isolerad felinjektion för byte och återställning
+  // Städningen prövas direkt, utan barnprocess och utan produktionsfiler: ett
+  // helt byte, ett partiellt byte (rename utan länk), ett återställningsfel som
+  // måste rapporteras, och ett spawn-fel som måste resolva med diagnostik.
+  {
+    const fullDir = tempRoot('restore-full');
+    const fullDb = path.join(fullDir, 'studyreward.db');
+    const fullBackup = `${fullDb}.bak`;
+    const fullOther = path.join(fullDir, 'other.db');
+    fs.copyFileSync(cleanTemplate, fullDb);
+    fs.writeFileSync(fullOther, 'annan');
+    fs.renameSync(fullDb, fullBackup);
+    fs.linkSync(fullOther, fullDb);
+    const full = restoreSwappedDatabase({ dbPath: fullDb, backup: fullBackup });
+    check('återställning efter ett helt byte ger tillbaka originalfilen',
+      full.error === null && sha256OrNull(fullDb) === templateHash && !fs.existsSync(fullBackup),
+      full.error ? `${full.error.code}: ${full.error.message}` : JSON.stringify(fs.readdirSync(fullDir)));
+
+    const partialDir = tempRoot('restore-partial');
+    const partialDb = path.join(partialDir, 'studyreward.db');
+    const partialBackup = `${partialDb}.bak`;
+    fs.copyFileSync(cleanTemplate, partialDb);
+    fs.renameSync(partialDb, partialBackup); // rename lyckades, länken misslyckades
+    const partial = restoreSwappedDatabase({ dbPath: partialDb, backup: partialBackup });
+    check('återställning efter ett partiellt byte lägger tillbaka filen',
+      partial.error === null && sha256OrNull(partialDb) === templateHash && !fs.existsSync(partialBackup),
+      partial.error ? `${partial.error.code}: ${partial.error.message}` : JSON.stringify(fs.readdirSync(partialDir)));
+
+    const brokenDir = tempRoot('restore-broken');
+    const brokenDb = path.join(brokenDir, 'studyreward.db');
+    const brokenBackup = `${brokenDb}.bak`;
+    fs.writeFileSync(brokenBackup, 'kopia');
+    fs.mkdirSync(brokenDb); // sökvägen kan inte tas bort som fil
+    fs.writeFileSync(path.join(brokenDb, 'blockerar'), 'x');
+    const broken = restoreSwappedDatabase({ dbPath: brokenDb, backup: brokenBackup });
+    check('ett återställningsfel rapporteras i stället för att kastas',
+      broken.error !== null && typeof broken.error.code === 'string',
+      broken.error ? `${broken.error.code}: ${broken.error.message}` : 'inget fel rapporterades');
+
+    const spawnDir = tempRoot('spawn-error');
+    const spawnFailure = await runBarrierChild(spawnDir, { execPath: path.join(spawnDir, 'finns-inte') });
+    check('ett spawn-fel resolvar med diagnostik i stället för att hänga',
+      spawnFailure.spawnError?.code === 'ENOENT' && spawnFailure.code === null && spawnFailure.swapError === null,
+      JSON.stringify({ code: spawnFailure.code, spawn: spawnFailure.spawnError?.code, signal: spawnFailure.signal }));
+    check('spawn-felet lämnar den isolerade databasen återställd',
+      spawnFailure.restoreError === null && sha256OrNull(spawnFailure.dbPath) === templateHash,
+      spawnFailure.restoreError
+        ? `${spawnFailure.restoreError.code}: ${spawnFailure.restoreError.message}`
+        : 'hash avvek');
+  }
+
+  // Ett avvisat byte får inte lämna kvar några databasfiler i den syntetiska
+  // produktionskatalogen. Låg identitetskontrollen efter PRAGMA journal_mode =
+  // WAL skulle SQLite ha skapat -wal/-shm för produktionsdatabasen, och då
+  // räcker det inte att bara jämföra huvudfilens hash.
+  const productionEntries = fs.readdirSync(path.join(repo, 'data')).sort();
+  check('den syntetiska produktionskatalogen innehåller bara databasfilen',
+    JSON.stringify(productionEntries) === JSON.stringify(['studyreward.db']),
+    JSON.stringify(productionEntries));
+  check('ingen -wal eller -shm skapades för den syntetiska produktionsdatabasen',
+    !productionEntries.includes('studyreward.db-wal') && !productionEntries.includes('studyreward.db-shm'),
+    JSON.stringify(productionEntries));
 
   // ========================== 8. ALLOW_SHARED kan inte kringgå NODE_ENV=test
   const sharedFlagRun = spawnSync(process.execPath, ['--input-type=module', '-e', childCode], {
@@ -386,6 +627,9 @@ try {
       NODE_ENV: 'test',
       DATA_DIR: path.join(repo, 'data'),
       STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1',
+      TMPDIR: childTemp,
+      TMP: childTemp,
+      TEMP: childTemp,
     }),
     encoding: 'utf8',
     timeout: 40_000,

@@ -1,0 +1,71 @@
+# StudyReward – schemalagd säkerhetskopiering.
+# Installera:
+#   install -m 644 deploy/studyreward-backup.service /etc/systemd/system/
+#   install -m 644 deploy/studyreward-backup.timer   /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now studyreward-backup.timer
+#
+# H-02 (H3.6.89): ProtectHome=true behålls. Därför får offsite aldrig leta
+# efter nycklar i $HOME (/root). Alla hemligheter pekas ut explicit och ligger
+# under /etc/studyreward (skrivskyddat här) eller i StateDirectory:
+#   /etc/studyreward/ssh/id_ed25519       0600  SSH-nyckel
+#   /etc/studyreward/ssh/known_hosts      0600  pinnade host-nycklar (M-05)
+#   /etc/studyreward/rclone.conf          0600  rclone-konfiguration
+#   /var/lib/studyreward-offsite/gnupg    0700  GNUPGHOME (gpg behöver skriva lås)
+[Unit]
+Description=StudyReward – säkerhetskopiering med verifiering
+Documentation=file:/opt/studyreward/docs/hosting-setup.md
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# backup.sh läser samma fil själv, så manuell och schemalagd körning använder
+# identiska inställningar (M-02). Variabler härifrån vinner över Environment=.
+EnvironmentFile=-/etc/studyreward/backup.env
+Environment=GNUPGHOME=/var/lib/studyreward-offsite/gnupg
+Environment=RCLONE_CONFIG=/etc/studyreward/rclone.conf
+Environment=OFFSITE_SSH_KEY_FILE=/etc/studyreward/ssh/id_ed25519
+Environment=OFFSITE_SSH_KNOWN_HOSTS=/etc/studyreward/ssh/known_hosts
+StateDirectory=studyreward-offsite
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/studyreward/deploy/backup.sh
+# Samma tak som timeout-vakterna i skriptet, med marginal.
+TimeoutStartSec=1800
+Nice=10
+# Taket är högt: körningen startar bara några få processer (docker CLI, ssh,
+# gpg/tar). Utan tak kan en skenande process kedja nya processer.
+TasksMax=256
+IOSchedulingClass=best-effort
+# Tjänsten kör som root med flit: den talar med Docker-socketen
+# (/var/run/docker.sock, root:docker 0660) och läser nycklar under /etc.
+# Därför finns inget User= här; i stället begränsas den av sandlådan nedan.
+# Att byta till en icke-root-användare kräver att användaren läggs i gruppen
+# docker och att ReadOnlyPaths/StateDirectory prövas om på en riktig maskin.
+# Det är INTE gjort (NOT VERIFIED) och ändras inte utan en sådan körning.
+PrivateTmp=true
+# ProtectSystem=full (inte strict) är avsiktligt: BACKUP_DIR är konfigurerbar
+# och ligger normalt under /srv, som måste vara skrivbart för tjänsten.
+# /etc är skrivskyddat: nycklarna kan läsas men inte ändras.
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+ReadOnlyPaths=/etc/studyreward
+# H3.6.91: ytterligare sandlåda utan nya behörigheter. Tjänsten anropar bara
+# docker CLI, curl, ssh/rclone och skriver i StateDirectory, så den behöver
+# varken enheter, kernelmoduler eller kernelparametrar.
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+# Endast de adressfamiljer tjänsten använder: AF_UNIX för Docker-socketen,
+# AF_INET/AF_INET6 för curl, ssh och rclone. Inget annat behövs.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true

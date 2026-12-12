@@ -43,6 +43,62 @@ Ange `--port <port>` om servern använder en annan port än 3000 och
 `--data-dir <katalog>` om datan ligger någon annanstans än i `./data`. Utan
 `--yes` gör skriptet ingenting (exit 2).
 
+Körs återställningen i en container krävs dessutom `--app-stopped`. Containern
+ser bara sin egen PID- och nätverksnamnrymd, så den kan inte själv bevisa att
+appen på värden är stoppad. Flaggan är operatörens kvitto; utan den avbryter
+skriptet före varje skrivning.
+
+### 2b. Återställning i drift (Docker)
+
+I drift ägs datan av uid 1000 och appen kör i en container. Kör därför
+återställningen **i backup-containern**, inte som root på värden: en
+root-körning lämnar filer ägda av root, och containern får då `SQLITE_CANTOPEN`
+efter en i övrigt lyckad återställning.
+
+```bash
+cd /opt/studyreward
+docker compose stop app
+
+# read-only verifiering. Backupjobbet har datakatalogen read-only och
+# backupkatalogen på /backup.
+docker compose --profile ops run --rm --no-deps backup \
+  node scripts/backup.mjs --verify /backup/clean-<tidsstämpel>
+
+# återställning (skriptet vägrar om databasen är öppen, och vägrar som root).
+# Tjänsten restore har datakatalogen skrivbar; backupjobbet har den read-only.
+docker compose --profile ops run --rm --no-deps restore \
+  node scripts/restore.mjs /backup/clean-<tidsstämpel> --app-stopped \
+  --data-dir /var/lib/studyreward --yes
+
+docker compose start app
+curl -fsS https://<domän>/api/health
+docker compose exec app id            # uid=1000(node)
+```
+
+Backupjobbet kan aldrig skriva i datakatalogen (read-only mount), så en
+återställning kan bara köras i tjänsten `restore`. Det är avsiktligt: ett
+komprometterat backupjobb ska inte kunna ändra live-datan.
+
+`restore.mjs` avbryter som root med en förklaring. Behöver du ändå köra som
+root går det med `--allow-root`; då sätts ägaren till `STUDYREWARD_DATA_UID`:
+`STUDYREWARD_DATA_GID` (standard 1000:1000, tillåtna värden 1–4294967294 –
+0/root avvisas) efter bytet.
+
+Ägarbytet rör bara den verifierade datakatalogen: `studyreward.db` med sidofiler,
+`uploads/`, `backups/` och `.restore-*`. En `--data-dir` som pekar på `/`,
+`/etc`, `/var`, `/usr`, en hemkatalog eller en symbolisk länk dit avvisas före
+låset och före kontrollen av servern. Länkar inuti trädet följs aldrig, och ett
+misslyckat `chown` (t.ex. utan root) avbryter återställningen och rullar
+tillbaka i stället för att rapportera "Klart".
+
+Efter en återställning i drift: verifiera health, logga in med ett riktigt
+konto och kontrollera att uppladdade filer går att öppna. Skriptet vägrar om
+appen fortfarande kör, eftersom det kontrollerar både porten, pidfilen och
+öppna filhandtag i `/proc`. Inifrån backup-containern ser dessa kontroller bara
+containerns egen PID- och nätverksnamnrymd – `docker compose stop app` är
+därför obligatoriskt, och skriptet skriver en påminnelse när det känner igen en
+container.
+
 Vid ett fel **före** bytet lämnas live-datat orört. Vid ett fel **efter** att
 bytet påbörjats rullas det tillbaka automatiskt och verifieras mot journalens
 `beforeDbHash`/`beforeUploadsDigest` innan skriptet avslutar med exit 1. Varje

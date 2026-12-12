@@ -529,15 +529,17 @@ try {
 
   // --------------------------- 9. En inlöst Premiumkod blir inte användbar igen
   {
-    write("INSERT INTO premium_codes (code, plan_id, note, created_at) VALUES ('SRP-TEST-ENGANG', '1m', NULL, ?)",
-      new Date().toISOString());
+    // H3.6.98: databasen lagrar bara SHA-256 av koden.
+    const engangHash = crypto.createHash('sha256').update('SRP-TEST-ENGANG').digest('hex');
+    write('INSERT INTO premium_codes (code_hash, plan_id, note, created_at) VALUES (?, \'1m\', NULL, ?)',
+      engangHash, new Date().toISOString());
     const first = await newAccount('Kod A');
     const redeemed = await first.api.post('/api/subscription/redeem', { code: 'SRP-TEST-ENGANG' });
     check('koden kan lösas in', redeemed.status === 200, redeemed.text);
     const deleted = await deleteAccount(first);
     check('konto med inlöst kod kan raderas', deleted.status === 200, deleted.text);
     check('koden är fortfarande markerad som använd',
-      Boolean(one("SELECT used_at FROM premium_codes WHERE code = 'SRP-TEST-ENGANG'")?.used_at));
+      Boolean(one('SELECT used_at FROM premium_codes WHERE code_hash = ?', engangHash)?.used_at));
 
     const second = await newAccount('Kod B');
     const again = await second.api.post('/api/subscription/redeem', { code: 'SRP-TEST-ENGANG' });

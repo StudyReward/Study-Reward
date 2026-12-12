@@ -15,6 +15,9 @@
 // IP-literal. Klientens egna, påhittade värden hamnar därför aldrig i nyckeln.
 import { isIP } from 'node:net';
 import { db } from './db.mjs';
+// H3.7.00: all IPv6-normalisering ligger i en gemensam modul, så rate-limit
+// och AI-kvoten aldrig kan svara olika för samma adress.
+import { ipv6Prefix64, mappedIpv4Of } from './ip-key.mjs';
 
 const buckets = new Map();
 const MAX_KEYS = 5000;
@@ -288,21 +291,47 @@ function normalizeIp(value) {
 
 /**
  * Klientens IP. X-Forwarded-For läses bara när proxykedjan är betrodd, och då
- * från den position som den betrodda proxyn själv har skrivit. CF-Connecting-IP
- * används bara när den uttryckligen är påslagen (TRUST_CF_CONNECTING_IP=1),
- * eftersom headern annars kan sättas av vem som helst.
+ * från den position som den betrodda proxyn själv har skrivit.
+ *
+ * CF-Connecting-IP används aldrig som källa: headern kan sättas av vem som
+ * helst och socket-adressen kan inte verifieras mot Cloudflares nät utan en
+ * aktuell CIDR-lista. Stödet togs bort i H3.6.68; Cloudflare skickar även
+ * X-Forwarded-For, som läses från höger enligt TRUST_PROXY_HOPS. Att sätta
+ * TRUST_CF_CONNECTING_IP=1 i produktion avvisas därför vid uppstart.
  */
 export function clientIp(req) {
   const hops = trustProxyHops();
   if (hops > 0) {
-    if (String(process.env.TRUST_CF_CONNECTING_IP ?? '').trim() === '1') {
-      const cloudflare = normalizeIp(req?.headers?.['cf-connecting-ip']);
-      if (cloudflare) return cloudflare;
-    }
     const forwarded = normalizeIp(forwardedValue(req, 'x-forwarded-for', hops));
     if (forwarded) return forwarded;
   }
   return normalizeIp(req?.socket?.remoteAddress) || 'unknown';
+}
+
+/**
+ * Stabil nyckel för en klientadress i räknare (H3.6.98).
+ *
+ * `clientIp()` returnerar adressen som den kom in. För en räknare räcker det
+ * inte: en angripare som äger ett IPv6-/64 kan byta adress för varje försök och
+ * därmed få en ny kvot varje gång. Samma modell används i ai-ip-quota och
+ * premium-code-quota:
+ *   - IPv4-mappad IPv6 (::ffff:203.0.113.7) räknas som 203.0.113.7. Utan det
+ *     fick alla sådana klienter en egen bucket, skild från ren IPv4.
+ *   - IPv6 räknas per /64, den minsta tilldelning en abonnent normalt får.
+ *   - IPv4 och okänd adress lämnas oförändrade.
+ *
+ * Nyckeln används bara för räknare. Loggar och granskningsrader behåller den
+ * exakta adressen från clientIp().
+ */
+export function clientIpKey(value) {
+  const ip = String(value ?? '').trim();
+  if (!ip) return 'unknown';
+  // H3.7.00: mappning och /64-prefix kommer från server/ip-key.mjs, samma
+  // funktioner som aiIpBucket använder.
+  const mapped = mappedIpv4Of(ip);
+  if (mapped) return mapped;
+  if (isIP(ip) !== 6) return ip;
+  return ipv6Prefix64(ip) ?? ip;
 }
 
 /** Protokollet som den betrodda proxyn anger, eller null. */

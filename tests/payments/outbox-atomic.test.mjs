@@ -104,7 +104,7 @@ process.env.OUTBOX_RETRY_BASE_MS = '1';
 const { db } = await import('../../server/db.mjs');
 const {
   activate, pauseSubscription, resumeSubscription, revokeSubscription,
-  createPremiumCode, redeemPremiumCode, confirmCheckout,
+  createPremiumCode, redeemPremiumCode, premiumCodeHash, confirmCheckout,
 } = await import('../../server/plans.mjs');
 
 const count = (sql, ...params) => db.prepare(sql).get(...params).n;
@@ -178,20 +178,22 @@ try {
 
   // ------------------------- 6. Premium-kod: kod och period är atomiska
   const code = createPremiumCode('1m');
+  // H3.6.98: koden finns bara som hash i databasen.
+  const codeHash = premiumCodeHash(code);
   clearOutbox();
   blockOutbox();
   expectThrow('inlösen kastar när outbox-raden inte kan skrivas', () => redeemPremiumCode(userId, code));
   check('koden förblev oanvänd',
-    db.prepare('SELECT used_at FROM premium_codes WHERE code = ?').get(code)?.used_at === null);
+    db.prepare('SELECT used_at FROM premium_codes WHERE code_hash = ?').get(codeHash)?.used_at === null);
   check('ingen period skapades för koden',
-    count("SELECT COUNT(*) AS n FROM subscriptions WHERE reference = ?", `code:${code}`) === 0);
+    count("SELECT COUNT(*) AS n FROM subscriptions WHERE reference = ?", `code:${codeHash}`) === 0);
   unblockOutbox();
   const redeemed = redeemPremiumCode(userId, code);
   check('koden kan lösas in vid nytt försök', redeemed.ok === true, JSON.stringify(redeemed));
   check('koden markerades som använd',
-    Boolean(db.prepare('SELECT used_at FROM premium_codes WHERE code = ?').get(code)?.used_at));
+    Boolean(db.prepare('SELECT used_at FROM premium_codes WHERE code_hash = ?').get(codeHash)?.used_at));
   check('inlösen köade en händelse',
-    outboxFor(db.prepare('SELECT id FROM subscriptions WHERE reference = ?').get(`code:${code}`).id) === 1);
+    outboxFor(db.prepare('SELECT id FROM subscriptions WHERE reference = ?').get(`code:${codeHash}`).id) === 1);
 
   // --------------------- 7. legacy confirmCheckout (utan order-id) är atomisk
   clearOutbox();

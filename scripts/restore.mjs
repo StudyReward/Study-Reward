@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import {
   acquireLock,
+  assertBackupDirectorySafe,
   assertTar,
   checkSqliteHeader,
   createBackup,
@@ -35,8 +36,16 @@ import {
   verifyBackup,
   walkFiles,
 } from './backup-lib.mjs';
+import {
+  chmodNoFollow,
+  chownScoped,
+  inspectDataDirForOwnership,
+  parseOwnership,
+} from './restore-paths.mjs';
+import { preflightOrExit } from './ops-preflight.mjs';
+import { requiresAppStoppedConfirmation } from './restore-namespace.mjs';
 
-const USAGE = `Användning: node scripts/restore.mjs <backup-katalog> [--data-dir <katalog>] [--port <port>] --yes
+const USAGE = `Användning: node scripts/restore.mjs <backup-katalog> [--data-dir <katalog>] [--port <port>] --yes [--allow-root]
        node scripts/restore.mjs --clean-workdirs [--data-dir <katalog>] --yes
        node scripts/restore.mjs --clean-workdirs --dry-run [--data-dir <katalog>]
 
@@ -45,16 +54,46 @@ const USAGE = `Användning: node scripts/restore.mjs <backup-katalog> [--data-di
   --port <port>      porten servern använder (standard: PORT eller 3000)
   --clean-workdirs   rapporterar och städar avslutade arbetskataloger (.restore-*) i stället för att återställa
   --dry-run          visar bara vad --clean-workdirs skulle ta bort; ändrar ingenting (kräver --clean-workdirs)
-  --yes              bekräftar att live-datat får bytas ut (eller att avslutade kataloger får städas)`;
+  --yes              bekräftar att live-datat får bytas ut (eller att avslutade kataloger får städas)
+  --app-stopped      bekräftar att appen är stoppad även utanför den här processens PID-namnrymd.
+                     Krävs när jobbet körs i en container (t.ex. Docker Compose ops-profil).
+                     Utan flaggan avbryts återställningen innan något skrivs.
+  --allow-root       tillåter körning som root; ägaren sätts då till STUDYREWARD_DATA_UID:
+                     STUDYREWARD_DATA_GID (standard 1000:1000, tillåtna värden 1–4294967294).
+                     Utan flaggan avbryts en root-körning, eftersom den ger filer som container-
+                     användaren inte kan läsa (SQLITE_CANTOPEN efter en "lyckad" återställning).
+                     Ägarbytet rör bara den verifierade datakatalogen (studyreward.db, uploads/,
+                     backups/ och .restore-*). Systemkataloger, hemkataloger och länkar som pekar
+                     ut ur katalogen avvisas.`;
 
+/**
+ * Skriver felet och avslutar. Returtypen `never` gör att typkontrollen vet att
+ * inget fortsätter efter ett fel – annars hade varje värde som sätts i en try/
+ * catch-setning setts som "kanske null" efter blocket.
+ * @param {string} message
+ * @returns {never}
+ */
 const fail = (message) => {
   console.error(`FEL: ${message}`);
   process.exit(1);
 };
 
+/**
+ * Kastade värden är `unknown` under strict. Allt som kastas här är Error-instanser
+ * (fs, net, child_process eller våra egna), men typen måste smalnas av innan
+ * `.message` och `.code` läses. Samma instans returneras – inget döljs eller byts ut.
+ * @param {unknown} value
+ * @returns {Error & { code?: string }}
+ */
+function asThrown(value) {
+  if (value instanceof Error) return /** @type {Error & { code?: string }} */ (value);
+  return new Error(String(value));
+}
+
 // ------------------------------------------------------------------- argument
 const argv = process.argv.slice(2);
-const opts = { dataDir: null, port: null, yes: false, cleanWorkdirs: false, dryRun: false };
+/** @type {{ dataDir: string | null, port: number | null, yes: boolean, cleanWorkdirs: boolean, dryRun: boolean, allowRoot: boolean, appStopped: boolean }} */
+const opts = { dataDir: null, port: null, yes: false, cleanWorkdirs: false, dryRun: false, allowRoot: false, appStopped: false };
 const positional = [];
 for (let index = 0; index < argv.length; index += 1) {
   const arg = argv[index];
@@ -67,6 +106,10 @@ for (let index = 0; index < argv.length; index += 1) {
     opts.dryRun = true;
   } else if (arg === '--yes' || arg === '-y') {
     opts.yes = true;
+  } else if (arg === '--allow-root') {
+    opts.allowRoot = true;
+  } else if (arg === '--app-stopped') {
+    opts.appStopped = true;
   } else if (arg === '--data-dir') {
     opts.dataDir = argv[++index];
     if (!opts.dataDir) fail('--data-dir kräver en katalog');
@@ -74,11 +117,13 @@ for (let index = 0; index < argv.length; index += 1) {
     opts.dataDir = arg.slice('--data-dir='.length);
     if (!opts.dataDir) fail('--data-dir kräver en katalog');
   } else if (arg === '--port') {
-    opts.port = Number(argv[++index]);
-    if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) fail('--port kräver ett portnummer');
+    const port = Number(argv[++index]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) fail('--port kräver ett portnummer');
+    opts.port = port;
   } else if (arg.startsWith('--port=')) {
-    opts.port = Number(arg.slice('--port='.length));
-    if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) fail('--port kräver ett portnummer');
+    const port = Number(arg.slice('--port='.length));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) fail('--port kräver ett portnummer');
+    opts.port = port;
   } else if (arg.startsWith('-')) {
     fail(`okänt argument: ${arg}\n\n${USAGE}`);
   } else {
@@ -94,7 +139,11 @@ if (opts.cleanWorkdirs) {
   fail(USAGE);
 }
 
-const BACKUP_DIR = positional.length === 1 ? path.resolve(positional[0]) : null;
+// Städning använder inte sökvägen. En återställning har alltid exakt en
+// positionell parameter (kontrollerat ovan), så värdet är då en verklig katalog.
+/** @type {string} */
+let BACKUP_DIR = '';
+if (positional.length === 1) BACKUP_DIR = path.resolve(positional[0]);
 const DATA_DIR = path.resolve(opts.dataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const DB_PATH = path.join(DATA_DIR, 'studyreward.db');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
@@ -110,6 +159,63 @@ if (!opts.yes && !opts.dryRun) {
   console.error('Kör om med --yes när du är säker på att backupkatalogen är rätt:');
   console.error(`  node scripts/restore.mjs ${positional[0]} --yes`);
   process.exit(2);
+}
+
+// H3.6.89 (H-03): en återställning som körs som root skriver filer ägda av
+// root. Container kör som uid 1000 och får då SQLITE_CANTOPEN – en
+// "lyckad" återställning som ändå inte går att starta. Därför avbryts en
+// root-körning om inte --allow-root är uttryckligen satt; då sätts ägaren
+// till DATA_UID:DATA_GID efter bytet. I drift körs återställningen i stället
+// i backup-containern (uid 1000), se docs/hosting-setup.md §7.
+// H3.6.90: ägaren måste vara ett riktigt, numeriskt id. Tomt, negativt, 0
+// (root), flyttal och för stora värden avvisas innan något rörs – annars skulle
+// chown kunna tolka värdet som en flagga eller återskapa root-ägda filer.
+let DATA_UID;
+let DATA_GID;
+try {
+  DATA_UID = parseOwnership('STUDYREWARD_DATA_UID', process.env.STUDYREWARD_DATA_UID, 1000);
+  DATA_GID = parseOwnership('STUDYREWARD_DATA_GID', process.env.STUDYREWARD_DATA_GID, 1000);
+} catch (caught) {
+  const error = asThrown(caught);
+  fail(`${error.message}. Ingenting har ändrats.`);
+}
+const runningAsRoot = process.getuid?.() === 0;
+if (runningAsRoot && !opts.allowRoot) {
+  fail([
+    'vägrar köra som root. En root-körning lämnar databasen och uppladdningarna',
+    'ägda av root, och containern (uid 1000) kan då inte öppna dem.',
+    '',
+    'Kör återställningen som datans ägare i stället, t.ex. i backup-containern:',
+    '  docker compose --profile ops run --rm --no-deps backup \\',
+    '    node scripts/restore.mjs /var/lib/studyreward/backups/<clean-...> \\',
+    '    --data-dir /var/lib/studyreward --yes',
+    '',
+    'Om du verkligen måste köra som root: lägg till --allow-root. Då sätts',
+    `ägaren till ${DATA_UID}:${DATA_GID} efter bytet. Ingenting har ändrats.`,
+  ].join('\n'));
+}
+
+// H3.6.90: en root-körning med --allow-root får bara äga om en verifierad
+// StudyReward-datakatalog. Kontrollen görs redan här, före lås och kontroll av
+// servern, så att t.ex. --data-dir /etc eller en länk dit avvisas utan att
+// något skrivs.
+if (runningAsRoot && !opts.cleanWorkdirs && !opts.dryRun) {
+  try {
+    const owned = inspectDataDirForOwnership(DATA_DIR, { appDir: process.cwd() });
+    console.log(`Datakatalog för ägarbyte: ${owned} (chown begränsas hit).`);
+  } catch (caught) {
+    const error = asThrown(caught);
+    fail(`${error.message}\nIngenting har ändrats.`);
+  }
+}
+
+function inContainer() {
+  if (fs.existsSync('/.dockerenv')) return true;
+  try {
+    return /docker|containerd|kubepods/.test(fs.readFileSync('/proc/self/cgroup', 'utf8'));
+  } catch {
+    return false;
+  }
 }
 
 const timestamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('.', '');
@@ -247,7 +353,8 @@ function handleFinishedWorkdir(workDir, journal) {
   console.log(`Databasen saknas. Journalen i ${workDir} (${journal.phase}) har en kopia att lägga tillbaka.`);
   try {
     performRollback(workDir, journal.applied || {});
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     fail(`kunde inte lägga tillbaka databasen från ${workDir}: ${error.message}. Använd pre-restore-backupen: ${journal.snapshot ?? '(okänd)'}`);
   }
   const problems = checkJournalState(journal);
@@ -267,6 +374,13 @@ function recoverInterruptedRestores() {
   for (const name of fs.readdirSync(DATA_DIR)) {
     if (!name.startsWith('.restore-')) continue;
     const workDir = path.join(DATA_DIR, name);
+    let workStat;
+    try { workStat = fs.lstatSync(workDir); } catch { continue; }
+    // En länk kan peka på levande data någon annanstans. Rör den inte.
+    if (workStat.isSymbolicLink()) {
+      fail(`hittar en arbetskatalog som är en symbolisk länk: ${workDir}. Granska och ta bort den manuellt innan du fortsätter – ingenting har ändrats.`);
+    }
+    if (!workStat.isDirectory()) continue;
     const journalFile = path.join(workDir, 'journal.json');
 
     // Journalen skrivs före varje ändring av live-data. Saknas den är katalogen
@@ -297,7 +411,8 @@ function recoverInterruptedRestores() {
     console.log('  Rullar tillbaka till datat som gällde före den avbrutna körningen...');
     try {
       performRollback(workDir, journal.applied || {});
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       fail(`rollbacken av ${workDir} misslyckades: ${error.message}. Live-datat kan vara ofullständigt. Använd pre-restore-backupen ${journal.snapshot ?? '(okänd)'} och granska katalogen manuellt.`);
     }
 
@@ -307,11 +422,13 @@ function recoverInterruptedRestores() {
     if (remaining.length) {
       fail(`rollbacken kunde inte verifieras: ${remaining.join('; ')}. Live-datat kan vara ofullständigt. Använd pre-restore-backupen: ${journal.snapshot ?? '(ingen sådan finns)'}. Journalen lämnas orörd så att nästa körning kan försöka igen.`);
     }
+    /** @type {string | null} */
     let journalProblem = null;
     try {
       const { phase: _phase, applied: _applied, pid: _pid, updatedAt: _updatedAt, ...context } = journal;
       writeJournal(workDir, 'rolled-back', journal.applied || {}, { ...context, recoveredAt: new Date().toISOString() });
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       journalProblem = error.message;
     }
     if (journal.beforeDbHash || journal.beforeUploadsDigest) {
@@ -406,7 +523,8 @@ function workdirPayloadProblem(workDir, journal, scratchDir) {
     let same;
     try {
       same = vacuumDigest(previousDb, scratchDir) === sha256File(snapshotDb);
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       return `kunde inte jämföra databasen med backupen (${error.message})`;
     }
     if (!same) return 'previous/-databasen motsvarar inte innehållet i pre-restore-backupen';
@@ -421,7 +539,8 @@ function workdirPayloadProblem(workDir, journal, scratchDir) {
     const extracted = fs.mkdtempSync(path.join(scratchDir, 'uploads-'));
     try {
       execFileSync('tar', ['-xzf', archive, '-C', extracted], { stdio: 'pipe' });
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       return `kunde inte packa upp backupens uppladdningar (${error.message})`;
     }
     if (contentSignature(path.join(extracted, 'uploads')) !== contentSignature(previousUploads)) {
@@ -461,7 +580,8 @@ async function cleanWorkdirs({ dryRun = false } = {}) {
   let scratch;
   try {
     scratch = makeTempDir('studyreward-clean-');
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     fail(`kunde inte skapa en tillfällig katalog under ${os.tmpdir()} (${error.message}). Städningen avbröts innan något raderades.`);
   }
   let removed = 0;
@@ -552,23 +672,31 @@ function assertPortFree(port) {
   const attempt = (host) => new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
-    server.once('error', (error) => {
+    server.once('error', (caught) => {
+      const error = asThrown(caught);
       if (error.code === 'EADDRINUSE') {
         reject(new Error(`något lyssnar redan på port ${port} – stoppa servern (eller ange rätt port med --port) innan återställningen`));
-      } else if (['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code)) {
-        resolve();
+      } else if (['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code ?? '')) {
+        resolve(undefined);
       } else {
         reject(new Error(`kunde inte kontrollera port ${port}: ${error.message}`));
       }
     });
-    server.listen({ host, port, exclusive: true }, () => server.close(() => resolve()));
+    server.listen({ host, port, exclusive: true }, () => server.close(() => resolve(undefined)));
   });
   return attempt('0.0.0.0').then(() => attempt('::'));
 }
 
 function findOpenDatabaseHandles(paths) {
   if (!fs.existsSync('/proc')) return null;
-  const wanted = new Set(paths.map((file) => path.resolve(file)));
+  // Jämför både den angivna sökvägen och dess verkliga sökväg: /proc länkar
+  // alltid till det upplösta målet, så en datakatalog som nås via en symbolisk
+  // länk skulle annars aldrig matcha och en körande server missas.
+  const wanted = new Set();
+  for (const file of paths) {
+    wanted.add(path.resolve(file));
+    try { wanted.add(fs.realpathSync(file)); } catch { /* filen finns inte */ }
+  }
   const found = [];
   for (const pid of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
@@ -586,7 +714,11 @@ function findOpenDatabaseHandles(paths) {
 
 function checkPidFile() {
   const pidFile = path.join(DATA_DIR, 'server.pid');
-  if (!fs.existsSync(pidFile)) return;
+  // H3.6.91: bara en liten vanlig fil får läsas. En länk eller en enhet
+  // (t.ex. /dev/zero) skulle annars kunna få readFileSync att läsa oändligt.
+  let stat;
+  try { stat = fs.lstatSync(pidFile); } catch { return; }
+  if (!stat.isFile() || stat.size > 64) return;
   const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (!fs.existsSync(`/proc/${pid}`)) {
@@ -601,7 +733,7 @@ function checkPidFile() {
 }
 
 async function assertServerStopped() {
-  const handles = findOpenDatabaseHandles([DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]);
+  const handles = findOpenDatabaseHandles([DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`, `${DB_PATH}-journal`]);
   if (handles === null) {
     console.log('  VARNING: /proc saknas – kunde inte kontrollera öppna filhandtag; förlitar mig på portkontrollen.');
   } else if (handles.length) {
@@ -613,23 +745,70 @@ async function assertServerStopped() {
 }
 
 // ------------------------------------------------------------------ behörigheter
+// Verklig sökväg för den datakatalog som ägarbytet fick röra, fastställd före
+// bytet. Används för att upptäcka att katalogen bytt mål under körningen.
+/** @type {string | null} */
+let ownershipRoot = null;
+
 function applyPermissions() {
+  // H3.6.90: chmod/chown sker bara i den verifierade datakatalogen. Den
+  // verkliga sökvägen löses upp (en länk får inte leda ut ur katalogen eller
+  // till en systemkatalog) och måste vara samma som före bytet. De strikta
+  // målreglerna gäller root-körningar; en vanlig användare kan bara ändra
+  // sina egna filer och får därför återställa t.ex. under sin hemkatalog.
+  const dataRoot = runningAsRoot
+    ? inspectDataDirForOwnership(DATA_DIR, { appDir: process.cwd() })
+    : fs.realpathSync(DATA_DIR);
+  if (ownershipRoot && ownershipRoot !== dataRoot) {
+    throw new Error(`datakatalogen bytte verklig sökväg under återställningen (${ownershipRoot} → ${dataRoot})`);
+  }
+  const dbFile = path.join(dataRoot, 'studyreward.db');
+  /** @type {import('node:fs').Stats | null} */
+  let dbStat = null;
+  try { dbStat = fs.lstatSync(dbFile); } catch { /* rapporteras nedan */ }
+  if (!dbStat || !dbStat.isFile()) {
+    throw new Error(`vägrar ändra ägare: ${dataRoot} innehåller ingen vanlig studyreward.db`);
+  }
+
+  // chmod via O_NOFOLLOW (H3.6.91): en länk som byts in mellan kontrollen och
+  // ändringen kan inte leda till att en fil utanför datakatalogen ändras.
   const tighten = (target) => {
     if (!fs.existsSync(target)) return;
     const stat = fs.lstatSync(target);
     if (stat.isSymbolicLink()) return;
     if (stat.isDirectory()) {
-      fs.chmodSync(target, 0o700);
+      chmodNoFollow(target, 0o700, { directory: true });
       for (const entry of fs.readdirSync(target)) tighten(path.join(target, entry));
-    } else {
-      fs.chmodSync(target, 0o600);
+    } else if (stat.isFile()) {
+      chmodNoFollow(target, 0o600);
     }
   };
-  fs.chmodSync(DATA_DIR, 0o700);
-  tighten(path.join(DATA_DIR, 'backups'));
-  tighten(UPLOADS_DIR);
+  chmodNoFollow(dataRoot, 0o700, { directory: true });
+  tighten(path.join(dataRoot, 'backups'));
+  tighten(path.join(dataRoot, 'uploads'));
   for (const suffix of ['', '-wal', '-shm']) {
-    try { fs.chmodSync(DB_PATH + suffix, 0o600); } catch { /* finns inte */ }
+    try { chmodNoFollow(dbFile + suffix, 0o600); } catch { /* finns inte */ }
+  }
+  // H3.6.89 (H-03): bara en root-körning kan ha lämnat fel ägare. Utan detta
+  // blir databasen oläsbar för container-användaren efter en lyckad
+  // återställning. I normal drift (uid 1000) är anropet en no-op.
+  if (runningAsRoot) {
+    if (process.getuid?.() !== 0) {
+      throw new Error('root-läget ändrades under återställningen – ägarbytet avbryts');
+    }
+    let outcome;
+    try {
+      outcome = chownScoped({ root: dataRoot, uid: DATA_UID, gid: DATA_GID });
+    } catch (caught) {
+      const error = asThrown(caught);
+      // Aldrig tyst "lyckat": kan ägaren inte sättas avbryts återställningen
+      // och rullas tillbaka av anroparen.
+      throw new Error(`kunde inte sätta ägaren ${DATA_UID}:${DATA_GID} på ${dataRoot} (${error.message}). Ägarbytet är inte genomfört – återställningen kan inte slutföras.`);
+    }
+    const skipped = outcome.skippedNotAllowed.length
+      ? `; lämnade ${outcome.skippedNotAllowed.length} post(er) orörda (${outcome.skippedNotAllowed.join(', ')})`
+      : '';
+    console.log(`  Ägare satt till ${DATA_UID}:${DATA_GID} i ${dataRoot} (${outcome.directories} kataloger, ${outcome.files} filer, ${outcome.skippedSymlinks} länk(ar) hoppades över${skipped}).`);
   }
 }
 
@@ -654,8 +833,14 @@ async function run() {
   if (BACKUP_DIR) console.log(`Backup: ${BACKUP_DIR}`);
   console.log(`Data:   ${DATA_DIR}`);
   if (!opts.cleanWorkdirs) console.log(`Port:   ${PORT}`);
-  if (process.getuid?.() === 0) {
-    console.log('VARNING: du kör som root. Kör hellre som användaren som äger data/, annars kan filägaren bli fel.');
+  if (runningAsRoot) {
+    console.log(`OBS: du kör som root med --allow-root. Ägaren sätts till ${DATA_UID}:${DATA_GID} efter bytet, bara i den verifierade datakatalogen.`);
+  }
+  // Containrar har egen PID- och nätverksnamnrymd. Port- och filhandtags-
+  // kontrollerna ser då inte app-containern, så en återställning inifrån
+  // backup-containern kräver att app-containern stoppas först.
+  if (inContainer() && !opts.cleanWorkdirs) {
+    console.log('OBS: körs i en container. Kontrollen av port och öppna filhandtag gäller bara den här namnrymden – stoppa app-containern (docker compose stop app) innan du återställer.');
   }
 
   // Dry-run är helt skrivskyddat: inget lås, ingen serverkontroll och inga
@@ -665,7 +850,8 @@ async function run() {
     console.log('\nDry-run: visar bara vad som skulle städas. Ingenting ändras – inget lås tas och inga filer skrivs i datakatalogen.');
     try {
       assertTar();
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       fail(error.message);
     }
     await cleanWorkdirs({ dryRun: true });
@@ -674,8 +860,35 @@ async function run() {
 
   try {
     assertTar();
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     fail(error.message);
+  }
+
+  // H3.7.03: förkontrollen ligger före låset och före recoverInterruptedRestores,
+  // eftersom återställningen av en avbruten körning redan den skriver i
+  // datakatalogen. Annars kunde en full disk eller ett för litet tmpfs stoppa
+  // jobbet först efter att filer hade flyttats.
+  if (!opts.cleanWorkdirs) {
+    preflightOrExit({ operation: 'restore', dataDir: DATA_DIR, backupDir: BACKUP_DIR });
+    // H3.7.04: i en container ser pid- och portkontrollerna bara containern.
+    // Då måste operatören uttryckligen bekräfta att appen på värden är stoppad.
+    // Kontrollen ligger före låset och före recovery, alltså före varje skrivning.
+    if (requiresAppStoppedConfirmation() && !opts.appStopped) {
+      fail('återställningen körs i en isolerad PID-namnrymd (container), så kontrollen av öppen databas och port kan inte se appen på värden. Stoppa appen och kör om med --app-stopped. Ingenting har ändrats.');
+    }
+    if (requiresAppStoppedConfirmation()) {
+      // H3.7.06: strukturerad rad i driftloggen. Inga tokens, lösenord eller
+      // personuppgifter skrivs; bara vad operatören bekräftade och när.
+      console.log(JSON.stringify({
+        event: 'restore_app_stopped_confirmed',
+        at: new Date().toISOString(),
+        pid: process.pid,
+        namespace: 'isolated',
+        confirmation: '--app-stopped',
+      }));
+      console.log('  Operatören har bekräftat att appen är stoppad (--app-stopped).');
+    }
   }
 
   // Låset tas innan något rörs, så att två körningar aldrig kan byta ut data
@@ -683,7 +896,8 @@ async function run() {
   let lock;
   try {
     lock = acquireLock(DATA_DIR, opts.cleanWorkdirs ? 'städning av arbetskataloger' : 'återställning');
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     fail(error.message);
   }
 
@@ -702,7 +916,25 @@ async function run() {
   await assertServerStopped();
   console.log('  Servern är stoppad (porten är ledig och databasen är inte öppen).');
 
+  // H3.7.01: verifieringen och uppackningen sker i /tmp, som i containern är
+  // tmpfs och räknas mot cgroupens minnestak. Förkontrollen kördes ovan, före
+  // låset och före recovery, så ett för litet tmpfs eller för lite ledigt
+  // minne avbryter innan något packas upp eller skrivs.
   console.log('\n2. Verifierar backupen...');
+  // H3.6.98 (granskning): samma behörighetskrav som `backup.mjs --verify`.
+  // verifyBackup varnar bara för 0770/0755; en återställning får inte godta
+  // en backupkatalog som grupp eller andra kan skriva i. Annars kunde en
+  // gruppmedlem byta ut databas, arkiv och SHA256SUMS tillsammans.
+  // Ägaren jämförs med datakatalogens ägare, inte med processens uid. I drift
+  // kör båda som uid 1000; med `--allow-root` kan en root-process återställa
+  // en backup som uid 1000 skapade utan att ägarfelet slår till i onödan.
+  // Behörighetskravet (0600/0700) gäller oavsett.
+  try {
+    assertBackupDirectorySafe(BACKUP_DIR, { expectedUid: fs.lstatSync(DATA_DIR).uid });
+  } catch (caught) {
+    const error = asThrown(caught);
+    fail(error.message);
+  }
   const verification = verifyBackup(BACKUP_DIR);
   if (verification.counts.users !== undefined && verification.counts.users !== null) {
     console.log(`  databas: användare=${verification.counts.users}, profiler=${verification.counts.profiles}, sessioner=${verification.counts.sessions}, quizförsök=${verification.counts.quiz_attempts}, poängrader=${verification.counts.points_ledger}, uppladdningar=${verification.counts.uploads}`);
@@ -714,29 +946,44 @@ async function run() {
   console.log('  Backupen är komplett och verifierad.');
 
   console.log('\n3. Tar en pre-restore-backup av nuvarande data...');
+  /** @type {null | ReturnType<typeof createBackup> | ReturnType<typeof createUploadsSnapshot>} */
   let snapshot = null;
   if (fs.existsSync(DB_PATH)) {
     try {
-      snapshot = createBackup({ dataDir: DATA_DIR, prefix: 'pre-restore', keep: 999 });
-    } catch (error) {
+      snapshot = createBackup({
+        dataDir: DATA_DIR,
+        prefix: 'pre-restore',
+        keep: 999,
+        // Samma ägare som datakatalogen: en root-process med --allow-root ska
+        // kunna ta sin egen pre-restore-backup i en uid 1000-katalog.
+        expectedUid: fs.lstatSync(DATA_DIR).uid,
+      });
+    } catch (caught) {
+      const error = asThrown(caught);
       fail(`kunde inte säkerhetskopiera nuvarande data innan återställningen: ${error.message}`);
     }
-    const snapshotCheck = verifyBackup(snapshot.dir);
+    // fail() avslutar processen, men typkontrollen ser inte det genom try/catch.
+    // Casten är därför alltid sann när raden nås och ändrar inget värde.
+    const preRestore = /** @type {ReturnType<typeof createBackup>} */ (snapshot);
+    const snapshotCheck = verifyBackup(preRestore.dir);
     if (!snapshotCheck.ok) {
       fail(`pre-restore-backupen kunde inte verifieras (${snapshotCheck.problems.join('; ')}). Ingenting har ändrats.`);
     }
-    console.log(`  Pre-restore-backup: ${snapshot.dir}`);
-    console.log(`  (${snapshot.counts.users} användare, ${snapshot.counts.uploads} uppladdningar, ${snapshot.sourceUploads} filer)`);
+    console.log(`  Pre-restore-backup: ${preRestore.dir}`);
+    console.log(`  (${preRestore.counts.users} användare, ${preRestore.counts.uploads} uppladdningar, ${preRestore.sourceUploads} filer)`);
   } else if (fs.existsSync(UPLOADS_DIR)) {
     // Databasen saknas men uppladdningarna finns. De måste säkras innan bytet,
     // annars skulle de försvinna med arbetskatalogen vid en lyckad återställning.
     try {
       snapshot = createUploadsSnapshot({ dataDir: DATA_DIR });
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       fail(`databasen saknas och uppladdningarna kunde inte säkerhetskopieras (${error.message}). Ingenting har ändrats.`);
     }
+    // Samma skäl som ovan: fail() har redan avslutat om snapshot saknas.
+    const uploadsSnapshot = /** @type {ReturnType<typeof createUploadsSnapshot>} */ (snapshot);
     console.log('  Databasen saknas. Uppladdningarna har sparats och verifierats separat:');
-    console.log(`  ${snapshot.dir} (${snapshot.files} filer, ${snapshot.bytes} byte)`);
+    console.log(`  ${uploadsSnapshot.dir} (${uploadsSnapshot.files} filer, ${uploadsSnapshot.bytes} byte)`);
   } else {
     console.log('  Ingen befintlig databas eller uppladdningskatalog hittades – det finns inget att säkerhetskopiera.');
   }
@@ -748,6 +995,14 @@ async function run() {
 
   console.log('\n4. Förbereder databas och uppladdningar i en privat arbetskatalog...');
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  if (runningAsRoot) {
+    try {
+      ownershipRoot = inspectDataDirForOwnership(DATA_DIR, { appDir: process.cwd() });
+    } catch (caught) {
+      const error = asThrown(caught);
+      fail(`${error.message}\nIngenting har ändrats.`);
+    }
+  }
   const workDir = path.join(DATA_DIR, `.restore-${timestamp()}`);
   const staging = path.join(workDir, 'staging');
   const previous = path.join(workDir, 'previous');
@@ -772,6 +1027,7 @@ async function run() {
   journal('staging');
   const stagedDb = path.join(staging, 'studyreward.db');
   const stagedUploads = path.join(staging, 'uploads');
+  /** @type {null | ReturnType<typeof treeSignature>} */
   let signatureBefore = null;
   let finished = false;
   let committed = false;
@@ -792,16 +1048,19 @@ async function run() {
     console.error('Rullar tillbaka till datat som gällde före återställningen...');
     try {
       performRollback(workDir, applied);
-    } catch (rollbackError) {
+    } catch (caught) {
+      const rollbackError = asThrown(caught);
       console.error(`  KUNDE INTE RULLA TILLBAKA AUTOMATISKT: ${rollbackError.message}`);
       console.error(`  Live-datat kan vara ofullständigt. Använd pre-restore-backupen: ${snapshot?.dir ?? '(ingen sådan skapades)'}`);
       process.exit(1);
     }
     // Journalen skrivs separat: ett fel här betyder inte att rollbacken misslyckades.
+    /** @type {string | null} */
     let journalProblem = null;
     try {
       writeJournal(workDir, 'rolled-back', applied, { ...journalContext });
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       journalProblem = error.message;
     }
     const problems = checkJournalState({ ...journalContext, applied });
@@ -943,7 +1202,8 @@ async function run() {
     try {
       fs.rmSync(workDir, { recursive: true, force: true });
       fsyncDir(DATA_DIR);
-    } catch (cleanupError) {
+    } catch (caught) {
+      const cleanupError = asThrown(caught);
       console.log(`  VARNING: kunde inte ta bort arbetskatalogen ${workDir}: ${cleanupError.message}`);
       console.log('  Återställningen är ändå genomförd och verifierad. Katalogen kan tas bort manuellt.');
     }
@@ -957,7 +1217,8 @@ async function run() {
     console.log('\nNästa steg:');
     console.log('  node scripts/verify-token-storage.mjs');
     console.log('  npm start');
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     rollbackAndExit('återställningen misslyckades', error);
   }
 }

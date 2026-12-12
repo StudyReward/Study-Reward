@@ -269,7 +269,12 @@ try {
   const generated = await parent.post('/api/study-plan', { goal: 'A-MÅL', minutesPerDay: 30, daysPerWeek: 5 });
   check('barnet kan skapa en egen studieplan', generated.status === 201, generated.text);
   const planPrompt = JSON.stringify(aiRequests.at(-1) ?? {});
-  check('studieplanens AI-prompt använder barnets namn', planPrompt.includes('Alva') && !planPrompt.includes('Förälder Ett'), planPrompt);
+  // H3.6.97 (§6): namnet skickas inte längre till AI-leverantören. Årskursen
+  // behövs för anpassningen och finns kvar.
+  check('studieplanens AI-prompt använder barnets årskurs men inte namnet',
+    planPrompt.includes('årskurs') || planPrompt.includes('arskurs')
+    ? !planPrompt.includes('Alva') && !planPrompt.includes('Förälder Ett')
+    : false, planPrompt);
   check('studieplanen sparas på barnet', row("SELECT goal FROM study_plans WHERE learner_kind = 'child' AND learner_id = ? ORDER BY updated_at DESC LIMIT 1", childA.id)?.goal === 'A-MÅL');
   check('förälderns studieplan ändras inte', row("SELECT plan FROM study_plans WHERE learner_kind = 'user' AND learner_id = ?", parentId)?.plan === parentBefore.planText);
 

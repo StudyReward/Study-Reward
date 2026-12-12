@@ -1,0 +1,45 @@
+{
+  // H3.6.98: typkontrollen täcker nu hela serverkoden, innehållsträdet och de
+  // säkerhetskritiska skripten (backup, restore, premiummigrering).
+  //
+  // H3.6.97 täckte bara tre små moduler. Det var för smalt: fel i anropen
+  // mellan server/index.mjs och plans/db/auth upptäcktes inte. Katalogen
+  // `server/**` och `content/**` ingår därför, eftersom db.mjs importerar
+  // innehållsträdet och en kontroll av databasmodulen annars läser in det ändå.
+  //
+  // Medvetet utanför kvarstår:
+  //   - public/**          webbläsarkod som körs i en annan miljö (DOM) och som
+  //                        `npm run check` redan syntaxkontrollerar.
+  //   - tests/**           testkod, inte produktionskod. Testerna körs i stället.
+  //   - scripts/** övriga  engångsverktyg och valideringsskript. De saknar
+  //                        importer till produktionen; deras beteende prövas av
+  //                        `npm run check` och respektive test.
+  //   - deploy/**, docs/** inte JavaScript.
+  //
+  // `noImplicitAny` är avstängt: kontrollen ska hitta felaktiga anrop och
+  // egenskaper i befintlig JavaScript, inte kräva typannoteringar överallt.
+  // `strictNullChecks` och övriga strict-flaggor är på.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noImplicitAny": false,
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "changelint.config.ts",
+    "server/**/*.mjs",
+    "content/**/*.mjs",
+    "scripts/backup.mjs",
+    "scripts/backup-lib.mjs",
+    "scripts/backup-permissions.mjs",
+    "scripts/restore.mjs",
+    "scripts/restore-paths.mjs",
+    "scripts/migrate-premium-codes.mjs"
+  ]
+}

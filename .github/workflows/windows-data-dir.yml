@@ -1,9 +1,13 @@
 # Windows-kontroll av DATA_DIR-skyddet (H3.6.18).
 #
-# Projektets vanliga CI kör på IonRift-runners (Ubuntu). Det här jobbet finns
-# bara för de kontroller som kräver ett riktigt Windows-filsystem: drive
-# letters, UNC-sökvägar, skiftlägesokänslighet, symlänkar, junctions, hårdlänkar
-# och STUDYREWARD_ALLOW_SHARED_DATA_DIR tillsammans med NODE_ENV=test.
+# Projektets vanliga CI kör på Ubuntu och macOS. Det här jobbet finns bara för
+# de kontroller som kräver ett riktigt Windows-filsystem: drive letters,
+# UNC-sökvägar, skiftlägesokänslighet, symlänkar, junctions, hårdlänkar och
+# STUDYREWARD_ALLOW_SHARED_DATA_DIR tillsammans med NODE_ENV=test.
+#
+# H3.6.97: runner-etiketten är pinnad till windows-2022 i stället för
+# windows-latest, och Node till en exakt 24.x-version, så att en ny Windows- eller
+# Node-version inte ändrar resultatet utan att någon har valt det.
 #
 # Jobbet är avsiktligt smalt: det kör bara filidentitets- och
 # datakatalogstesterna, inte hela testsviten. Det använder inga hemligheter och
@@ -25,14 +29,14 @@ concurrency:
 jobs:
   windows:
     name: Windows path och filidentitet
-    runs-on: windows-latest
+    runs-on: windows-2022
     env:
       NODE_ENV: test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version: 24.22.1
           cache: npm
       - run: npm ci
       - name: Windows-semantik för DATA_DIR

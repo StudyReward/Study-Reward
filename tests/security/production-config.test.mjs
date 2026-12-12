@@ -79,8 +79,10 @@ async function login(base, email, headers = {}) {
   return response;
 }
 
+// H3.7.02: över HTTPS sätts __Host-sr_session, över http sr_session. Testet
+// bryr sig om attributen (Secure, SameSite), inte om namnet.
 const sessionCookieOf = (response) =>
-  response.headers.getSetCookie?.().find((line) => line.startsWith('sr_session=')) ?? '';
+  response.headers.getSetCookie?.().find((line) => /^(__Host-)?sr_session=/.test(line)) ?? '';
 
 /**
  * Skapar ett färdigt verifierat konto direkt i serverns databas. Registrering
@@ -231,6 +233,14 @@ try {
     });
     check('TRUST_PROXY_HOPS=0 stoppar starten', badHops.status === 1,
       `status ${badHops.status}: ${String(badHops.stderr).slice(-300)}`);
+
+    const cfTrust = await startAttempt('cf-connector', {
+      ...VALID_PROD, TRUST_CF_CONNECTING_IP: '1',
+    });
+    check('TRUST_CF_CONNECTING_IP=1 stoppar starten', cfTrust.status === 1,
+      `status ${cfTrust.status}: ${String(cfTrust.stderr).slice(-300)}`);
+    check('felet förklarar att CF-headern inte kan verifieras', /TRUST_CF_CONNECTING_IP/.test(String(cfTrust.stderr)),
+      String(cfTrust.stderr).slice(-300));
   }
 
   {
@@ -261,6 +271,34 @@ try {
       `status ${reconUnknown.status}: ${String(reconUnknown.stderr).slice(-300)}`);
   }
 
+  // --- Stripe-nyckelns läge (H3.6.94) ------------------------------------
+  // Startkontrollen ska avvisa både sk_test_ och rk_test_. Med
+  // ALLOW_STRIPE_TEST_KEY=1 ska nyckeln släppas förbi; då faller starten i
+  // stället på nästa krav (e-postkonfigurationen), vilket bevisar att
+  // Stripe-spärren inte utlöstes.
+  {
+    const skTest = await startAttempt('stripe-sk-test', { ...VALID_PROD, STRIPE_SECRET_KEY: 'sk_test_hemlig' });
+    check('en sk_test_-nyckel stoppar starten i produktion',
+      skTest.status === 1 && /testnyckel/.test(String(skTest.stderr)),
+      `status ${skTest.status}: ${String(skTest.stderr).slice(-300)}`);
+
+    const rkTest = await startAttempt('stripe-rk-test', { ...VALID_PROD, STRIPE_SECRET_KEY: 'rk_test_hemlig' });
+    check('en rk_test_-nyckel stoppar starten i produktion',
+      rkTest.status === 1 && /testnyckel/.test(String(rkTest.stderr)),
+      `status ${rkTest.status}: ${String(rkTest.stderr).slice(-300)}`);
+
+    const allowed = await startAttempt('stripe-test-tillaten', {
+      ...VALID_PROD,
+      STRIPE_SECRET_KEY: 'sk_test_hemlig',
+      ALLOW_STRIPE_TEST_KEY: '1',
+      RESEND_API_KEY: undefined,
+      MAIL_FROM: undefined,
+    });
+    check('ALLOW_STRIPE_TEST_KEY=1 släpper förbi testnyckeln',
+      allowed.status === 1 && !/testnyckel/.test(String(allowed.stderr)) && /RESEND_API_KEY/.test(String(allowed.stderr)),
+      `status ${allowed.status}: ${String(allowed.stderr).slice(-300)}`);
+  }
+
   // --- Giltig produktionskonfiguration: Secure-cookie och HSTS -----------
   {
     const server = await startServer({ label: 'prodgiltig', env: { ...VALID_PROD } });
@@ -273,6 +311,12 @@ try {
       const loggedIn = await login(server.base, email);
       const cookie = sessionCookieOf(loggedIn);
       check('inloggning fungerar i produktion', loggedIn.status === 200, String(loggedIn.status));
+      // H3.7.03: produktionssvaret måste sätta EXAKT __Host-namnet. Den här
+      // kontrollen hade varit omöjlig med en regex som godtar båda namnen.
+      check('produktion sätter __Host-sr_session', cookie.startsWith('__Host-sr_session='), cookie || 'ingen cookie');
+      check('produktion sätter inte det gamla namnet',
+        !(loggedIn.headers.getSetCookie?.() ?? []).some((line) => /^sr_session=/.test(line)),
+        (loggedIn.headers.getSetCookie?.() ?? []).join(' | '));
       check('sessionscookien sätts med Secure', /;\s*Secure/i.test(cookie), cookie || 'ingen cookie');
       check('sessionscookien är SameSite=Lax som standard', /SameSite=Lax/i.test(cookie), cookie);
       check('sessionscookien är inte partitionerad', !/Partitioned/i.test(cookie), cookie);
@@ -304,12 +348,19 @@ try {
       const proxied = await login(server.base, email, { 'X-Forwarded-Proto': 'https' });
       const proxiedCookie = sessionCookieOf(proxied);
       check('Secure sätts när proxyn anger https', /;\s*Secure/i.test(proxiedCookie), proxiedCookie || 'ingen cookie');
+      check('https bakom proxy använder __Host-namnet',
+        proxiedCookie.startsWith('__Host-sr_session='), proxiedCookie || 'ingen cookie');
       check('HSTS sätts när proxyn anger https',
         proxied.headers.get('strict-transport-security')?.includes('max-age=') === true);
 
       const plain = await login(server.base, email);
       const plainCookie = sessionCookieOf(plain);
       check('Secure sätts inte på en okrypterad förfrågan', plainCookie && !/;\s*Secure/i.test(plainCookie), plainCookie);
+      check('http använder det gamla namnet',
+        plainCookie.startsWith('sr_session='), plainCookie || 'ingen cookie');
+      check('http sätter aldrig en __Host-kaka (webbläsaren skulle avvisa den)',
+        !(plain.headers.getSetCookie?.() ?? []).some((line) => /^__Host-sr_session=/.test(line)),
+        (plain.headers.getSetCookie?.() ?? []).join(' | '));
       check('HSTS sätts inte på en okrypterad förfrågan',
         plain.headers.get('strict-transport-security') === null);
     } finally {

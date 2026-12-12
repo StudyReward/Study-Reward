@@ -12,7 +12,12 @@ Kräver Node.js 24 eller senare (inbyggd `node:sqlite`; `unpdf` för PDF-text kr
 npm start          # http://localhost:3000
 npm run dev        # samma server med --watch
 npm run check      # syntaxkontroll + innehållsvalidering
+npm run lint       # npm run check + changelint
+npm run typecheck  # typkontroll (changelint-konfig + utvalda servermoduler)
 ```
+
+`npm run lint` kör även `changelint`, som granskar ändringen före commit. Verktyget
+kräver `CHANGELINT_API_KEY` i `.env.local` (git ignoreras); se `.env.example`.
 
 Första gången skapas `data/studyreward.db` automatiskt med tabeller och exempeldata.
 
@@ -59,7 +64,7 @@ Premium kontrolleras alltid i backend. En Free-användare kan inte låsa upp Pre
 
 ## Funktioner
 
-- **Konton och sessioner** – registrering, inloggning, utloggning, radering av konto. Lösenord hashas med scrypt och sessionen ligger i en HttpOnly-cookie (`SameSite=Lax`, `Secure` i drift). Servern accepterar ingen sessionstoken i URL, `Authorization`-header eller `localStorage`; klienten skickar cookien automatiskt och läsbar JavaScript kan aldrig läsa den.
+- **Konton och sessioner** – registrering, inloggning, utloggning, radering av konto. Lösenord hashas med scrypt (N=2^17, r=8, p=1, 16-byte salt; parametrarna står i hashen, så äldre hashar kan verifieras). Registrering, återställning och lösenordsbyte hashar asynkront innan något skrivs, och en äldre hash skrivs om automatiskt vid lyckad inloggning. Sessionen ligger i en HttpOnly-cookie (`SameSite=Lax`, `Secure` i drift). Servern accepterar ingen sessionstoken i URL, `Authorization`-header eller `localStorage`; klienten skickar cookien automatiskt och läsbar JavaScript kan aldrig läsa den.
 - **Navigering** – fast sidomeny på desktop och en fast bottenmeny med de viktigaste flikarna på mobil. Aktuell sida markeras och sidinnehållet har plats ovanför listen.
 - **Årskursval** – endast svensk grundskola, årskurs 1–9 enligt Lgr22. Årskursen väljs vid registreringen och kan ändras på kontot. Allt innehåll, alla övningar och alla quizfrågor är kopplade till vald årskurs.
 - **Studieområden** – 296 områden i årskurs 1–9. Varje område har en sexdelad standardlektion, sex övningar och ett 30-frågorsquiz. Lektionen kan läsas utan AI-coachen och anpassas efter årskursens djup.
@@ -86,6 +91,8 @@ Premium kontrolleras alltid i backend. En Free-användare kan inte låsa upp Pre
 Alla poäng skrivs till en server-side liggare med unika nycklar (`question_rewards` + `points_ledger`/`child_points_ledger`), så varken klienten eller upprepade försök kan ge dubbla poäng. Gamla poäng i liggaren finns kvar; nya poäng kommer endast från frågor.
 
 ## AI
+
+I produktion är AI-coachen **avstängd tills en leverantör är uttryckligen vald**: utan `AI_PROVIDER` och nyckel svarar `/api/chat` med `AI_NOT_CONFIGURED` i stället för att skicka elevens text till en anonym gratistjänst. Pollinations används bara när `AI_PROVIDER=pollinations` angetts medvetet (och automatiskt i utveckling/test), så inga användartexter lämnar tjänsten av misstag.
 
 AI-coachen använder i första hand **Groq Cloud** med en server-side nyckel i `GROQ_API_KEY`. Groqs gratisnivå kräver inget betalkort och använder enligt Groqs villkor inte API-input för att träna modeller. Ingen OpenAI-nyckel behövs.
 
@@ -309,13 +316,39 @@ Appen använder SQLite i WAL-läge. Den rekommenderade driftsmodellen är fortfa
 
 **Leveransen är at-least-once, inte exakt en gång.** Om leverantören har tagit emot meddelandet men processen dör innan `sent_at` hunnit skrivas, ligger raden kvar som osänd. När leasen går ut tar en annan process över den och skickar samma händelse igen. Leasen förhindrar att två processer levererar samtidigt – den kan inte avgöra om ett meddelande som skickades precis före en krasch nådde fram. Därför ska mottagaren alltid behandla händelser idempotent, med `eventId` som nyckel. Svix egen deduplicering på `eventId` minskar risken för dubbletter hos mottagaren, men är ingen garanti för exakt-en-gång-leverans. Säkerhetskopiering/återställning kräver fortfarande att servern är stoppad. Databasen väntar i upp till fem sekunder på ett lås (`busy_timeout`) i stället för att ge upp direkt; en Stripe-webhook som ändå möter ett lås svarar 500 och levereras om av Stripe, utan att någon betalning tappas eller aktiveras två gånger.
 
+### Kontrollerad avstängning
+
+Första `SIGTERM` eller `SIGINT` startar en kontrollerad avstängning (`server/shutdown.mjs`): lyssnaren stängs så att inga nya anslutningar tas emot, pågående HTTP-svar får slutföras, startade bakgrundsjobb (outbox, mutabakat) får avslutas, WAL checkpointas med `TRUNCATE` och SQLite-anslutningen stängs. Committad data ligger kvar i WAL även om processen skulle dö före checkpointen. Databasen stängs aldrig mitt i en transaktion; om en transaktion ändå skulle vara aktiv lämnas anslutningen öppen och processen avslutas med felkod.
+
+Tidsgränsen är 10 sekunder och kan sättas med `SHUTDOWN_TIMEOUT_MS` (1000–60000). Om den nås tvingas kvarvarande anslutningar bort, städningen fortsätter och processen avslutas med exit 1. **En andra `SIGTERM`/`SIGINT` avslutar processen omedelbart med exit 1** utan att vänta på databasen; det är en nödutgång, inte en garanterad stängning. `SIGKILL` och strömavbrott kan aldrig fångas – WAL gör att committad data ändå återställs vid nästa start. Under tömningen sänks serverns keep-alive till 1 ms, så en anslutning som blir ledig efter att `closeIdleConnections()` redan körts stängs direkt i stället för att ligga kvar i upp till 65 sekunder och tvinga fram tidsgränsen. Exit 0 betyder att stängningen och checkpointen lyckades; exit 1 betyder att något steg rapporterade fel.
+
+### Lösenordsberäkning och kö
+
+Scrypt med N=2^17 använder cirka 128 MiB per beräkning. Servern kör därför högst **2 samtidiga** beräkningar och har plats för högst **16 väntande**; fler avvisas direkt med `503 SERVICE_BUSY` och `Retry-After: 2`. En väntande post har en tidsgräns på 5 sekunder. Vid uppmätt kapacitet (cirka 6 beräkningar per sekund) motsvarar 16 väntande ungefär 2,5–3 sekunder, vilket ryms inom tidsgränsen men håller minnet bundet (2 × 128 MiB aktivt, köposterna är små). Login, registrering, återställning och de få åtgärder som kräver lösenordet igen delar samma kö; rate-limiterna gäller fortfarande före kön. En avvisad begäran räknas inte som ett misslyckat lösenordsförsök och avslöjar inte om en e-postadress finns. Alla verifieringar har dessutom en minsta körtid på 450 ms inne i scrypt-kön. Golvet ligger över den uppmätta tiden för både målkostnaden och en legacy-beräkning, så ett legacy-konto inte kan skiljas från en okänd adress på svarstiden; 16 väntande × 450 ms / 2 aktiva = 3,6 s, inom kön femsekundersväntan.
+
+Autentiseringsförfrågningar har ett eget bodytak på **16 KiB** (vanliga JSON-API:er 1 MiB, uppladdningar 15 MiB), så en anstormning mot login/register/reset inte kan buffra stora kroppar före intagskontrollen. Taket gäller alla `/api/auth/*`-poster samt `POST /api/parent/active-child` och prövas före både databasen och scrypt. Ett för stort, felaktigt typat, fel-origin- eller trasigt JSON-svar stänger anslutningen sedan svaret skickats, så kvarvarande bytes inte kan tolkas som en ny keep-alive-förfrågan. En auth-kropp som inte blir komplett inom 10 sekunder (`AUTH_BODY_TIMEOUT_MS`, 0,1–60 s) avbryts med `408 REQUEST_TIMEOUT` och stängd anslutning i stället för att hålla kvar anslutningen i Nodes 300-sekundersstandard.
+
+Ovanpå bodytaket finns en budget för hur många auth-kroppar som får läsas samtidigt: högst **64** per process, varav högst **48** får vara registrering, återställning, glömt lösenord eller verifiering. Minst **16** platser är alltså alltid reserverade för login och andra lösenordsverifieringar, så en burst av registreringar kan inte stänga ute inloggning. Högst **4** samtidiga kroppar får komma från samma klientadress (samma tak som intagskontrollen), så det krävs 16 olika adresser för att fylla hela budgeten med långsamma kroppar. En normal auth-kropp är några hundra byte och släpper sin plats inom en millisekund; taket slår bara till när kroppar medvetet skickas långsamt. En förfrågan som inte får plats avvisas direkt med `503 SERVICE_BUSY`, `Retry-After: 1` och stängd anslutning, innan kroppen lästs; platsen lämnas alltid tillbaka i `finally`, även vid 413, 408, 415, trasig JSON och klientavbrott. Budgeten är process-lokal (`AUTH_BODY_MAX_CONCURRENT`, `AUTH_BODY_MAX_LOW`, `AUTH_BODY_MAX_PER_SOURCE`), så flera instanser har var sin och taket för hela tjänsten är summan.
+
+Uppladdningar har en egen budget: högst **3** samtidiga uppladdningskroppar per process, varav högst **2** från samma klientadress (`UPLOAD_BODY_MAX_CONCURRENT`, `UPLOAD_BODY_MAX_PER_SOURCE`). Varje kropp kan vara 25 MiB och avkodas till en buffert i minnet, så utan taket kunde ett enda konto binda hundratals megabyte med parallella uppladdningar. En förfrågan som inte får plats avvisas med `503 SERVICE_BUSY` och `Retry-After: 3` innan kroppen lästs; platsen lämnas alltid tillbaka, även vid 413, 415, trasig JSON och avbrott. Kvoten (100 filer / 200 MiB) och takten (20 per timme) gäller fortfarande per konto.
+
+Servern håller lediga keep-alive-anslutningar i **65 sekunder** (`HTTP_KEEPALIVE_TIMEOUT_MS`, 1–600 s; `headersTimeout` sätts alltid en sekund högre). Det är längre än klienter (webbläsare och undici stänger efter cirka 4 sekunder) och vanliga proxys (60 s), så servern stänger aldrig en anslutning som klienten just ska återanvända. Med Nodes standardvärde på 5 sekunder kunde en klient som varit upptagen skicka nästa förfrågan på en stängd anslutning och få ett intermittent nätverksfel i stället för ett svar – en POST görs aldrig om automatiskt.
+
+Ovanpå kön finns en intagskontroll: högst **18** samtidiga autentiseringsarbeten, varav högst **12** får vara registrering/återställning. Minst 6 platser är alltså reserverade för login och andra lösenordsverifieringar. Högst **4** samtidiga arbeten får komma från samma klientadress, så en enda källa kan inte fylla kön; två normala användare bakom samma NAT kan fortfarande logga in. Dessutom får ett enskilt konto högst **4** samtidiga login/verifieringar. Kontot identifieras med en HMAC av den normaliserade e-postadressen (eller det verifierade användar-id:t) med en slumpad processhemlighet; rå e-post eller användar-id lagras aldrig i kartan, och kända och okända adresser följer samma regel. Posten lever bara medan arbetet pågår och tas bort i `finally`, även vid fel, timeout och avbruten anslutning. Kontrollen har ingen väntelista och ingen timer, och läser X-Forwarded-For endast när `TRUST_PROXY=1` och `TRUST_PROXY_HOPS` är uttryckligen satta. Även här blir svaret `503 SERVICE_BUSY` med `Retry-After`.
+
+Kontogränsen är en medveten avvägning: en angripare som känner till en adress kan hålla fyra samtidiga hashningar igång och få tillfälliga 503 för det kontot. Det ger ingen bestående låsning, räknas inte som ett misslyckat lösenordsförsök och är svagare än den befintliga kontospärren (fem fel ger 15 minuters väntan), som redan kan användas för samma sak. Gränsen är därför satt ovanför normal användning (fyra flikar/enheter) men långt under den globala kapaciteten.
+
+Reset-token kontrolleras igen **efter** den asynkrona hashningen och inne i transaktionen. En token som går ut medan scrypt pågår förbrukas inte, parolähashen ändras inte och sessionerna raderas inte; hela transaktionen rullas tillbaka.
+
+För den långa lasten finns `npm run test:load` (300 sekunder login + 300 sekunder blandad last). Efter varje lastfas kör den också edge-faser: samma källa och samma konto från många källor, många oberoende källor, stora auth-bodies, login+signup, login+reset, tre fyllnings-/tömningsvågor samt avbruten anslutning under hashning. Den kontrollerar till slut att scrypt-kön och admission är tomma i avstängningsloggen. Det är ett separat test eftersom det tar cirka elva minuter.
+
 ### Schemaversion och rollback
 
 Databasschemat har `schema_version = 5`. H3.5 höjer versionen från 4 därför att H3.4 lade till `webhook_outbox.claimed_by` och `lease_until` utan att höja den: en H3.3-server (som också stöder 4) skulle annars acceptera databasen, ignorera leasen och kunna leverera en rad som en annan process redan äger. Med version 5 avvisar äldre kod databasen innan något skrivs. Kolumnerna och deras index läggs till idempotent även på en befintlig v4-databas; ingen rad, inget försöksantal och inget lease-värde ändras av migreringen. Versionen höjdes i H3.3 när `subscriptions.status_seq`, `webhook_outbox_retries` och ett outboxindex tillkom, och i H3.5 när lease-kolumnerna blev en del av schemat. H3.2 lade additiva kolumner och tabeller ovanpå version 3 utan att höja den – det är rättat här, eftersom ett versionsnummer som inte ändras när schemat ändras inte längre kan skilja en äldre server från en nyare.
 
-En sparad version läses på en **skrivskyddad** anslutning **före** huvudanslutningen, varje DDL, ALTER, backfill och WAL-läget. En databas med högre version avvisas därför utan att en enda rad, kolumn eller avvikelsestatus ändras (`Databasen har schema_version 6, men servern stöder högst 5`; huvudfilens SHA-256 är oförändrad). Ett värde som inte är ett icke-negativt heltal – `4x`, tomt, negativt – avvisas också i stället för att tyst tolkas som 0 och migreras. Saknas `schema_meta`, eller raden `schema_version` (en avbruten allra första start), behandlas databasen som version 0 och migreras.
+En sparad version läses på den huvudanslutning vars filidentitet just har verifierats (H3.6.55), **innan** varje DDL, ALTER, backfill och WAL-läget. En databas med högre version avvisas därför utan att en enda rad, kolumn eller avvikelsestatus ändras (`Databasen har schema_version 6, men servern stöder högst 5`; huvudfilens SHA-256 är oförändrad). Ett värde som inte är ett icke-negativt heltal – `4x`, tomt, negativt – avvisas också i stället för att tyst tolkas som 0 och migreras. Saknas `schema_meta`, eller raden `schema_version` (en avbruten allra första start), behandlas databasen som version 0 och migreras.
 
-SQLite skapar `-wal`/`-shm` även när en databas i WAL-läge öppnas skrivskyddat. Huvudfilen ändras inte av ett avslag, men dessa sidofiler kan tillkomma; de innehåller ingen ny data och städas vid en normal avstängning. På ett helt skrivskyddat filsystem kan versionskontrollen därför inte öppna databasen – servern stoppar då med ett tydligt fel i stället för att starta utan kontroll.
+Versionen läses på samma anslutning som filidentiteten verifierats på (H3.6.55), innan WAL-läget slås på och innan någon migrering körs. Ett avslag stänger anslutningen utan att skriva; huvudfilen och eventuella WAL/SHM-filer lämnas oförändrade. På ett helt skrivskyddat filsystem kan servern därför inte starta – den stoppar med ett tydligt fel i stället för att starta utan kontroll.
 
 **H3.1 finns inte som commit i det här repot.** Det enda committade förstadiet är `dd01f19` (H3), som saknar både schema_version-kontroll och outbox. Att bara byta tillbaka koden är därför inte en säker rollback: `dd01f19` öppnar en v4-databas utan att klaga, känner inte igen outboxen och kan lämna köade händelser osända. Guards i H3.1/H3.2/H3.3 skyddar bara mot databaser med en **högre** version; kod utan guard påverkas inte av versionen. En säker rollback kräver en verifierad säkerhetskopia tagen före uppgraderingen.
 
@@ -337,7 +370,7 @@ I produktion gäller dessutom:
 - `COOKIE_SECURE` måste vara `1`, eller `auto` tillsammans med `TRUST_PROXY=1` bakom en betrodd TLS-proxy som sätter `X-Forwarded-Proto` och tar bort klientens egna värden för samma header. `COOKIE_SECURE=0` och en `auto` utan betrodd proxy stoppar starten, eftersom sessionscookien då skulle kunna skickas i klartext.
 - Sessionscookien är `SameSite=Lax` som standard, eller `strict`. `COOKIE_SAMESITE=none` och `COOKIE_PARTITIONED=1` finns bara för inbäddade HTTPS-förhandsvisningar (t.ex. en panel) och **stoppar starten i produktion**; kör en sådan förhandsvisning med `NODE_ENV=development`.
 - `REQUIRE_EMAIL_VERIFICATION=1` är obligatoriskt i produktion, tillsammans med `RESEND_API_KEY` och `MAIL_FROM`. Registreringen ger då ingen session förrän adressen är verifierad. Konton som fanns när kravet slogs på markeras som verifierade en gång (flagga i `schema_meta`), så befintliga användare låses inte ute.
-- `TRUST_PROXY=1` kräver ett uttryckligt `TRUST_PROXY_HOPS` (1–10). Antalet hopp avgör vilket värde i `X-Forwarded-For` som räknas som klientens: värdet läses från höger, alltså det som den betrodda proxyn själv skrev, och måste vara en giltig IP-adress. Annars faller IP:t tillbaka på socket-adressen. `TRUST_CF_CONNECTING_IP=1` används bara när Cloudflare är enda vägen in.
+- `TRUST_PROXY=1` kräver ett uttryckligt `TRUST_PROXY_HOPS` (1–5). Antalet hopp avgör vilket värde i `X-Forwarded-For` som räknas som klientens: värdet läses från höger, alltså det som den betrodda proxyn själv skrev, och måste vara en giltig IP-adress. Annars faller IP:t tillbaka på socket-adressen. `CF-Connecting-IP` används inte: headern kan sättas av klienten och kan inte verifieras utan en Cloudflare-allowlist. Cloudflare skickar även `X-Forwarded-For`; `TRUST_CF_CONNECTING_IP=1` avvisas i produktion.
 - `RATE_LIMIT_STORE=sqlite` (standard) delar räknarna mellan alla processer som använder samma databas och överlever en omstart. `memory` avvisas i produktion.
 - `PAYMENT_RECONCILIATION` måste vara `on` eller `off`. `off` avvisas i produktion när `STRIPE_SECRET_KEY` är satt, eftersom sparade återbetalningar och tvister då aldrig stäms av automatiskt.
 - Med Secure-cookien sätter servern även `Strict-Transport-Security` (HSTS) på krypterade svar.
@@ -501,6 +534,17 @@ npm run verify-backups -- /väg/till/backuper
 ```
 
 Kommandot läser varje backup, rapporterar den separat och avslutar med exit 1 om någon är felaktig. Det använder samma verifiering som `backup.mjs --verify` och `restore.mjs`, och ändrar, reparerar eller raderar aldrig en backup.
+
+Exit 1 ges också när katalogen är tom, när en backup har mode 0755 eller när en backup ägs av en annan uid än backupkatalogen. Det är avsiktligt: övervakningen använder exitkoden som larm (`docs/monitoring.md`). Flaggan `--allow-empty` finns bara för övningskörningar.
+
+### Rätta äldre uppladdningars behörigheter
+
+Filer som skapades före H3.6.97 kan vara 0644. Kommandot nedan ändrar bara mode (0600 för filer, 0700 för kataloger), hoppar över symboliska länkar och rör aldrig innehållet. Det är en torrkörning utan `--apply`:
+
+```bash
+node scripts/fix-upload-permissions.mjs --data-dir data           # torrkörning
+node scripts/fix-upload-permissions.mjs --data-dir data --apply   # ändrar mode
+```
 
 ### Tester
 

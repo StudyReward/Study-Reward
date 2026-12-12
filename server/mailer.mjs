@@ -30,8 +30,10 @@ export async function sendMail({ to, subject, text }) {
       return { sent: false, reason: 'FAILED' };
     }
     return { sent: true };
-  } catch (error) {
-    console.error('E-post: kunde inte nå tjänsten.', error?.message || error);
+  } catch (caught) {
+    // Typen i en catch är unknown. Samma text som förut: felmeddelandet när
+    // värdet är ett Error, annars värdets strängform.
+    console.error('E-post: kunde inte nå tjänsten.', caught instanceof Error ? caught.message : caught);
     return { sent: false, reason: 'UNREACHABLE' };
   }
 }

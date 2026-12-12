@@ -123,7 +123,7 @@ try {
         }),
       });
       const cookie = (registration.headers.getSetCookie?.() ?? [])
-        .find((line) => line.startsWith('sr_session='))?.split(';')[0] ?? '';
+        .find((line) => /^(__Host-)?sr_session=/.test(line))?.split(';')[0] ?? '';
       check('konto kan registreras med relativ DATA_DIR', registration.status === 201, String(registration.status));
 
       const upload = await fetch(`${relative.base}/api/uploads`, {

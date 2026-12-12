@@ -12,8 +12,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-const CLOEXEC = typeof fs.constants.O_CLOEXEC === 'number' ? fs.constants.O_CLOEXEC : 0;
+/**
+ * O_CLOEXEC finns på alla plattformar som Node stöder men saknas i vissa
+ * typdefinitioner. Den läses via en typad vy, så koden beter sig likadant.
+ * @type {{ O_NOFOLLOW?: number, O_CLOEXEC?: number }}
+ */
+const GUARD_CONSTANTS = fs.constants;
+const NOFOLLOW = typeof GUARD_CONSTANTS.O_NOFOLLOW === 'number' ? GUARD_CONSTANTS.O_NOFOLLOW : 0;
+const CLOEXEC = typeof GUARD_CONSTANTS.O_CLOEXEC === 'number' ? GUARD_CONSTANTS.O_CLOEXEC : 0;
 const PROC_FD = process.platform === 'linux' ? '/proc/self/fd' : null;
 const DELETED_SUFFIX = ' (deleted)';
 
@@ -29,7 +35,8 @@ export function fileIdentity(file) {
   try {
     entry = fs.lstatSync(file);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { exists: false };
+    const failure = /** @type {NodeJS.ErrnoException} */ (error);
+    if (failure.code === 'ENOENT' || failure.code === 'ENOTDIR') return { exists: false };
     throw error;
   }
   // På Windows finns inget O_NOFOLLOW. lstat visar ändå en symbolisk länk eller
@@ -40,8 +47,9 @@ export function fileIdentity(file) {
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | CLOEXEC);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { exists: false };
-    if (error.code === 'ELOOP' || error.code === 'EMLINK') return { exists: true, symlink: true };
+    const failure = /** @type {NodeJS.ErrnoException} */ (error);
+    if (failure.code === 'ENOENT' || failure.code === 'ENOTDIR') return { exists: false };
+    if (failure.code === 'ELOOP' || failure.code === 'EMLINK') return { exists: true, symlink: true };
     throw error;
   }
   try {
@@ -70,7 +78,8 @@ export function pathIdentity(file) {
   try {
     entry = fs.lstatSync(file);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { exists: false };
+    const failure = /** @type {NodeJS.ErrnoException} */ (error);
+    if (failure.code === 'ENOENT' || failure.code === 'ENOTDIR') return { exists: false };
     throw error;
   }
   if (entry.isSymbolicLink()) return { exists: true, symlink: true };

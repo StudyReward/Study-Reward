@@ -127,11 +127,11 @@ function pptxText(buffer) {
 }
 
 async function pdfText(buffer) {
-  // isEvalSupported/disableFontFace minskar attackytan i PDF.js.
-  const pdf = await getDocumentProxy(new Uint8Array(buffer), {
-    isEvalSupported: false,
-    disableFontFace: true,
-  });
+  // isEvalSupported/disableFontFace minskar attackytan i PDF.js. De skickas som
+  // en variabel: unpdf:s typlista saknar dem, men PDF.js läser dem och den
+  // strukturella typen tillåter extra egenskaper.
+  const pdfOptions = { isEvalSupported: false, disableFontFace: true };
+  const pdf = await getDocumentProxy(new Uint8Array(buffer), pdfOptions);
   if (pdf.numPages > MAX_PDF_PAGES) throw new Error('PDF_TOO_MANY_PAGES');
   const { totalPages, text } = await extractText(pdf, { mergePages: true });
   return { text: cleanText(text), pages: totalPages };

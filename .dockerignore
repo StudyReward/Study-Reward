@@ -1,0 +1,24 @@
+# Aldrig in i byggkontexten/imagen:
+node_modules
+data
+data/**
+.git
+.github
+artifacts
+preview
+marketing
+archive
+docs
+tests
+deploy
+.audit
+tmp
+logs
+*.md
+*.log
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

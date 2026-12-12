@@ -9,8 +9,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  assertBackupDirectorySafe,
+  assertBackupRootLocation,
+  backupPermissionError,
+  openVerifiedDirectory,
+} from './backup-permissions.mjs';
+
+// Samma kontroll som backup.mjs använder, exporterad härifrån så att restore.mjs
+// bara behöver importera backup-lib. Det håller restore.mjs självständigt i de
+// tester som kopierar skriptet till en tillfällig katalog.
+export { assertBackupDirectorySafe };
 
 export const BACKUP_FILES = ['studyreward.db', 'uploads.tar.gz', 'SHA256SUMS'];
 export const SENSITIVE_FILES = ['studyreward.db', 'uploads.tar.gz'];
@@ -23,6 +34,15 @@ export const CORE_COLUMNS = {
   quiz_attempts: ['id', 'user_id'],
   points_ledger: ['id', 'user_id'],
   uploads: ['id', 'user_id', 'size', 'file_path'],
+};
+
+/** @param {unknown} error @returns {NodeJS.ErrnoException} */
+const asErrno = (error) => /** @type {NodeJS.ErrnoException} */ (error);
+
+/** @param {unknown} error @returns {string} */
+const errorText = (error) => {
+  const message = asErrno(error).message;
+  return typeof message === 'string' ? message : String(error);
 };
 
 // ------------------------------------------------------------ tillfälliga ytor
@@ -152,7 +172,7 @@ function lockHolderAlive(holder) {
   try {
     process.kill(holder.pid, 0);
   } catch (error) {
-    if (error.code !== 'EPERM') return false;
+    if (asErrno(error).code !== 'EPERM') return false;
   }
   // Skydda mot återanvända pid:n: jämför processens starttid när /proc finns.
   if (holder.procStart) {
@@ -164,9 +184,24 @@ function lockHolderAlive(holder) {
 
 // Tar låset eller kastar ett fel med en tydlig förklaring. Returnerar ett objekt
 // med release(); låset städas även automatiskt vid processens avslut.
-export function acquireLock(dataDir, purpose) {
+/**
+ * @param {string} dataDir
+ * @param {string} purpose
+ * @param {{ optional?: boolean }} [options]
+ * @returns {{ file: string, dir: string, release: () => void } | null}
+ */
+export function acquireLock(dataDir, purpose, { optional = false } = {}) {
   const dir = path.resolve(dataDir);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // H3.6.98: backupcontainern monterar live-datakatalogen read-only. Där kan
+  // ingen låsfil skapas. Med `optional` returneras null i stället för att
+  // körningen avbryts; anroparen kontrollerar då om ett lås redan finns (en
+  // pågående återställning) och vägrar i så fall.
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    if (optional && isReadOnlyError(error)) return null;
+    throw error;
+  }
   const file = path.join(dir, LOCK_NAME);
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -174,7 +209,8 @@ export function acquireLock(dataDir, purpose) {
     try {
       fd = fs.openSync(file, 'wx', 0o600);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      if (optional && isReadOnlyError(error)) return null;
+      if (asErrno(error).code !== 'EEXIST') throw error;
       const holder = readLockFile(file);
       if (holder && lockHolderAlive(holder)) {
         throw new Error(`en annan ${holder.purpose || 'körning'} pågår redan (pid ${holder.pid}, startad ${holder.startedAt || 'okänd tid'}). Vänta tills den är klar. Om du vet att processen är död kan du ta bort ${file}.`);
@@ -218,6 +254,46 @@ export function acquireLock(dataDir, purpose) {
   throw new Error(`kunde inte ta låset ${file} – en annan process håller det`);
 }
 
+/**
+ * H3.6.98: ett read-only-filsystem ger EROFS (Linux) eller EACCES/EPERM (t.ex.
+ * ett read-only bind mount på macOS). Bara de felen får göra ett lås valfritt.
+ */
+function isReadOnlyError(error) {
+  return ['EROFS', 'EACCES', 'EPERM'].includes(error?.code);
+}
+
+/** True när en låsfil finns i katalogen (läsning kräver ingen skrivrätt). */
+export function lockFileExists(dataDir) {
+  try {
+    fs.lstatSync(path.join(path.resolve(dataDir), LOCK_NAME));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True när en *annan* process håller låset i katalogen. Den egna processens lås
+ * räknas inte: en återställning tar en pre-restore-backup medan den själv håller
+ * låset, och en backup som körs direkt på en skrivbar datakatalog tar också
+ * datakatalogens lås. En oläsbar låsfil räknas som upptagen (säker riktning).
+ */
+export function lockHeldByOtherProcess(dataDir) {
+  const file = path.join(path.resolve(dataDir), LOCK_NAME);
+  let exists = false;
+  try {
+    fs.lstatSync(file);
+    exists = true;
+  } catch {
+    return false;
+  }
+  if (!exists) return false;
+  const holder = readLockFile(file);
+  if (!holder) return true;
+  if (holder.pid === process.pid) return false;
+  return lockHolderAlive(holder);
+}
+
 // Tar bara bort låset om det tillhör den här processen.
 export function releaseLock(dataDir) {
   const dir = path.resolve(dataDir);
@@ -244,31 +320,93 @@ const execErrorText = (error) => {
 };
 
 // ---------------------------------------------------------------- TAR-läsning
+// H3.7.04: listningen strömmas till en temporär fil i stället för att samlas i
+// en 512 MiB-buffer. En stor uploads-katalog kunde annars få Node att hålla
+// hela listningen i minnet samtidigt som tmpfs redan ligger nära cgroup-taket.
+// Posterna behövs för jämförelsen, men de är små jämfört med rå text; taket
+// nedan stoppar en skadlig eller absurd arkivlista.
+const TAR_LIST_MAX_ENTRIES = 2_000_000;
+const TAR_LIST_READ_CHUNK = 64 * 1024;
+
+function readListingFile(file, transform = (line) => line) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const lines = [];
+    const buffer = Buffer.allocUnsafe(TAR_LIST_READ_CHUNK);
+    let tail = '';
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      tail += buffer.toString('utf8', 0, read);
+      let index;
+      while ((index = tail.indexOf('\n')) !== -1) {
+        const line = tail.slice(0, index).replace(/\r$/, '');
+        tail = tail.slice(index + 1);
+        if (line) lines.push(transform(line));
+        if (lines.length > TAR_LIST_MAX_ENTRIES) {
+          throw new Error('arkivet har fler poster än kontrollen tillåter – arkivet avvisas');
+        }
+      }
+    }
+    const last = tail.replace(/\r$/, '');
+    if (last) lines.push(transform(last));
+    return lines;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function tarListingLines(args, label, transform = (line) => line) {
+  assertTar();
+  const temp = path.join(os.tmpdir(),
+    `sr-tar-list-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.txt`);
+  /** @type {number | null} */
+  let fd = null;
+  try {
+    // H3.7.06: O_EXCL och O_NOFOLLOW. Namnet är redan slumpat, men med båda
+    // flaggorna kan en förberedd symbolisk länk i /tmp inte styra skrivningen.
+    fd = fs.openSync(temp,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0),
+      0o600);
+    const result = spawnSync('tar', args, { stdio: ['ignore', fd, 'pipe'], encoding: 'utf8' });
+    if (result.error) {
+      // Standardgränsen för stderr är liten. Ett trasigt arkiv kan skriva
+      // mycket felutdata; då ska felet förklaras, inte se ut som ett internt fel.
+      const errorCode = /** @type {{ code?: string }} */ (result.error).code;
+      if (errorCode === 'ENOBUFS') {
+        throw new Error(`${label}: tar skrev mer felutdata än gränsen – arkivet är troligen skadat`);
+      }
+      throw new Error(`${label}: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+      const stderr = String(result.stderr || '').trim();
+      const reason = result.signal ? `avbruten (${result.signal})` : `exit ${result.status}`;
+      throw new Error(`${label}: ${stderr || reason}`);
+    }
+    fs.closeSync(fd);
+    fd = null;
+    return readListingFile(temp, transform);
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* redan stängd */ } }
+    try { fs.rmSync(temp, { force: true }); } catch { /* redan borta */ }
+  }
+}
+
 // Läser både namn och typ (för att kunna avvisa symlänkar, hårda länkar och
 // enheter). Katalogprefixet `./` normaliseras bort i stället för att ge falska fel.
 export function readTarListing(archive) {
-  assertTar();
-  let nameOutput;
-  let verboseOutput;
-  try {
-    nameOutput = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
-  } catch (error) {
-    throw new Error(`uppladdningsarkivet kan inte läsas: ${execErrorText(error)}`);
-  }
-  try {
-    verboseOutput = execFileSync('tar', ['-tvzf', archive], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
-  } catch (error) {
-    throw new Error(`uppladdningsarkivet kan inte listas: ${execErrorText(error)}`);
-  }
-  const names = nameOutput.split('\n').filter(Boolean);
-  const verbose = verboseOutput.split('\n').filter(Boolean);
-  if (names.length !== verbose.length) {
+  const names = tarListingLines(['-tzf', archive], 'uppladdningsarkivet kan inte läsas');
+  // Bara första tecknet (typflaggan) behövs. Då lagras inte hela den utförliga
+  // listningen en gång till.
+  const types = tarListingLines(['-tvzf', archive], 'uppladdningsarkivet kan inte listas',
+    (line) => line.slice(0, 1));
+  if (names.length !== types.length) {
     throw new Error('tar gav olika många poster i namn- och typkontrollen – arkivet är inte tillförlitligt');
   }
   const entries = names.map((raw, index) => {
     let name = raw;
     while (name.startsWith('./')) name = name.slice(2);
-    return { raw, name, type: verbose[index][0] };
+    return { raw, name, type: types[index] };
   });
   return entries;
 }
@@ -285,6 +423,7 @@ export function inspectDatabase(dbFile) {
     const integrity = db.prepare('PRAGMA integrity_check').get()?.integrity_check;
     const foreignKeyProblems = db.prepare('PRAGMA foreign_key_check').all().length;
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name);
+    /** @type {Record<string, number|null>} */
     const counts = {};
     const missingTables = [];
     const missingColumns = [];
@@ -294,9 +433,11 @@ export function inspectDatabase(dbFile) {
         counts[table] = null;
         continue;
       }
-      counts[table] = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get().n;
+      const countRow = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get();
+      counts[table] = countRow ? Number(countRow.n) : null;
       const columns = tableColumns(db, table);
-      for (const column of CORE_COLUMNS[table]) {
+      const requiredColumns = /** @type {Record<string, string[]>} */ (CORE_COLUMNS)[table] ?? [];
+      for (const column of requiredColumns) {
         if (!columns.includes(column)) missingColumns.push(`${table}.${column}`);
       }
     }
@@ -340,6 +481,16 @@ export function checkSqliteHeader(file) {
 // live-databasen: databasen och arkivet läses från privata kopior i /tmp.
 export function verifyBackup(targetDir) {
   const dir = path.resolve(targetDir);
+  /**
+   * @type {{
+   *   dir: string, ok: boolean, problems: string[], warnings: string[],
+   *   counts: Record<string, number|null>, integrity: string|null,
+   *   archivedFiles: number, archiveBytes: number,
+   *   expected: Record<string, string>,
+   *   archiveSignature: { files: number, bytes: number, digest: string } | null,
+   *   _uploadsRows?: Array<{ id: unknown, filePath: string|null, size: number }>
+   * }}
+   */
   const result = {
     dir,
     ok: false,
@@ -440,7 +591,7 @@ export function verifyBackup(targetDir) {
         result.expected[name] = expected;
         let actual;
         try { actual = sha256File(path.join(dir, name)); }
-        catch (error) { problem(`kunde inte läsa ${name}: ${error.message}`); continue; }
+        catch (error) { problem(`kunde inte läsa ${name}: ${errorText(error)}`); continue; }
         if (actual !== expected) problem(`checksumman stämmer inte för ${name}`);
       }
     }
@@ -459,7 +610,7 @@ export function verifyBackup(targetDir) {
           fs.chmodSync(copy, 0o600);
           try {
             const inspected = inspectDatabase(copy);
-            result.integrity = inspected.integrity;
+            result.integrity = inspected.integrity == null ? null : String(inspected.integrity);
             result.counts = inspected.counts;
             if (inspected.integrity !== 'ok') problem(`integritetskontrollen gav "${inspected.integrity}"`);
             if (inspected.foreignKeyProblems !== 0) problem(`främmande nycklar är trasiga i ${inspected.foreignKeyProblems} rad(er)`);
@@ -475,7 +626,7 @@ export function verifyBackup(targetDir) {
             // Uppladdningarna kontrolleras mot databasens rader längre fram.
             result._uploadsRows = inspected.uploadsRows;
           } catch (error) {
-            problem(`databasen kan inte läsas: ${error.message}`);
+            problem(`databasen kan inte läsas: ${errorText(error)}`);
           }
         } finally {
           removeTempDir(temp);
@@ -487,11 +638,12 @@ export function verifyBackup(targetDir) {
     // katalog och jämför innehållet med både listan och databasens rader.
     if (present.has('uploads.tar.gz')) {
       const archive = path.join(dir, 'uploads.tar.gz');
+      /** @type {Array<{ raw: string, name: string, type: string }> | null} */
       let entries = null;
       try {
         entries = readTarListing(archive);
       } catch (error) {
-        problem(error.message);
+        problem(errorText(error));
       }
       if (entries) {
         const seen = new Set();
@@ -583,10 +735,10 @@ export function verifyBackup(targetDir) {
       }
     }
   } catch (error) {
-    problem(`oväntat fel under verifieringen: ${error.message}`);
+    problem(`oväntat fel under verifieringen: ${errorText(error)}`);
   }
 
-  if (result.counts.uploads > 0 && result.archivedFiles === 0 && !result.problems.some((message) => message.includes('arkivet'))) {
+  if ((result.counts.uploads ?? 0) > 0 && result.archivedFiles === 0 && !result.problems.some((message) => message.includes('arkivet'))) {
     problem(`arkivet är tomt men databasen har ${result.counts.uploads} uppladdningar`);
   }
   delete result._uploadsRows;
@@ -595,31 +747,167 @@ export function verifyBackup(targetDir) {
 }
 
 // ------------------------------------------------------------- skapa en backup
-// VACUUM INTO ger en konsekvent kopia: den läser en ögonblicksbild och skriver
-// en helt ny databasfil, utan att kopiera WAL-sidor eller fria sidor.
-export function createBackup({ dataDir, prefix = 'clean', keep = 5 }) {
-  if (!/^[a-z][a-z0-9-]*$/.test(prefix)) throw new Error(`ogiltigt prefix: ${prefix}`);
-  const resolvedDataDir = path.resolve(dataDir);
-  const dbPath = path.join(resolvedDataDir, 'studyreward.db');
-  const backupRoot = path.join(resolvedDataDir, 'backups');
-  if (!fs.existsSync(dbPath)) throw new Error(`hittar ingen databas på ${dbPath}`);
+// H3.6.98: datakällan öppnas alltid read-only, och utdata byggs i en privat
+// arbetskatalog som först när allt är verifierat får sitt riktiga namn. En
+// avbruten körning lämnar därför aldrig en halv clean-*-katalog som ser ut som
+// en färdig backup. Källkatalogen får vara ett read-only mount; ingen skrivning
+// sker dit (se docs/backup-isolation.md).
+const PARTIAL_PATTERN = /^\.[a-z][a-z0-9-]*-\d{8}T\d{6,9}Z\.partial$/;
 
-  const stamp = backupStamp();
-  const targetDir = path.join(backupRoot, `${prefix}-${stamp}`);
-  if (fs.existsSync(targetDir)) throw new Error(`katalogen finns redan: ${targetDir}`);
-  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(targetDir, 0o700);
-  const targetDb = path.join(targetDir, 'studyreward.db');
-  const uploadsDir = path.join(resolvedDataDir, 'uploads');
-  const uploadsArchive = path.join(targetDir, 'uploads.tar.gz');
+/**
+ * Tar bort arbetskataloger som en dödad process lämnat kvar. Bara våra egna
+ * namn, bara kataloger ägda av den här användaren och bara när de är äldre än
+ * sex timmar – en pågående körning kan aldrig drabbas.
+ */
+export function cleanupStalePartials(backupRoot, { maxAgeMs = 6 * 3600_000, now = Date.now() } = {}) {
+  let names;
+  try { names = fs.readdirSync(backupRoot); } catch { return 0; }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let removed = 0;
+  for (const name of names) {
+    if (!PARTIAL_PATTERN.test(name)) continue;
+    const full = path.join(backupRoot, name);
+    try {
+      const stat = fs.lstatSync(full);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      if (uid !== null && stat.uid !== uid) continue;
+      if (now - stat.mtimeMs < maxAgeMs) continue;
+      fs.rmSync(full, { recursive: true, force: true });
+      removed += 1;
+    } catch { /* nästa post */ }
+  }
+  return removed;
+}
 
+/** Fel där en read-only anslutning inte kan läsa WAL: kopieringsvägen används. */
+function isSnapshotFallbackError(error) {
+  const text = `${error?.code ?? ''} ${error?.message ?? ''}`;
+  return /SQLITE_READONLY|SQLITE_CANTOPEN|SQLITE_BUSY|SQLITE_IOERR|SQLITE_NOTADB|unable to open|database is locked|readonly/i.test(text);
+}
+
+function copyFileForSnapshot(from, to) {
+  fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+  fs.chmodSync(to, 0o600);
+}
+
+/**
+ * Skapar en konsekvent databaskopia på `targetDb`.
+ *
+ * Första vägen är en read-only anslutning + VACUUM INTO. Den läser SQLites
+ * egen ögonblicksbild och fungerar även när katalogen är read-only (bevisat i
+ * tests/security/backup-isolation.test.mjs med ett riktigt read-only bind
+ * mount). Andra vägen används bara när read-only-anslutningen inte kan öppna
+ * WAL, t.ex. efter en krasch där -shm saknas: då kopieras -wal och databasen
+ * till en privat tempkatalog och VACUUM INTO körs på kopian. Källan öppnas
+ * aldrig skrivbart i någon av vägarna.
+ */
+export function snapshotDatabase(dbPath, targetDb) {
   try {
-    const source = new DatabaseSync(dbPath);
+    const source = new DatabaseSync(dbPath, { readOnly: true });
     try {
       source.exec(`VACUUM INTO '${targetDb.replace(/'/g, "''")}'`);
     } finally {
       source.close();
     }
+    return { strategy: 'read-only VACUUM INTO', attempts: 1 };
+  } catch (error) {
+    if (!isSnapshotFallbackError(error)) throw error;
+    const directReason = errorText(error);
+    const temp = makeTempDir('sr-backup-source-');
+    try {
+      const copyDb = path.join(temp, 'studyreward.db');
+      /** @type {unknown} */
+      let lastError = null;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        for (const name of ['studyreward.db', 'studyreward.db-wal', 'studyreward.db-shm']) {
+          fs.rmSync(path.join(temp, name), { force: true });
+        }
+        fs.rmSync(targetDb, { force: true });
+        try {
+          // WAL först och databasen sedan: databaskopian är då alltid minst
+          // lika ny som WAL-kopian. En checkpoint mellan kopiorna kan ge en
+          // äldre men fortfarande konsekvent bild. En trasig kopia fångas av
+          // integrity_check och ger ett nytt försök.
+          const walSource = `${dbPath}-wal`;
+          if (fs.existsSync(walSource)) copyFileForSnapshot(walSource, `${copyDb}-wal`);
+          copyFileForSnapshot(dbPath, copyDb);
+          const copy = new DatabaseSync(copyDb);
+          try {
+            const integrity = copy.prepare('PRAGMA integrity_check').get()?.integrity_check;
+            if (integrity !== 'ok') throw new Error(`kopian har integritetsfel: ${integrity}`);
+            copy.exec(`VACUUM INTO '${targetDb.replace(/'/g, "''")}'`);
+          } finally {
+            copy.close();
+          }
+          return { strategy: 'copy + VACUUM INTO', attempts: attempt, directReason };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw new Error(`kunde inte skapa en konsekvent kopia av databasen (${lastError ? errorText(lastError) : 'okänt fel'})`);
+    } finally {
+      removeTempDir(temp);
+    }
+  }
+}
+
+/**
+ * @param {{ dataDir: string, backupDir?: string|null, prefix?: string, keep?: number, expectedUid?: number }} options
+ */
+export function createBackup({ dataDir, backupDir = null, prefix = 'clean', keep = 5, expectedUid = undefined }) {
+  if (!/^[a-z][a-z0-9-]*$/.test(prefix)) throw new Error(`ogiltigt prefix: ${prefix}`);
+  const resolvedDataDir = path.resolve(dataDir);
+  const resolvedBackupDir = path.resolve(backupDir ?? path.join(resolvedDataDir, 'backups'));
+  const dbPath = path.join(resolvedDataDir, 'studyreward.db');
+  if (!fs.existsSync(dbPath)) throw new Error(`hittar ingen databas på ${dbPath}`);
+  assertBackupRootLocation(resolvedDataDir, resolvedBackupDir);
+  const uploadsDir = path.join(resolvedDataDir, 'uploads');
+
+  cleanupStalePartials(resolvedBackupDir);
+
+  // `expectedUid` används av restore: en root-process med `--allow-root` får
+  // skapa sin pre-restore-backup i en katalog som ägs av datakatalogens
+  // användare (1000), utan att ägarfelet slår till i onödan.
+  const root = openVerifiedDirectory(resolvedBackupDir, { create: true, expectedUid });
+  const stamp = backupStamp();
+  const finalName = `${prefix}-${stamp}`;
+  const finalPath = path.join(resolvedBackupDir, finalName);
+  const workPath = path.join(resolvedBackupDir, `.${finalName}.partial`);
+  /** @type {ReturnType<typeof openVerifiedDirectory> | null} */
+  let work = null;
+  let published = false;
+  let workClosed = false;
+  const closeWork = () => {
+    if (work && !workClosed) {
+      workClosed = true;
+      work.close();
+    }
+  };
+
+  try {
+    if (fs.existsSync(finalPath)) throw new Error(`katalogen finns redan: ${finalPath}`);
+    fs.mkdirSync(workPath, { recursive: false, mode: 0o700 });
+    // Arbetskatalogen skapas inuti den verifierade roten och ska ägas av samma
+    // användare som roten (inte nödvändigtvis processens uid när restore kör
+    // med --allow-root mot en uid 1000-katalog).
+    work = openVerifiedDirectory(workPath, {
+      label: 'arbetskatalogen',
+      expectedUid: expectedUid ?? root.stat.uid,
+    });
+    if (!work) throw new Error('arbetskatalogen kunde inte öppnas');
+    const workDir = work;
+    // Förälderns inode får inte ha bytts ut sedan handtaget öppnades.
+    const parentNow = fs.fstatSync(root.fd);
+    if (parentNow.dev !== root.stat.dev || parentNow.ino !== root.stat.ino) {
+      throw backupPermissionError([`backupkatalogen ${resolvedBackupDir} byttes ut under körningen`]);
+    }
+
+    const targetDb = path.join(workDir.path, 'studyreward.db');
+    const uploadsArchive = path.join(workDir.path, 'uploads.tar.gz');
+
+    // VACUUM INTO läser en ögonblicksbild och skriver en ny fil. Källan öppnas
+    // read-only (eller som en privat kopia), så DB, WAL och SHM ändras aldrig.
+    const snapshot = snapshotDatabase(dbPath, targetDb);
     fs.chmodSync(targetDb, 0o600);
     fsyncFile(targetDb);
 
@@ -627,24 +915,31 @@ export function createBackup({ dataDir, prefix = 'clean', keep = 5 }) {
     // har samma tre filer och kan verifieras och återställas på samma sätt.
     const sourceUploads = walkFiles(uploadsDir);
     assertTar();
-    if (fs.existsSync(uploadsDir)) {
-      execFileSync('tar', ['-czf', uploadsArchive, '-C', resolvedDataDir, 'uploads'], { stdio: 'pipe' });
-    } else {
-      const emptyRoot = path.join(targetDir, '.empty');
-      fs.mkdirSync(path.join(emptyRoot, 'uploads'), { recursive: true, mode: 0o700 });
-      try {
-        execFileSync('tar', ['-czf', uploadsArchive, '-C', emptyRoot, 'uploads'], { stdio: 'pipe' });
-      } finally {
-        fs.rmSync(emptyRoot, { recursive: true, force: true });
+    // tar är en barnprocess och kan inte använda /proc/self/fd/<node-fd>.
+    // Arkivet skrivs därför till stdout på ett filhandtag som Node har öppnat
+    // i den verifierade arbetskatalogen. Då gäller descriptor-skyddet även här.
+    const archiveFd = fs.openSync(uploadsArchive, 'wx', 0o600);
+    try {
+      if (fs.existsSync(uploadsDir)) {
+        execFileSync('tar', ['-czf', '-', '-C', resolvedDataDir, 'uploads'], { stdio: ['ignore', archiveFd, 'pipe'] });
+      } else {
+        // H3.6.98: tomma uploads skapades tidigare under arbetskatalogens
+        // descriptor-sökväg (/proc/self/fd/N). tar är en barnprocess och kan
+        // inte öppna den sökvägen, så backupen föll på tomma uploads. En
+        // privat tempkatalog utanför descriptor-sökvägen används i stället.
+        const emptyRoot = makeTempDir('sr-empty-uploads-');
+        try {
+          fs.mkdirSync(path.join(emptyRoot, 'uploads'), { recursive: true, mode: 0o700 });
+          execFileSync('tar', ['-czf', '-', '-C', emptyRoot, 'uploads'], { stdio: ['ignore', archiveFd, 'pipe'] });
+        } finally {
+          removeTempDir(emptyRoot);
+        }
       }
+    } finally {
+      fs.closeSync(archiveFd);
     }
     fs.chmodSync(uploadsArchive, 0o600);
     fsyncFile(uploadsArchive);
-
-    const archived = readTarListing(uploadsArchive).filter((entry) => entry.type === '-').length;
-    if (archived !== sourceUploads.length) {
-      throw new Error(`uppladdningsarkivet innehåller ${archived} filer men källan har ${sourceUploads.length}`);
-    }
 
     const check = inspectDatabase(targetDb);
     if (check.integrity !== 'ok') throw new Error(`den nya kopian har integritetsfel: ${check.integrity}`);
@@ -667,42 +962,85 @@ export function createBackup({ dataDir, prefix = 'clean', keep = 5 }) {
     if (rawTokens !== 0) throw new Error(`kopian innehåller ${rawTokens} råa sessionstoken`);
 
     const sums = SENSITIVE_FILES
-      .map((name) => `${sha256File(path.join(targetDir, name))}  ${name}`)
+      .map((name) => `${sha256File(path.join(workDir.path, name))}  ${name}`)
       .join('\n') + '\n';
-    const sumsPath = path.join(targetDir, 'SHA256SUMS');
+    const sumsPath = path.join(workDir.path, 'SHA256SUMS');
     const sumsTemp = `${sumsPath}.tmp`;
     fs.writeFileSync(sumsTemp, sums, { mode: 0o600 });
     fs.chmodSync(sumsTemp, 0o600);
     fsyncFile(sumsTemp);
     fs.renameSync(sumsTemp, sumsPath);
-    fsyncDir(targetDir);
-    fsyncDir(backupRoot);
+    fsyncTree(workDir.path);
+    fsyncDir(resolvedBackupDir);
 
-    const verification = verifyBackup(targetDir);
+    // Publicera med ett atomiskt namnbyte. Först nu syns katalogen som clean-*
+    // för retention, verifiering och find i deploy/backup.sh.
+    //
+    // H3.6.98 (granskning): en återställning som startade *efter* att den här
+    // körningen tog sitt lås syns bara som låsfilen i datakatalogen (som är
+    // read-only i backupcontainern). Därför kontrolleras den igen precis före
+    // publiceringen: då hade databasen och uppladdningarna annars kunnat bytas
+    // ut mitt i körningen, och en publicerad backup hade blandat gammal
+    // databas med nya filer. En halv arbetskatalog tas bort i catch-blocket.
+    if (lockHeldByOtherProcess(resolvedDataDir)) {
+      throw new Error('en återställning pågår (låset finns i datakatalogen) – backupen publiceras inte');
+    }
+    if (fs.existsSync(finalPath)) throw new Error(`katalogen finns redan: ${finalPath}`);
+    fs.renameSync(workPath, finalPath);
+    published = true;
+    const publishedDir = openVerifiedDirectory(finalPath, {
+      expectedUid: expectedUid ?? root.stat.uid,
+    });
+    try {
+      if (publishedDir.stat.dev !== workDir.stat.dev || publishedDir.stat.ino !== workDir.stat.ino) {
+        throw backupPermissionError([`${finalPath} är inte katalogen som skapades – avbryter`]);
+      }
+    } finally {
+      publishedDir.close();
+    }
+    fsyncDir(resolvedBackupDir);
+
+    const verification = verifyBackup(finalPath);
     if (!verification.ok) {
       throw new Error(`den nya backupen klarade inte verifieringen: ${verification.problems.join('; ')}`);
     }
+    // Antalet arkiverade filer kontrolleras mot källan först nu, när arkivet
+    // har sitt riktiga namn och kan läsas av tar på vanligt sätt.
+    const archived = verification.archivedFiles;
+    if (archived !== sourceUploads.length) {
+      throw new Error(`uppladdningsarkivet innehåller ${archived} filer men källan har ${sourceUploads.length}`);
+    }
 
-    const existing = fs.readdirSync(backupRoot)
+    const existing = fs.readdirSync(resolvedBackupDir)
       .filter((name) => new RegExp(`^${prefix}-\\d{8}T\\d{6,9}Z$`).test(name))
       .sort()
       .reverse();
+    closeWork();
     return {
-      dir: targetDir,
+      dir: finalPath,
       stamp,
+      strategy: snapshot.strategy,
       verification,
       counts: check.counts,
       integrity: check.integrity,
       archivedUploads: archived,
       sourceUploads: sourceUploads.length,
-      rawTokens,
       keep,
       existing,
       extra: existing.slice(keep),
     };
   } catch (error) {
-    fs.rmSync(targetDir, { recursive: true, force: true });
+    closeWork();
+    // En halv arbetskatalog publiceras aldrig. Om felet inträffade efter
+    // namnbytet tas bara den egna, overifierade katalogen bort.
+    try {
+      if (published) fs.rmSync(finalPath, { recursive: true, force: true });
+      else fs.rmSync(workPath, { recursive: true, force: true });
+    } catch { /* städas av cleanupStalePartials */ }
     throw error;
+  } finally {
+    closeWork();
+    root.close();
   }
 }
 
@@ -716,13 +1054,23 @@ export function createUploadsSnapshot({ dataDir, prefix = 'pre-restore-uploads' 
   const uploadsDir = path.join(resolved, 'uploads');
   if (!fs.existsSync(uploadsDir)) throw new Error(`hittar ingen uppladdningskatalog på ${uploadsDir}`);
   const backupRoot = path.join(resolved, 'backups');
-  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+  // H3.6.99: samma verifierade, deskriptorbaserade öppning som createBackup.
+  // Tidigare skapades både roten och målkatalogen med mkdir + chmod via
+  // sökväg, vilket saknade O_NOFOLLOW-kontroll och ägarkontroll.
+  const rootHandle = openVerifiedDirectory(backupRoot, {
+    create: true,
+    label: `backupkatalogen ${backupRoot}`,
+  });
+  rootHandle.close();
 
   const stamp = backupStamp();
   const targetDir = path.join(backupRoot, `${prefix}-${stamp}`);
   if (fs.existsSync(targetDir)) throw new Error(`katalogen finns redan: ${targetDir}`);
-  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(targetDir, 0o700);
+  const targetHandle = openVerifiedDirectory(targetDir, {
+    create: true,
+    label: `målkatalogen ${targetDir}`,
+  });
+  targetHandle.close();
   fsyncDir(backupRoot);
   const archive = path.join(targetDir, 'uploads.tar.gz');
   const source = walkFiles(uploadsDir);

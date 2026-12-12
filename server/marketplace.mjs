@@ -132,6 +132,10 @@ function normalizeWebsite(value) {
   return url.toString();
 }
 
+/**
+ * @param {Record<string, unknown>} input
+ * @param {Record<string, import('node:sqlite').SQLOutputValue>|null} [existing]
+ */
 function validatePartner(input, existing = null) {
   const name = text(input.name ?? existing?.name, 80);
   const description = text(input.description ?? existing?.description, 600);
@@ -150,6 +154,10 @@ function validatePartner(input, existing = null) {
   };
 }
 
+/**
+ * @param {Record<string, unknown>} input
+ * @param {Record<string, import('node:sqlite').SQLOutputValue>|null} [existing]
+ */
 function validateReward(input, existing = null) {
   const title = text(input.title ?? existing?.title, 100);
   const description = text(input.description ?? existing?.description, 600);
@@ -176,7 +184,10 @@ function normalizeCode(value) {
 export function partnerLogo(partnerId) {
   const row = db.prepare('SELECT logo_mime, logo_data FROM partners WHERE id = ?').get(partnerId);
   if (!row?.logo_data || !row.logo_mime) return null;
-  return { mime: row.logo_mime, data: Buffer.from(row.logo_data) };
+  return {
+    mime: String(row.logo_mime),
+    data: Buffer.from(/** @type {Uint8Array} */ (row.logo_data)),
+  };
 }
 
 /**
@@ -185,7 +196,7 @@ export function partnerLogo(partnerId) {
  * eller hur många koder som är utdelade totalt.
  */
 export function studentMarketplace(userId) {
-  const total = balance(userId);
+  const total = Number(balance(userId) ?? 0);
   const partners = db.prepare('SELECT * FROM partners WHERE active = 1 ORDER BY sort_order ASC, name ASC').all();
   const rewards = db.prepare(`
     SELECT r.*, p.name AS partner_name
@@ -208,10 +219,12 @@ export function studentMarketplace(userId) {
       description: partner.description,
       offer: partner.offer,
       website: partner.website,
-      logoUrl: partner.logo_mime ? `/api/partners/${encodeURIComponent(partner.id)}/logo?t=${encodeURIComponent(partner.updated_at)}` : null,
+      logoUrl: partner.logo_mime
+        ? `/api/partners/${encodeURIComponent(String(partner.id))}/logo?t=${encodeURIComponent(String(partner.updated_at))}`
+        : null,
     })),
     rewards: rewards.map((reward) => {
-      const codesLeft = available.get(reward.id) ?? 0;
+      const codesLeft = Number(available.get(reward.id) ?? 0);
       const redemption = claimed.get(reward.id) ?? null;
       return {
         id: reward.id,
@@ -221,9 +234,9 @@ export function studentMarketplace(userId) {
         description: reward.description,
         pointsCost: reward.points_cost,
         pointsMode: reward.points_mode,
-        pointsSpent: redemption?.pointsSpent ?? (reward.points_mode === 'deduct' ? reward.points_cost : 0),
+        pointsSpent: redemption?.pointsSpent ?? (reward.points_mode === 'deduct' ? Number(reward.points_cost) : 0),
         availableCodes: codesLeft,
-        canUnlock: !redemption && total >= reward.points_cost && codesLeft > 0,
+        canUnlock: !redemption && total >= Number(reward.points_cost) && codesLeft > 0,
         claimed: Boolean(redemption),
         redemption,
       };
@@ -269,9 +282,10 @@ export function activateReward(user, rewardId) {
       return { redemption: redemptionPayload(existing), balance: balance(user.id), alreadyClaimed: true };
     }
 
-    const total = balance(user.id);
-    if (total < reward.points_cost) {
-      throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', `Du behöver ${reward.points_cost - total} poäng till för att låsa upp den här belöningen.`);
+    const total = Number(balance(user.id) ?? 0);
+    const pointsCost = Number(reward.points_cost);
+    if (total < pointsCost) {
+      throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', `Du behöver ${pointsCost - total} poäng till för att låsa upp den här belöningen.`);
     }
 
     const candidate = db.prepare(
@@ -283,10 +297,10 @@ export function activateReward(user, rewardId) {
 
     let pointsSpent = 0;
     if (reward.points_mode === 'deduct') {
-      const deduction = award(user.id, -reward.points_cost, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
+      const deduction = award(user.id, -pointsCost, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
       if (!deduction.awarded) throw new MarketplaceError(409, 'UNLOCK_FAILED', 'Upplåsningen kunde inte genomföras. Försök igen.');
-      if (balance(user.id) < 0) throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', 'Du har inte tillräckligt med poäng.');
-      pointsSpent = reward.points_cost;
+      if (Number(balance(user.id)) < 0) throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', 'Du har inte tillräckligt med poäng.');
+      pointsSpent = pointsCost;
     }
 
     const ts = nowIso();
@@ -302,7 +316,7 @@ export function activateReward(user, rewardId) {
       (id, user_id, partner_id, reward_id, code_id, partner_name, reward_title, code, points_cost, points_spent, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, user.id, reward.partner_id, reward.id, candidate.id, reward.partner_name, reward.title,
-        candidate.code, reward.points_cost, pointsSpent, ts);
+        candidate.code, pointsCost, pointsSpent, ts);
 
     const row = db.prepare('SELECT * FROM reward_redemptions WHERE id = ?').get(id);
     return { redemption: redemptionPayload(row), balance: balance(user.id), alreadyClaimed: false };
@@ -311,6 +325,10 @@ export function activateReward(user, rewardId) {
 
 // -------------------------------------------------------------------- admin
 
+/**
+ * @param {Record<string, import('node:sqlite').SQLOutputValue>} row
+ * @param {{ rewardCount: number, codeCounts: { available: number, assigned: number, redeemed: number, disabled: number } }|null} [stats]
+ */
 function partnerPayload(row, stats = null) {
   return {
     id: row.id,
@@ -320,7 +338,9 @@ function partnerPayload(row, stats = null) {
     website: row.website,
     active: Boolean(row.active),
     sortOrder: row.sort_order,
-    logoUrl: row.logo_mime ? `/api/partners/${encodeURIComponent(row.id)}/logo?t=${encodeURIComponent(row.updated_at)}` : null,
+    logoUrl: row.logo_mime
+      ? `/api/partners/${encodeURIComponent(String(row.id))}/logo?t=${encodeURIComponent(String(row.updated_at))}`
+      : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(stats ? { rewardCount: stats.rewardCount, codeCounts: stats.codeCounts } : {}),
@@ -341,12 +361,12 @@ export function adminPartners() {
         WHERE r.partner_id = p.id AND c.status = 'disabled') AS disabled_codes
     FROM partners p ORDER BY p.sort_order ASC, p.name ASC`).all();
   return rows.map((row) => partnerPayload(row, {
-    rewardCount: row.reward_count,
+    rewardCount: Number(row.reward_count),
     codeCounts: {
-      available: row.available_codes,
-      assigned: row.assigned_codes,
-      redeemed: row.redeemed_codes,
-      disabled: row.disabled_codes,
+      available: Number(row.available_codes),
+      assigned: Number(row.assigned_codes),
+      redeemed: Number(row.redeemed_codes),
+      disabled: Number(row.disabled_codes),
     },
   }));
 }
@@ -358,7 +378,8 @@ export function createPartner(input) {
   db.prepare(`INSERT INTO partners (id, name, description, offer, website, active, sort_order, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, data.name, data.description, data.offer, data.website, data.active ? 1 : 0, data.sortOrder, ts, ts);
-  return partnerPayload(db.prepare('SELECT * FROM partners WHERE id = ?').get(id), {
+  return partnerPayload(/** @type {Record<string, import('node:sqlite').SQLOutputValue>} */
+  (db.prepare('SELECT * FROM partners WHERE id = ?').get(id)), {
     rewardCount: 0,
     codeCounts: { available: 0, assigned: 0, redeemed: 0, disabled: 0 },
   });
@@ -371,13 +392,14 @@ export function updatePartner(id, input) {
   db.prepare(`UPDATE partners SET name = ?, description = ?, offer = ?, website = ?, active = ?, sort_order = ?, updated_at = ?
     WHERE id = ?`)
     .run(data.name, data.description, data.offer, data.website, data.active ? 1 : 0, data.sortOrder, nowIso(), id);
-  return partnerPayload(db.prepare('SELECT * FROM partners WHERE id = ?').get(id));
+  return partnerPayload(/** @type {Record<string, import('node:sqlite').SQLOutputValue>} */
+  (db.prepare('SELECT * FROM partners WHERE id = ?').get(id)));
 }
 
 export function deletePartner(id) {
   const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
-  const history = db.prepare('SELECT COUNT(*) AS n FROM reward_redemptions WHERE partner_id = ?').get(id).n;
+  const history = Number(db.prepare('SELECT COUNT(*) AS n FROM reward_redemptions WHERE partner_id = ?').get(id)?.n ?? 0);
   if (history) {
     throw new MarketplaceError(409, 'PARTNER_HAS_HISTORY',
       'Företaget har inlösta belöningar och kan inte tas bort. Stäng av det i stället så att historiken finns kvar.');
@@ -392,7 +414,7 @@ export function setPartnerLogo(id, mime, buffer) {
   if (!LOGO_TYPES.has(mime)) throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Logotypen måste vara PNG eller JPEG.');
   if (!buffer.length) throw new MarketplaceError(400, 'EMPTY_LOGO', 'Logotypfilen är tom.');
   if (buffer.length > MAX_LOGO_BYTES) throw new MarketplaceError(413, 'LOGO_TOO_LARGE', 'Logotypen är större än 256 kB.');
-  const signature = LOGO_TYPES.get(mime);
+  const signature = /** @type {readonly number[]} */ (LOGO_TYPES.get(mime));
   if (!signature.every((byte, index) => buffer[index] === byte)) {
     throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Filen är inte en giltig PNG- eller JPEG-bild.');
   }
@@ -469,7 +491,7 @@ export function updateReward(id, input) {
 export function deleteReward(id) {
   const existing = db.prepare('SELECT id FROM partner_rewards WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_REWARD', 'Belöningen hittades inte.');
-  const used = db.prepare("SELECT COUNT(*) AS n FROM reward_codes WHERE reward_id = ? AND status IN ('assigned', 'redeemed')").get(id).n;
+  const used = Number(db.prepare("SELECT COUNT(*) AS n FROM reward_codes WHERE reward_id = ? AND status IN ('assigned', 'redeemed')").get(id)?.n ?? 0);
   if (used) {
     throw new MarketplaceError(409, 'REWARD_IN_USE',
       'Belöningen har koder som delats ut eller använts och kan därför inte tas bort. Stäng av den i stället.');
@@ -503,7 +525,7 @@ export function listCodes({ rewardId = null, status = null, limit = 100, offset 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const safeLimit = Math.min(500, Math.max(1, Number(limit) || 100));
   const safeOffset = Math.max(0, Number(offset) || 0);
-  const total = db.prepare(`SELECT COUNT(*) AS n FROM reward_codes c ${where}`).get(...params).n;
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM reward_codes c ${where}`).get(...params)?.n ?? 0);
   const rows = db.prepare(`
     SELECT c.*, r.title AS reward_title, r.partner_id, p.name AS partner_name, u.display_name AS assigned_name
     FROM reward_codes c
@@ -513,7 +535,7 @@ export function listCodes({ rewardId = null, status = null, limit = 100, offset 
     ${where} ORDER BY c.created_at DESC, c.rowid DESC LIMIT ? OFFSET ?`).all(...params, safeLimit, safeOffset);
   const counts = Object.fromEntries(CODE_STATUSES.map((value) => [value, 0]));
   for (const row of db.prepare(`SELECT c.status, COUNT(*) AS n FROM reward_codes c ${where} GROUP BY c.status`).all(...params)) {
-    counts[row.status] = row.n;
+    counts[String(row.status)] = Number(row.n);
   }
   return { total, counts, codes: rows.map(codePayload) };
 }
@@ -585,7 +607,7 @@ export function adminRedemptions({ partnerId = null, limit = 100, offset = 0 } =
   const params = partnerId ? [partnerId] : [];
   const safeLimit = Math.min(500, Math.max(1, Number(limit) || 100));
   const safeOffset = Math.max(0, Number(offset) || 0);
-  const total = db.prepare(`SELECT COUNT(*) AS n FROM reward_redemptions x ${where}`).get(...params).n;
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM reward_redemptions x ${where}`).get(...params)?.n ?? 0);
   const rows = db.prepare(`
     SELECT x.*, u.display_name AS user_name, u.email AS user_email
     FROM reward_redemptions x LEFT JOIN users u ON u.id = x.user_id
@@ -603,7 +625,7 @@ export function adminRedemptions({ partnerId = null, limit = 100, offset = 0 } =
 }
 
 export function marketplaceStats() {
-  const one = (sql) => db.prepare(sql).get().n;
+  const one = (sql) => Number(db.prepare(sql).get()?.n ?? 0);
   return {
     partners: one('SELECT COUNT(*) AS n FROM partners'),
     activePartners: one('SELECT COUNT(*) AS n FROM partners WHERE active = 1'),

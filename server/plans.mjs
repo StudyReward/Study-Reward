@@ -50,7 +50,7 @@ export function subscriptionRow(userId) {
 export function subscriptionFor(userId) {
   const row = subscriptionRow(userId);
   if (!row) return { premium: false, plan: null, expiresAt: null, daysLeft: 0 };
-  const msLeft = new Date(row.expires_at).getTime() - Date.now();
+  const msLeft = new Date(String(row.expires_at)).getTime() - Date.now();
   return {
     premium: true,
     plan: planById(row.plan_id) ? planSummary(planById(row.plan_id)) : { id: row.plan_id, months: row.months, totalOre: row.price_ore },
@@ -81,7 +81,13 @@ export const paymentIntentOf = (value) => (typeof value === 'string'
  * status (t.ex. en återbetalning som redan registrerats). Då köas ingen
  * "activated"-händelse här, utan bara den status som faktiskt gäller.
  */
-export function activate(userId, planId, { source, reference = null, months = null, priceOre = null, notify = true } = {}) {
+/**
+ * @param {string} userId
+ * @param {string} planId
+ * @param {{ source: string, reference?: string|null, months?: number|null,
+ *   priceOre?: number|null, notify?: boolean }} options
+ */
+export function activate(userId, planId, { source, reference = null, months = null, priceOre = null, notify = true }) {
   const plan = planById(planId);
   if (!plan) throw new Error('Okänd plan');
   if (reference) {
@@ -95,7 +101,7 @@ export function activate(userId, planId, { source, reference = null, months = nu
     const now = new Date();
     const current = subscriptionRow(userId);
     // En ny period börjar när den gamla tar slut, så inga dagar går förlorade.
-    const startsAt = current && new Date(current.expires_at) > now ? new Date(current.expires_at) : now;
+    const startsAt = current && new Date(String(current.expires_at)) > now ? new Date(String(current.expires_at)) : now;
     const expires = new Date(startsAt);
     expires.setUTCMonth(expires.getUTCMonth() + (months ?? plan.months));
     const id = newId();
@@ -142,12 +148,12 @@ export const orderPayloadById = (id) => orderPayload(orderById(id));
 export function createOrder(userId, planId, method = 'invoice') {
   const plan = planById(planId);
   if (!plan) {
-    const error = new Error('PLAN_NOT_FOUND');
+    const error = /** @type {Error & { code?: string }} */ (new Error('PLAN_NOT_FOUND'));
     error.code = 'PLAN_NOT_FOUND';
     throw error;
   }
   if (!['stripe', 'invoice'].includes(method)) {
-    const error = new Error('BAD_METHOD');
+    const error = /** @type {Error & { code?: string }} */ (new Error('BAD_METHOD'));
     error.code = 'BAD_METHOD';
     throw error;
   }
@@ -183,6 +189,10 @@ export function allOrders(limit = 100) {
  * Markerar en order betald och aktiverar perioden. Anropas av Stripe-
  * bekräftelsen eller av en administratör efter mottagen betalning.
  *
+ * @param {string} orderId
+ * @param {{ providerRef?: string|null, paymentIntent?: string|null, note?: string|null,
+ *   audit?: SubscriptionAudit|null, adminActorId?: string|null }} [options]
+ *
  * Övergången är atomisk och kan bara ske en gång per order, så en dubblerad
  * webhook eller ett upprepat confirm-anrop ger ingen extra prenumeration.
  * En betalning som kommer efter att ordern avbrutits eller gått ut aktiveras
@@ -201,7 +211,7 @@ export function markOrderPaid(orderId, {
 } = {}) {
   const row = orderById(orderId);
   if (!row) {
-    const error = new Error('ORDER_NOT_FOUND');
+    const error = /** @type {Error & { code?: string }} */ (new Error('ORDER_NOT_FOUND'));
     error.code = 'ORDER_NOT_FOUND';
     throw error;
   }
@@ -231,8 +241,9 @@ export function markOrderPaid(orderId, {
     if (!owner) return { changed: true, userMissing: true };
     // Händelsen köas inte här: perioden kan stängas direkt nedan, och då ska
     // det externa systemet aldrig få besked om en aktivering som aldrig gällde.
-    const activation = activate(row.user_id, row.plan_id, {
-      source: row.method, reference: `order:${row.id}`, months: row.months, priceOre: row.amount_ore,
+    const activation = activate(String(row.user_id), String(row.plan_id), {
+      source: String(row.method), reference: `order:${row.id}`,
+      months: Number(row.months), priceOre: Number(row.amount_ore),
       notify: false,
     });
     // Tvister som sparades innan ordern kunde matchas (t.ex. för att
@@ -251,7 +262,7 @@ export function markOrderPaid(orderId, {
       if (pendingRefund) {
         recordOrderRefund(orderId, {
           full: pendingRefund.full,
-          refundedOre: pendingRefund.refundedOre,
+          refundedOre: pendingRefund.refundedOre == null ? null : Number(pendingRefund.refundedOre),
           // Samma formulering som webhooken använder när ordern redan är känd,
           // så att orderns historik blir densamma oavsett ordning.
           note: pendingRefund.full
@@ -269,6 +280,7 @@ export function markOrderPaid(orderId, {
         resolveRefundIncidentsForPayment(paymentIntent);
       }
     }
+    /** @type {'open'|'won'|'lost'|null} */
     let pendingDispute = null;
     if (subscription && (orderById(orderId)?.dispute_state ?? 'none') === 'none' && paymentIntent) {
       // En tvist som kom före betalningen har ingen orderkoppling ännu, men är
@@ -284,13 +296,15 @@ export function markOrderPaid(orderId, {
     // H3.6.8 (A2): en administratörs manuella betalningsbekräftelse äger
     // settlementen. Då tillskrivs övergången administratören med admin-
     // vokabulären – aldrig 'system' och aldrig webhook-*.
+    /** @type {SubscriptionAudit|null} */
     const settlementContext = adminActorId
       ? {
+        orderId,
         actorUserId: adminActorId,
         source: 'Manuell betalningsbekräftelse',
         actionMap: { 'webhook-revoke': 'premium-revoke', 'webhook-pause': 'premium-pause' },
       }
-      : audit;
+      : (audit ?? null);
     const auditPrefix = settlementContext?.source ?? `Stripe ${settlementContext?.type ?? 'webhook'}`;
     const settlementAudit = (webhookAction, reason) => (settlementContext ? {
       orderId, eventId: settlementContext.eventId ?? null,
@@ -298,21 +312,22 @@ export function markOrderPaid(orderId, {
       reason: `${auditPrefix}: ${reason}`,
       actorUserId: settlementContext.actorUserId,
     } : null);
+    /** @type {'refund_revoked'|'dispute_revoked'|'dispute_paused'|null} */
     let settlement = null;
     if (subscription && settled?.refund_state === 'full') {
-      revokeSubscription(subscription.id, 'Full återbetalning registrerad före betalningen', {
+      revokeSubscription(String(subscription.id), 'Full återbetalning registrerad före betalningen', {
         audit: settlementAudit('webhook-revoke',
           'full återbetalning registrerad före betalningen. Premium återkallades.'),
       });
       settlement = 'refund_revoked';
     } else if (subscription && settled?.dispute_state === 'lost') {
-      revokeSubscription(subscription.id, 'Tvist förlorad registrerad före betalningen', {
+      revokeSubscription(String(subscription.id), 'Tvist förlorad registrerad före betalningen', {
         audit: settlementAudit('webhook-revoke',
           'förlorad tvist registrerad före betalningen. Premium återkallades.'),
       });
       settlement = 'dispute_revoked';
     } else if (subscription && settled?.dispute_state === 'open') {
-      pauseSubscription(subscription.id, 'Tvist registrerad före betalningen', {
+      pauseSubscription(String(subscription.id), 'Tvist registrerad före betalningen', {
         audit: settlementAudit('webhook-pause',
           'öppen tvist registrerad före betalningen. Premium pausades.'),
       });
@@ -384,7 +399,10 @@ export function cancelOrder(orderId, userId = null) {
   return orderPayload(orderById(orderId));
 }
 
-/** Order som Stripe markerat som utgången. En betald eller avbruten order rörs inte. */
+/**
+ * Order som Stripe markerat som utgången. En betald eller avbruten order rörs inte.
+ * @param {string} orderId @param {string|null} [note]
+ */
 export function expireOrder(orderId, note = null) {
   const row = orderById(orderId);
   if (!row) return null;
@@ -394,7 +412,10 @@ export function expireOrder(orderId, note = null) {
   return orderPayload(orderById(orderId));
 }
 
-/** Order där Stripe rapporterat att betalningen misslyckades. */
+/**
+ * Order där Stripe rapporterat att betalningen misslyckades.
+ * @param {string} orderId @param {string|null} [note]
+ */
 export function failOrder(orderId, note = null) {
   const row = orderById(orderId);
   if (!row) return null;
@@ -435,10 +456,14 @@ export function appendOrderNote(orderId, note) {
  * kända återbetalda beloppet behålls. Därför kan en betalningshändelse som
  * kommer efter återbetalningen avgöras på samma sätt som om den kom före.
  */
+/**
+ * @param {string} orderId
+ * @param {{ full?: boolean, refundedOre?: number|null, note?: string|null }} [options]
+ */
 export function recordOrderRefund(orderId, { full = false, refundedOre = null, note = null } = {}) {
   const row = orderById(orderId);
   if (!row) return null;
-  const amount = Number.isInteger(refundedOre) && refundedOre >= 0 ? refundedOre : null;
+  const amount = refundedOre !== null && Number.isInteger(refundedOre) && refundedOre >= 0 ? refundedOre : null;
   const incoming = full ? 'full' : 'partial';
   // En fördröjd delåterbetalning som kommer efter en full återbetalning får
   // varken sänka läget eller skriva över orderns befintliga förklaring. Alla
@@ -487,7 +512,11 @@ export function orderDisputeSummary(orderId) {
  * medan en annan tvist är förlorad. Saknas tvistrader (t.ex. en händelse som
  * bara bär order-id) används händelsens läge som förut.
  */
-export function recordOrderDispute(orderId, { state, disputeId = null, note = null } = {}) {
+/**
+ * @param {string} orderId
+ * @param {{ state: 'open'|'won'|'lost', disputeId?: string|null, note?: string|null }} options
+ */
+export function recordOrderDispute(orderId, { state, disputeId = null, note = null }) {
   if (!['open', 'won', 'lost'].includes(state)) return null;
   const row = orderById(orderId);
   if (!row) return null;
@@ -553,6 +582,11 @@ export function recordStripeEvent(eventId, eventType) {
  * automatiskt. Ett unikt event-id gör att upprepade leveranser av samma händelse
  * bara ger en post. Endast nödvändiga betalningsuppgifter sparas – aldrig
  * kortdata och aldrig hela den råa webhook-payloaden.
+ */
+/**
+ * @param {{ eventId: string, eventType: string, sessionId?: string|null,
+ *   paymentReference?: string|null, orderId?: string|null, amountOre?: number|null,
+ *   currency?: string|null, reason: string, eventCreatedAt?: string|null }} incident
  */
 export function noteStripeIncident({
   eventId, eventType, sessionId = null, paymentReference = null, orderId = null,
@@ -657,6 +691,11 @@ function writeSubscriptionAudit({ audit, subscriptionId, from, to, note }) {
  * statusen. En misslyckad insättning rullar därför tillbaka både statusen,
  * outbox-raden och raden – och bara en verklig övergång sparas.
  */
+/**
+ * @param {string} subscriptionId @param {string[]} from @param {string} to
+ * @param {string|null} note @param {string} eventType
+ * @param {{ audit?: SubscriptionAudit|null }} [options]
+ */
 function setSubscriptionStatus(subscriptionId, from, to, note, eventType, { audit = null } = {}) {
   // Statusändringen och outbox-raden är en enda transaktion. Misslyckas
   // insättningen rullas statusen tillbaka, så appens Premium och de externa
@@ -698,7 +737,17 @@ function setSubscriptionStatus(subscriptionId, from, to, note, eventType, { audi
   });
 }
 
-/** Pausar en aktiv period vid en öppen tvist. */
+/**
+ * Granskningsunderlag för en automatisk statusövergång.
+ * @typedef {{ orderId?: string|null, eventId?: string|null, action?: string, reason?: string|null,
+ *   actorUserId?: string|null, type?: string, source?: string,
+ *   actionMap?: Record<string, string> }} SubscriptionAudit
+ */
+
+/**
+ * Pausar en aktiv period vid en öppen tvist.
+ * @param {string} id @param {string|null} [note] @param {{ audit?: SubscriptionAudit|null }} [options]
+ */
 export const pauseSubscription = (id, note = null, options = {}) =>
   setSubscriptionStatus(id, ['active'], 'paused', note, 'subscription.paused', options);
 
@@ -710,17 +759,23 @@ export const pauseSubscription = (id, note = null, options = {}) =>
  * Anroparen får tillbaka raden med resumeBlocked = 'EXPIRED' och ingen
  * händelse köas.
  */
+/**
+ * @param {string} id @param {string|null} [note] @param {{ audit?: SubscriptionAudit|null }} [options]
+ */
 export function resumeSubscription(id, note = null, options = {}) {
   const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) ?? null;
   if (!row) return null;
-  if (row.status === 'paused' && new Date(row.expires_at).getTime() <= Date.now()) {
+  if (row.status === 'paused' && new Date(String(row.expires_at)).getTime() <= Date.now()) {
     // Ingen övergång skedde: avvisningen ger ingen granskningsrad här.
     return { ...row, resumeBlocked: 'EXPIRED' };
   }
   return setSubscriptionStatus(id, ['paused'], 'active', note, 'subscription.resumed', options);
 }
 
-/** Återkallar Premium efter förlorad tvist eller full återbetalning. */
+/**
+ * Återkallar Premium efter förlorad tvist eller full återbetalning.
+ * @param {string} id @param {string|null} [note] @param {{ audit?: SubscriptionAudit|null }} [options]
+ */
 export const revokeSubscription = (id, note = null, options = {}) =>
   setSubscriptionStatus(id, ['active', 'paused'], 'revoked', note, 'subscription.revoked', options);
 
@@ -761,6 +816,9 @@ function trackDisputeEvidenceEvent({ before, after, eventId }) {
 /**
  * Sparar en tvist. Ett slutgiltigt utfall skrivs aldrig över, så att en
  * fördröjd händelse inte kan ändra en redan avgjord tvist.
+ * @param {{ disputeId: string, orderId?: string|null, userId?: string|null,
+ *   paymentIntent?: string|null, chargeId?: string|null, amountOre?: number|null,
+ *   currency?: string|null, status: string, eventId?: string|null }} dispute
  */
 export function recordDispute({
   disputeId, orderId = null, userId = null, paymentIntent = null, chargeId = null,
@@ -802,6 +860,9 @@ export function recordDispute({
  * Tvistläget för en betalning, sammanvägt över alla tvister som hör till den.
  * Ett förlorat utfall väger tyngst, därefter en pågående tvist. Ett vunnet
  * utfall ger ingen ändring (perioden får vara aktiv).
+ */
+/**
+ * @param {string} paymentIntent @param {string|null} [orderId]
  */
 export function pendingDisputeState(paymentIntent, orderId = null) {
   if (!paymentIntent) return null;
@@ -854,6 +915,9 @@ export function linkDisputesToOrder(paymentIntent, orderId) {
  * Sparar en återbetalning som ännu inte kunnat kopplas till en order. Raden är
  * idempotent per event-id och behåller det högsta kända återbetalda beloppet,
  * så att en fördröjd eller upprepad leverans inte kan sänka läget.
+ * @param {{ eventId: string, paymentIntent?: string|null, chargeId?: string|null,
+ *   orderId?: string|null, amountOre?: number|null, refundedOre?: number|null,
+ *   full?: boolean }} refund
  */
 export function recordPendingRefund({
   eventId, paymentIntent = null, chargeId = null, orderId = null,
@@ -882,6 +946,9 @@ export function recordPendingRefund({
 }
 
 /** Sammanvägt återbetalningsläge för en betalning som ännu saknar order. */
+/**
+ * @param {string} paymentIntent @param {string|null} [orderId]
+ */
 export function pendingRefundForPayment(paymentIntent, orderId = null) {
   if (!paymentIntent) return null;
   // Samma avgränsning som för tvister: en återbetalning som redan hör till en
@@ -947,6 +1014,12 @@ export function incidentPaymentEvidence(eventId, { sessionId = null } = {}) {
  * Premium återkallas/pausas/återupptas genom samma funktioner som webhooken
  * använder, så outbox-raden skrivs i samma transaktion som statusen.
  */
+/**
+ * @param {string} orderId
+ * @param {{ paymentIntent?: string|null, chargeId?: string|null, eventId?: string|null,
+ *   disputeId?: string|null, origin?: string, auditActorId?: string|null,
+ *   auditEventId?: string|null }} [options]
+ */
 export function applyChargeEvidenceToOrder(orderId, {
   paymentIntent = null, chargeId = null, eventId = null, disputeId = null,
   // H3.6: samma idempotenta tillämpning används av mutabakatskön. Etiketten
@@ -970,24 +1043,24 @@ export function applyChargeEvidenceToOrder(orderId, {
     // rader med samma charge – men bara när de saknar order eller redan hör
     // till samma order. En rad som hör till en annan order rörs aldrig.
     if (eventId) {
-      bound += db.prepare(`UPDATE payment_refunds SET order_id = ?,
+      bound += Number(db.prepare(`UPDATE payment_refunds SET order_id = ?,
           payment_intent = COALESCE(payment_intent, ?)
-        WHERE event_id = ?`).run(orderId, paymentIntent, eventId).changes;
+        WHERE event_id = ?`).run(orderId, paymentIntent, eventId).changes);
     }
     if (disputeId) {
-      bound += db.prepare(`UPDATE payment_disputes SET order_id = ?,
+      bound += Number(db.prepare(`UPDATE payment_disputes SET order_id = ?,
           payment_intent = COALESCE(payment_intent, ?)
-        WHERE dispute_id = ?`).run(orderId, paymentIntent, disputeId).changes;
+        WHERE dispute_id = ?`).run(orderId, paymentIntent, disputeId).changes);
     }
     if (chargeId) {
-      bound += db.prepare(`UPDATE payment_refunds SET order_id = ?,
+      bound += Number(db.prepare(`UPDATE payment_refunds SET order_id = ?,
           payment_intent = COALESCE(payment_intent, ?)
         WHERE charge_id = ? AND (order_id IS NULL OR order_id = ?)`)
-        .run(orderId, paymentIntent, chargeId, orderId).changes;
-      bound += db.prepare(`UPDATE payment_disputes SET order_id = ?,
+        .run(orderId, paymentIntent, chargeId, orderId).changes);
+      bound += Number(db.prepare(`UPDATE payment_disputes SET order_id = ?,
           payment_intent = COALESCE(payment_intent, ?)
         WHERE charge_id = ? AND (order_id IS NULL OR order_id = ?)`)
-        .run(orderId, paymentIntent, chargeId, orderId).changes;
+        .run(orderId, paymentIntent, chargeId, orderId).changes);
     }
     const refund = eventId
       ? db.prepare('SELECT * FROM payment_refunds WHERE event_id = ?').get(eventId) ?? null
@@ -1002,7 +1075,7 @@ export function applyChargeEvidenceToOrder(orderId, {
     if (refund) {
       recordOrderRefund(orderId, {
         full: Boolean(refund.full),
-        refundedOre: refund.refunded_ore,
+        refundedOre: refund.refunded_ore == null ? null : Number(refund.refunded_ore),
         note: `${label}: återbetalning registrerad från sparade bevis.`,
       });
       appendOrderNote(orderId, refund.full
@@ -1043,9 +1116,10 @@ export function applyChargeEvidenceToOrder(orderId, {
     // H3.6.4: granskningsraden skrivs av statuslagret i samma transaktion som
     // övergången. Här byggs bara underlaget, så en övergång aldrig kan få två
     // rader och en oförändrad status aldrig får en falsk rad.
+    /** @param {string} to @returns {SubscriptionAudit|null} */
     const auditFor = (to) => (auditActorId ? {
       orderId,
-      eventId: evidenceEventId,
+      eventId: evidenceEventId == null ? null : String(evidenceEventId),
       actorUserId: auditActorId,
       action: 'reconciliation-apply',
       reason: `${label}: ${to === 'revoked' ? 'Premium återkallades'
@@ -1054,19 +1128,19 @@ export function applyChargeEvidenceToOrder(orderId, {
     let applied = 'none';
     if (subscription) {
       if (fresh?.refund_state === 'full' && subscription.status !== 'revoked') {
-        revokeSubscription(subscription.id, `${label}: full återbetalning`, { audit: auditFor('revoked') });
+        revokeSubscription(String(subscription.id), `${label}: full återbetalning`, { audit: auditFor('revoked') });
         applied = 'revoked';
       } else if (fresh?.dispute_state === 'lost' && subscription.status !== 'revoked') {
-        revokeSubscription(subscription.id, `${label}: förlorad tvist`, { audit: auditFor('revoked') });
+        revokeSubscription(String(subscription.id), `${label}: förlorad tvist`, { audit: auditFor('revoked') });
         applied = 'revoked';
       } else if (fresh?.dispute_state === 'open' && subscription.status === 'active') {
-        pauseSubscription(subscription.id, `${label}: öppen tvist`, { audit: auditFor('paused') });
+        pauseSubscription(String(subscription.id), `${label}: öppen tvist`, { audit: auditFor('paused') });
         applied = 'paused';
       } else if (fresh?.dispute_state === 'won' && subscription.status === 'paused') {
-        const resumed = resumeSubscription(subscription.id, `${label}: tvist vunnen`, { audit: auditFor('active') });
+        const resumed = resumeSubscription(String(subscription.id), `${label}: tvist vunnen`, { audit: auditFor('active') });
         applied = resumed?.resumeBlocked === 'EXPIRED' ? 'expired' : 'resumed';
       } else {
-        applied = subscription.status;
+        applied = String(subscription.status);
       }
     }
     return {
@@ -1086,6 +1160,9 @@ export function applyChargeEvidenceToOrder(orderId, {
  * H3.6.10 (A1-2): anropas även från konfliktdalen, så att ett terminalt
  * closed/lost får ett bestående outcome och en sen created/needs_response
  * aldrig kan skriva tillbaka en icke-terminal status.
+ */
+/**
+ * @param {string} disputeId @param {string} outcome @param {string|null} [eventId]
  */
 export function closeDispute(disputeId, outcome, eventId = null) {
   const before = disputeById(disputeId);
@@ -1199,13 +1276,18 @@ async function stripeRequest(pathname, params, { timeoutMs = 20_000 } = {}) {
     });
   } catch (error) {
     // AbortSignal.timeout ger TimeoutError; en nätverksstörning ger TypeError.
-    const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    const failure = /** @type {{ name?: string, message?: string }} */ (error);
+    const timeout = failure?.name === 'TimeoutError' || failure?.name === 'AbortError';
     throw new StripeRequestError(
       timeout ? 'timeout' : 'network',
-      timeout ? 'Stripe svarade inte i tid' : String(error?.message || error),
+      timeout ? 'Stripe svarade inte i tid' : String(failure?.message || error),
       { retryable: true },
     );
   }
+  // Svaret från Stripe är dynamisk JSON. Typen är medvetet `any`: fälten
+  // kontrolleras vid varje användning (t.ex. payment_status), och ett försök
+  // att beskriva hela Stripe-schemat här skulle bli en kopia som glider isär.
+  /** @type {any} */
   let data = null;
   let parsed = false;
   try {
@@ -1377,23 +1459,23 @@ export async function linkPendingChargeEventsToPayment(paymentIntent, {
     // fail-closed på, och då får en global rad aldrig blockera en annan kunds
     // aktivering – den ligger kvar som avstämningspost i stället.
     const own = orderId
-      ? db.prepare(`SELECT
+      ? Number(db.prepare(`SELECT
             (SELECT COUNT(*) FROM payment_refunds WHERE order_id = ? AND payment_intent IS NULL)
           + (SELECT COUNT(*) FROM payment_disputes WHERE order_id = ? AND payment_intent IS NULL) AS n`)
-        .get(orderId, orderId).n
+        .get(orderId, orderId)?.n ?? 0)
       : 0;
     if (!own) return { ok: true, linked: 0, checked: pending.length, deferred: true };
     return lookup;
   }
-  const matched = pending.filter((id) => lookup.chargeIds.includes(id));
+  const matched = pending.filter((id) => (lookup.chargeIds ?? []).includes(id));
   if (!matched.length) return { ok: true, linked: 0, checked: pending.length };
   const linked = withTransaction(() => {
     let changes = 0;
     for (const chargeId of matched) {
-      changes += db.prepare(`UPDATE payment_refunds SET payment_intent = ?
-        WHERE charge_id = ? AND payment_intent IS NULL`).run(paymentIntent, chargeId).changes;
-      changes += db.prepare(`UPDATE payment_disputes SET payment_intent = ?
-        WHERE charge_id = ? AND payment_intent IS NULL`).run(paymentIntent, chargeId).changes;
+      changes += Number(db.prepare(`UPDATE payment_refunds SET payment_intent = ?
+        WHERE charge_id = ? AND payment_intent IS NULL`).run(paymentIntent, chargeId).changes);
+      changes += Number(db.prepare(`UPDATE payment_disputes SET payment_intent = ?
+        WHERE charge_id = ? AND payment_intent IS NULL`).run(paymentIntent, chargeId).changes);
     }
     return changes;
   });
@@ -1414,7 +1496,7 @@ export async function expireCheckoutSession(sessionId) {
     const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {});
     return { expired: true, status: session?.status ?? null };
   } catch (error) {
-    return { expired: false, reason: error.message };
+    return { expired: false, reason: /** @type {{ message?: string }} */ (error)?.message };
   }
 }
 
@@ -1429,8 +1511,9 @@ export async function createCheckout(userId, planId, origin, customerEmail = nul
     mode: 'payment',
     customer_email: customerEmail ?? undefined,
     client_reference_id: userId,
-    success_url: `${origin}/#/premium?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${origin}/#/premium?checkout=cancelled`,
+    // Retur till appen, inte till den publika landningssidan på "/".
+    success_url: `${origin}/app.html#/premium?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${origin}/app.html#/premium?checkout=cancelled`,
     line_items: [{
       quantity: 1,
       price_data: {
@@ -1454,6 +1537,11 @@ export async function createCheckout(userId, planId, origin, customerEmail = nul
  * så att en session som gått ut eller ett konto som raderats under väntan inte
  * kan aktivera Premium efteråt.
  */
+/**
+ * @param {string} userId
+ * @param {string} sessionId
+ * @param {{ beforeLocalWrite?: () => void }} [options]
+ */
 export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = {}) {
   if (!sessionId || !/^cs_[A-Za-z0-9_]+$/.test(sessionId)) throw new Error('BAD_SESSION');
   const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}`, null);
@@ -1469,7 +1557,7 @@ export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = 
     if (!order || order.user_id !== userId) throw new Error('WRONG_USER');
     const problem = paymentAmountProblem(session);
     if (problem) throw new Error(problem);
-    if (session.amount_total < order.amount_ore) throw new Error('AMOUNT_MISMATCH');
+    if (session.amount_total < Number(order.amount_ore)) throw new Error('AMOUNT_MISMATCH');
     // Innan ordern aktiveras: en återbetalning eller tvist som sparats utan
     // betalningskoppling måste först verifieras mot Stripe. Kan det inte göras
     // aktiveras ingen Premium – kunden får bekräfta igen när Stripe svarar.
@@ -1479,7 +1567,7 @@ export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = 
       paymentIntentOf(session.payment_intent), { requirePayment: true, orderId },
     );
     if (!pendingCharges.ok) {
-      const error = new Error('PAYMENT_VERIFICATION_PENDING');
+      const error = /** @type {Error & { code?: string }} */ (new Error('PAYMENT_VERIFICATION_PENDING'));
       error.code = 'PAYMENT_VERIFICATION_PENDING';
       throw error;
     }
@@ -1490,7 +1578,7 @@ export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = 
       // Premium direkt här. Det är en automatisk ändring och ska lämna samma
       // spår som webhooken. Det finns ingen Stripe-event för en bekräftelse,
       // så sessionens id sparas i orsaken i stället för att hitta på ett id.
-      audit: { action: 'confirm-settlement', source: `Stripe checkout ${session.id}` },
+      audit: { orderId, action: 'confirm-settlement', source: `Stripe checkout ${session.id}` },
     });
     return { paid: true, subscription: result.subscription, order: result.order, alreadyPaid: result.already };
   }
@@ -1507,7 +1595,7 @@ export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = 
     paymentIntentOf(session.payment_intent), { requirePayment: true },
   );
   if (!pendingCharges.ok) {
-    const error = new Error('PAYMENT_VERIFICATION_PENDING');
+    const error = /** @type {Error & { code?: string }} */ (new Error('PAYMENT_VERIFICATION_PENDING'));
     error.code = 'PAYMENT_VERIFICATION_PENDING';
     throw error;
   }
@@ -1517,29 +1605,132 @@ export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = 
 
 // ---------------------------------------------------------------- koder
 
+// H3.6.97: koden hade tidigare 10 hexadecimala tecken (40 bitar). Det är
+// fortfarande svårt att gissa online (10 försök per konto och kvart), men en
+// läckt databaskopia gav en liten nyckelrymd. Nu används 10 slumpbytes från
+// CSPRNG (80 bitar) i fem grupper om fyra tecken. Prefixet och utseendet är
+// oförändrat för den som skriver in koden; gamla koder fungerar som förut.
+const PREMIUM_CODE_BYTES = 10;
+export const PREMIUM_CODE_BITS = PREMIUM_CODE_BYTES * 8;
+
+/** Normaliserad form som både skapande och inlösen använder. */
+export function normalizePremiumCode(rawCode) {
+  return String(rawCode ?? '').trim().toUpperCase();
+}
+
+/** SHA-256 av den normaliserade koden. Hashningen är billig; koden är kort. */
+export function premiumCodeHash(rawCode) {
+  return crypto.createHash('sha256').update(normalizePremiumCode(rawCode)).digest('hex');
+}
+
+/**
+ * H3.6.98: läser vilken form premium_codes har. En ny databas saknar kolumnen
+ * `code` (bara hash). En äldre databas har den kvar tills migreringen har
+ * körts. Resultatet cachas: schemat ändras inte medan processen kör.
+ */
+/** @type {{ hashOnly: boolean, hasPlaintext: boolean }|null} */
+let premiumCodeSchemaCache = null;
+export function premiumCodeSchema() {
+  if (premiumCodeSchemaCache) return premiumCodeSchemaCache;
+  const columns = db.prepare('PRAGMA table_info(premium_codes)').all().map((column) => column.name);
+  premiumCodeSchemaCache = {
+    hashOnly: columns.includes('code_hash') && !columns.includes('code'),
+    hasPlaintext: columns.includes('code'),
+  };
+  return premiumCodeSchemaCache;
+}
+
+/** Bara för test som byter schema i samma process. */
+export function resetPremiumCodeSchemaCache() {
+  premiumCodeSchemaCache = null;
+}
+
+/**
+ * @param {string} planId @param {string|null} [note]
+ */
 export function createPremiumCode(planId, note = null) {
   if (!planById(planId)) throw new Error('PLAN_NOT_FOUND');
-  const code = `SRP-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-  db.prepare('INSERT INTO premium_codes (code, plan_id, note, created_at) VALUES (?, ?, ?, ?)')
-    .run(code, planId, note, nowIso());
+  const hex = crypto.randomBytes(PREMIUM_CODE_BYTES).toString('hex').toUpperCase();
+  const groups = /** @type {RegExpMatchArray} */ (hex.match(/.{4}/g)).join('-');
+  const code = `SRP-${groups}`;
+  const hash = premiumCodeHash(code);
+  if (premiumCodeSchema().hashOnly) {
+    db.prepare('INSERT INTO premium_codes (code_hash, plan_id, note, created_at) VALUES (?, ?, ?, ?)')
+      .run(hash, planId, note, nowIso());
+  } else {
+    // Äldre schema: `code` är primärnyckel och får inte vara NULL. Vi skriver
+    // en platshållare som är härledd ur hashen, aldrig själva koden. Uppslaget
+    // vid inlösen sker på code_hash, så platshållaren kan inte användas för att
+    // lösa in koden och avslöjar inget om den.
+    db.prepare('INSERT INTO premium_codes (code, plan_id, note, created_at, code_hash) VALUES (?, ?, ?, ?, ?)')
+      .run(`hash:${hash}`, planId, note, nowIso(), hash);
+  }
   return code;
 }
 
+/**
+ * Lista för adminvyn. Klartexten finns inte i databasen och returneras därför
+ * aldrig här. `codeId` är en kort, icke-hemlig del av hashen så att två koder
+ * kan skiljas åt i listan. En kod som inte sparades vid skapandet kan inte
+ * visas igen – den måste då ersättas med en ny.
+ */
+export function premiumCodeList(limit = 50) {
+  const rows = db.prepare(`SELECT code_hash, plan_id, note, created_at, used_at
+    FROM premium_codes ORDER BY created_at DESC LIMIT ?`).all(limit);
+  return rows.map((row) => ({
+    codeId: row.code_hash ? String(row.code_hash).slice(0, 12) : null,
+    planId: row.plan_id,
+    note: row.note,
+    createdAt: row.created_at,
+    usedAt: row.used_at,
+  }));
+}
+
 export function redeemPremiumCode(userId, rawCode) {
-  const code = String(rawCode ?? '').trim().toUpperCase();
+  const code = normalizePremiumCode(rawCode);
+  if (!code) return { ok: false, reason: 'NOT_FOUND' };
+  const codeHash = premiumCodeHash(code);
   // Koden läses, perioden skapas och koden markeras som använd i samma
   // transaktion. Därmed kan varken en period utan förbrukad kod eller en
   // förbrukad kod utan period uppstå, och en outbox-rad som inte kan skrivas
   // rullar tillbaka hela inlösen.
+  //
+  // H3.6.97: uppslagningen sker i första hand på code_hash. Rader som skapades
+  // före kolumnen fanns saknar hash och hittas då på klartexten; hashen skrivs
+  // till i samma transaktion, så nästa uppslag använder hashen. En felaktig
+  // kod ger samma svar oavsett om den nästan matchar en befintlig kod.
   return withTransaction(() => {
-    const row = db.prepare('SELECT * FROM premium_codes WHERE code = ?').get(code);
+    let row = db.prepare('SELECT * FROM premium_codes WHERE code_hash = ?').get(codeHash);
+    // Klartextjämförelse finns bara så länge en äldre databas har kolumnen
+    // kvar. Efter migreringen är den vägen borta och uppslaget sker enbart på
+    // hashen. En rad utan hash får sin hash här, i samma transaktion.
+    if (!row && premiumCodeSchema().hasPlaintext) {
+      try {
+        row = db.prepare('SELECT * FROM premium_codes WHERE code = ?').get(code);
+      } catch (error) {
+        // Kolumnen kan ha tagits bort av migreringen medan processen kör.
+        // Då finns ingen klartextväg kvar; uppslaget på hash gäller.
+        if (!/no such column/i.test(String(/** @type {{ message?: string }} */ (error)?.message))) throw error;
+        const schema = premiumCodeSchema();
+        schema.hasPlaintext = false;
+        schema.hashOnly = true;
+      }
+      if (row && !row.code_hash) {
+        db.prepare('UPDATE premium_codes SET code_hash = ? WHERE code = ? AND code_hash IS NULL')
+          .run(codeHash, row.code);
+        row = { ...row, code_hash: codeHash };
+      }
+    }
     if (!row) return { ok: false, reason: 'NOT_FOUND' };
     // used_at kontrolleras också: när ett konto raderas blir used_by NULL genom
     // foreign key-regeln, och koden får inte bli användbar igen av den orsaken.
     if (row.used_by || row.used_at) return { ok: false, reason: 'USED' };
-    const result = activate(userId, row.plan_id, { source: 'code', reference: `code:${code}` });
-    const used = db.prepare('UPDATE premium_codes SET used_by = ?, used_at = ?, subscription_id = ? WHERE code = ? AND used_by IS NULL AND used_at IS NULL')
-      .run(userId, nowIso(), result.subscription.id, code);
+    const rowHash = row.code_hash ?? codeHash;
+    // Referensen innehåller hashen, aldrig klartexten, så inget spår av koden
+    // hamnar i prenumerationshistoriken.
+    const result = activate(userId, String(row.plan_id), { source: 'code', reference: `code:${rowHash}` });
+    const used = db.prepare('UPDATE premium_codes SET used_by = ?, used_at = ?, subscription_id = ? WHERE code_hash = ? AND used_by IS NULL AND used_at IS NULL')
+      .run(userId, nowIso(), result.subscription.id, rowHash);
     // Kan koden inte markeras är hela inlösen ogiltig. Ett undantag rullar
     // tillbaka både perioden och outbox-raden i stället för att lämna en
     // period utan förbrukad kod.
@@ -1564,6 +1755,7 @@ export function stockholmDayKey(date = new Date()) {
 
 function stockholmMidnightIso() {
   const now = new Date();
+  /** @type {Record<string, string>} */
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Stockholm', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -1588,22 +1780,22 @@ export function aiUsageToday(userId, learner = { kind: 'user', id: userId }) {
   const now = nowIso();
   const minuteAgo = new Date(Date.now() - 60_000).toISOString();
   const assistantSql = "SELECT COUNT(*) AS n FROM chat_messages WHERE learner_kind = ? AND learner_id = ? AND role = 'assistant' AND created_at >= ?";
-  let used = db.prepare(assistantSql).get(learner.kind, learner.id, since).n;
-  let lastMinute = db.prepare(assistantSql).get(learner.kind, learner.id, minuteAgo).n;
+  let used = Number(db.prepare(assistantSql).get(learner.kind, learner.id, since)?.n ?? 0);
+  let lastMinute = Number(db.prepare(assistantSql).get(learner.kind, learner.id, minuteAgo)?.n ?? 0);
   if (learner.kind === 'user' && learner.id === userId) {
     const setsSql = 'SELECT COUNT(*) AS n FROM material_question_sets WHERE user_id = ? AND created_at >= ?';
-    used += db.prepare(setsSql).get(userId, since).n;
-    lastMinute += db.prepare(setsSql).get(userId, minuteAgo).n;
+    used += Number(db.prepare(setsSql).get(userId, since)?.n ?? 0);
+    lastMinute += Number(db.prepare(setsSql).get(userId, minuteAgo)?.n ?? 0);
   }
   // H3.6.17: pågående AI-anrop har en reservation som räknas som användning
   // redan innan svaret har sparats. Det är reservationen som gör att två
   // samtidiga anrop inte båda kan passera den sista lediga platsen. Utgångna
   // rader (kraschade processer) räknas aldrig.
-  const reserved = db.prepare(`SELECT COUNT(*) AS n FROM ai_quota_reservations
-    WHERE learner_kind = ? AND learner_id = ? AND expires_at > ?`).get(learner.kind, learner.id, now).n;
-  const reservedLastMinute = db.prepare(`SELECT COUNT(*) AS n FROM ai_quota_reservations
+  const reserved = Number(db.prepare(`SELECT COUNT(*) AS n FROM ai_quota_reservations
+    WHERE learner_kind = ? AND learner_id = ? AND expires_at > ?`).get(learner.kind, learner.id, now)?.n ?? 0);
+  const reservedLastMinute = Number(db.prepare(`SELECT COUNT(*) AS n FROM ai_quota_reservations
     WHERE learner_kind = ? AND learner_id = ? AND created_at >= ? AND expires_at > ?`)
-    .get(learner.kind, learner.id, minuteAgo, now).n;
+    .get(learner.kind, learner.id, minuteAgo, now)?.n ?? 0);
   used += reserved;
   lastMinute += reservedLastMinute;
   // H3.6.18: en AI-genererad studieplan är också ett AI-svar och räknas i samma
@@ -1612,8 +1804,8 @@ export function aiUsageToday(userId, learner = { kind: 'user', id: userId }) {
   // skrivs och reservationen släpps i samma transaktion, så ett och samma svar
   // kan aldrig räknas både som rad och som reservation.
   const plansSql = "SELECT COUNT(*) AS n FROM study_plans WHERE learner_kind = ? AND learner_id = ? AND source = 'ai' AND created_at >= ?";
-  used += db.prepare(plansSql).get(learner.kind, learner.id, since).n;
-  lastMinute += db.prepare(plansSql).get(learner.kind, learner.id, minuteAgo).n;
+  used += Number(db.prepare(plansSql).get(learner.kind, learner.id, since)?.n ?? 0);
+  lastMinute += Number(db.prepare(plansSql).get(learner.kind, learner.id, minuteAgo)?.n ?? 0);
   return { used, lastMinute, resetAt: new Date(new Date(since).getTime() + 86_400_000).toISOString() };
 }
 
@@ -1626,7 +1818,7 @@ export function aiAllowance(userId, learner = { kind: 'user', id: userId }) {
     premium,
     limit,
     used: usage.used,
-    remaining: Math.max(0, limit - usage.used),
+    remaining: Math.max(0, limit - Number(usage.used)),
     lastMinute: usage.lastMinute,
     perMinute: premium ? PREMIUM_PER_MINUTE : FREE_AI_MESSAGES_PER_DAY,
     resetAt: usage.resetAt,
@@ -1656,7 +1848,7 @@ export function reserveAiUsage(userId, learner = { kind: 'user', id: userId }) {
   return withTransaction(() => {
     db.prepare('DELETE FROM ai_quota_reservations WHERE expires_at <= ?').run(created);
     const current = aiAllowance(userId, learner);
-    if (current.remaining <= 0 || current.lastMinute >= current.perMinute) {
+    if (current.remaining <= 0 || Number(current.lastMinute) >= Number(current.perMinute)) {
       return { ok: false, allowance: current };
     }
     db.prepare(`INSERT INTO ai_quota_reservations
@@ -1697,6 +1889,9 @@ const reconciliationBackoffIso = (attempts) => {
 };
 
 /** Stabilt könyckel per bevis. Bara refund/dispute används i dag. */
+/**
+ * @param {{ kind: string, eventId?: string|null, disputeId?: string|null }} task
+ */
 export function reconciliationKey({ kind, eventId = null, disputeId = null }) {
   if (kind === 'refund' && eventId) return `refund:${eventId}`;
   if (kind === 'dispute' && disputeId) return `dispute:${disputeId}`;
@@ -1708,6 +1903,11 @@ export function reconciliationKey({ kind, eventId = null, disputeId = null }) {
  * rad, och en redan klar rad återuppstår inte av en fördröjd händelse. Om nya
  * kopplingsuppgifter dyker upp för en rad som gett upp (unverifiable) får den
  * försöka igen.
+ */
+/**
+ * @param {{ kind: string, eventId?: string|null, disputeId?: string|null,
+ *   paymentIntent?: string|null, chargeId?: string|null, orderId?: string|null,
+ *   state?: string, nextAttemptAt?: string|null }} task
  */
 export function enqueueReconciliation({
   kind, eventId = null, disputeId = null, paymentIntent = null, chargeId = null,
@@ -1808,6 +2008,9 @@ export function seedReconciliationTasks({ batch = 500, maxRows = 5000 } = {}) {
 }
 
 /** Köposter för en betalning är klara när betalningen bundit bevisen. */
+/**
+ * @param {string} paymentIntent @param {string|null} [orderId]
+ */
 export function completeReconciliationForPayment(paymentIntent, orderId = null) {
   if (!paymentIntent) return 0;
   return db.prepare(`UPDATE payment_reconciliation
@@ -1824,9 +2027,9 @@ export function completeReconciliationForEvidence(eventId = null, disputeId = nu
   ].filter(Boolean);
   let changes = 0;
   for (const key of keys) {
-    changes += db.prepare(`UPDATE payment_reconciliation
+    changes += Number(db.prepare(`UPDATE payment_reconciliation
       SET state = 'done', lease_owner = NULL, lease_until = NULL, updated_at = ?
-      WHERE key = ? AND state <> 'done'`).run(nowIso(), key).changes;
+      WHERE key = ? AND state <> 'done'`).run(nowIso(), key).changes);
   }
   return changes;
 }
@@ -1860,11 +2063,15 @@ export function claimReconciliationTask(owner, leaseMs = 60_000) {
  * max antal försök blir posten unverifiable och kräver en människa. Terminala
  * lägen skriver aldrig över en redan klar post.
  */
-export function settleReconciliationTask(key, { state, errorKind = null, attempts = null } = {}) {
+/**
+ * @param {string} key
+ * @param {{ state: 'done'|'ambiguous'|'unverifiable'|'retry', errorKind?: string|null, attempts?: number|null }} options
+ */
+export function settleReconciliationTask(key, { state, errorKind = null, attempts = null }) {
   const current = db.prepare('SELECT state, attempts FROM payment_reconciliation WHERE key = ?').get(key);
   if (!current || current.state === 'done') return null;
   const terminal = ['done', 'ambiguous', 'unverifiable'].includes(state);
-  const nextAttempts = attempts ?? ((current.attempts ?? 0) + 1);
+  const nextAttempts = attempts ?? (Number(current.attempts ?? 0) + 1);
   const finalState = state === 'retry' && nextAttempts >= RECONCILIATION_MAX_ATTEMPTS
     ? 'unverifiable' : state;
   const nextAt = ['done', 'ambiguous', 'unverifiable'].includes(finalState)
@@ -1930,7 +2137,7 @@ export async function runReconciliationTask(task, { actorUserId = null } = {}) {
       .run(order.id, task.event_id);
   }
 
-  const applied = applyChargeEvidenceToOrder(order.id, {
+      const applied = applyChargeEvidenceToOrder(String(order.id), {
     paymentIntent,
     chargeId,
     eventId: task.kind === 'refund' ? task.event_id : null,
@@ -1966,9 +2173,10 @@ export async function runReconciliationTask(task, { actorUserId = null } = {}) {
       WHERE order_id = ? AND reason = 'PARTIAL_REFUND_MANUAL' AND resolved_at IS NULL`).get(order.id);
     if (!existing) {
       noteStripeIncident({
-        eventId: task.event_id, eventType: 'charge.refunded',
-        paymentReference: paymentIntent, orderId: order.id,
-        amountOre: evidence.amount_ore, reason: 'PARTIAL_REFUND_MANUAL',
+        eventId: String(task.event_id), eventType: 'charge.refunded',
+        paymentReference: paymentIntent, orderId: String(order.id),
+        amountOre: evidence.amount_ore == null ? null : Number(evidence.amount_ore),
+        reason: 'PARTIAL_REFUND_MANUAL',
       });
     }
   }
@@ -2002,7 +2210,7 @@ export async function reconcilePendingPayments({ limit = 20, owner = 'worker', a
     try {
       outcome = await runReconciliationTask(task, { actorUserId });
     } catch (error) {
-      console.error('Mutabakat:', error?.message || error);
+      console.error('Mutabakat:', /** @type {{ message?: string }} */ (error)?.message || error);
       outcome = { state: 'retry', errorKind: 'UNEXPECTED' };
     }
     const settled = settleReconciliationTask(task.key, outcome);
@@ -2018,25 +2226,25 @@ export async function reconcilePendingPayments({ limit = 20, owner = 'worker', a
 export function reconciliationSummary() {
   const states = {};
   for (const row of db.prepare('SELECT state, COUNT(*) AS n FROM payment_reconciliation GROUP BY state').all()) {
-    states[row.state] = row.n;
+    states[String(row.state)] = Number(row.n);
   }
-  const unboundRefunds = db.prepare('SELECT COUNT(*) AS n FROM payment_refunds WHERE order_id IS NULL').get().n;
-  const unboundDisputes = db.prepare('SELECT COUNT(*) AS n FROM payment_disputes WHERE order_id IS NULL').get().n;
+  const unboundRefunds = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_refunds WHERE order_id IS NULL').get()?.n ?? 0);
+  const unboundDisputes = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_disputes WHERE order_id IS NULL').get()?.n ?? 0);
   // H3.6.11: bevis som saknar köpost. Ska vara noll när seedningen är klar; ett
   // värde över noll visar att kön inte hann med alla rader.
-  const unqueuedRefunds = db.prepare(`SELECT COUNT(*) AS n FROM payment_refunds r
+  const unqueuedRefunds = Number(db.prepare(`SELECT COUNT(*) AS n FROM payment_refunds r
     LEFT JOIN payment_reconciliation t ON t.key = 'refund:' || r.event_id
-    WHERE r.order_id IS NULL AND t.key IS NULL`).get().n;
-  const unqueuedDisputes = db.prepare(`SELECT COUNT(*) AS n FROM payment_disputes d
+    WHERE r.order_id IS NULL AND t.key IS NULL`).get()?.n ?? 0);
+  const unqueuedDisputes = Number(db.prepare(`SELECT COUNT(*) AS n FROM payment_disputes d
     LEFT JOIN payment_reconciliation t ON t.key = 'dispute:' || d.dispute_id
-    WHERE d.order_id IS NULL AND t.key IS NULL`).get().n;
+    WHERE d.order_id IS NULL AND t.key IS NULL`).get()?.n ?? 0);
   const oldest = db.prepare(`SELECT MIN(created_at) AS ts FROM payment_reconciliation
-    WHERE state IN ('pending', 'retry')`).get().ts ?? null;
+    WHERE state IN ('pending', 'retry')`).get()?.ts ?? null;
   return {
     states,
     tasks: Object.values(states).reduce((sum, value) => sum + value, 0),
-    due: db.prepare(`SELECT COUNT(*) AS n FROM payment_reconciliation
-      WHERE state IN ('pending', 'retry') AND next_attempt_at <= ?`).get(nowIso()).n,
+    due: Number(db.prepare(`SELECT COUNT(*) AS n FROM payment_reconciliation
+      WHERE state IN ('pending', 'retry') AND next_attempt_at <= ?`).get(nowIso())?.n ?? 0),
     oldestPendingAt: oldest,
     unboundRefunds,
     unboundDisputes,
@@ -2077,8 +2285,8 @@ export function paymentEvidenceList({ limit = 20, offset = 0 } = {}) {
     LEFT JOIN payment_reconciliation t ON t.key = 'dispute:' || d.dispute_id
     WHERE d.order_id IS NULL
     ORDER BY d.created_at DESC LIMIT ? OFFSET ?`).all(limit, offset);
-  const totalRefunds = db.prepare('SELECT COUNT(*) AS n FROM payment_refunds WHERE order_id IS NULL').get().n;
-  const totalDisputes = db.prepare('SELECT COUNT(*) AS n FROM payment_disputes WHERE order_id IS NULL').get().n;
+  const totalRefunds = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_refunds WHERE order_id IS NULL').get()?.n ?? 0);
+  const totalDisputes = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_disputes WHERE order_id IS NULL').get()?.n ?? 0);
   return {
     refunds,
     disputes,

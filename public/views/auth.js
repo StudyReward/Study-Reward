@@ -16,6 +16,10 @@ export function authView(ctx, onAuthed) {
   const token = (/[?&]token=([a-f0-9]{64})/.exec(hash) || [])[1] || '';
   const isReset = hash.startsWith('#/aterstall') && token;
   const isVerify = hash.startsWith('#/verifiera') && token;
+  // H3.7.03: token behövs bara för den här renderingen. Ta bort den från
+  // adressfältet och historiken, så att den inte ligger kvar i ett bokmärke
+  // eller en delad länk. replaceState utlöser ingen ny route.
+  if (token) history.replaceState(null, '', isReset ? '#/aterstall' : '#/verifiera');
   let mode = isReset ? 'reset' : 'login';
 
   el.innerHTML = `
@@ -249,7 +253,9 @@ export function authView(ctx, onAuthed) {
   if (isVerify) {
     (async () => {
       try {
-        await ctx.api.get(`/api/auth/verify?token=${encodeURIComponent(token)}`);
+        // H3.6.97 (§8): token skickas i kroppen, inte i URL:en, så att den
+        // aldrig hamnar i en access-log eller i webbläsarhistoriken.
+        await ctx.api.post('/api/auth/verify', { token });
         history.replaceState(null, '', `${location.pathname}#/start`);
         showSuccess('Din e-postadress är verifierad. Du kan logga in som vanligt.');
       } catch (error) {

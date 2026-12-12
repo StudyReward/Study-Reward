@@ -328,8 +328,12 @@ try {
     await sendWebhook({ id: 'evt_s7_ping', type: 'checkout.session.expired', data: { object: { id: 'cs_ping', metadata: {} } } });
     check('händelsen levereras vid nytt försök', await waitFor(() => messagesFor(subscription.id).length === 1),
       JSON.stringify(messagesFor(subscription.id)));
+    // Leveransen registreras av mottagaren innan workern hinner skriva
+    // sent_at, så raden måste avläsas med väntan i stället för direkt efter
+    // att meddelandet synts. Samma slutläge kontrolleras, bara inte i ett
+    // mellanläge (annars är testet tidsberoende).
     check('outboxraden är markerad som skickad',
-      Boolean(one('SELECT sent_at FROM webhook_outbox WHERE dedupe_key LIKE ?', `subscription.activated:${subscription.id}%`)?.sent_at));
+      await waitFor(() => Boolean(one('SELECT sent_at FROM webhook_outbox WHERE dedupe_key LIKE ?', `subscription.activated:${subscription.id}%`)?.sent_at)));
   }
 
   // ------------------------------- 8. rollback skickar aldrig något

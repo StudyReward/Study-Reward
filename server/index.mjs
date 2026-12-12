@@ -5,16 +5,28 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-import { db, newId, nowIso, walCheckpoint } from './db.mjs';
+import { db as rawDb, newId, nowIso, walCheckpoint } from './db.mjs';
+import { isInside } from './db-guard.mjs';
 import {
-  createUser, getUserByEmail, getUserById, createSession, destroySession, destroyAllSessions,
+  getUserByEmail, getUserById, createSession, createSessionIfPasswordUnchanged,
+  destroySession,
   sessionCookie, requestIsHttps, deleteExpiredSessions, rotateSession, userFromRequest,
-  deleteAccount, SESSION_COOKIE, parseCookies,
-  passwordProblem, passwordNeedsRehash, verifyUserPassword, verifyPasswordOrDummy, setPassword,
-  createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified,
-  sessionTokenHash,
+  deleteAccount, parseCookies, sessionTokenFromCookies, clearedSessionCookies,
+  sessionCookieUpgrade, HOST_SESSION_COOKIE,
+  passwordProblem, verifyUserPassword, verifyPasswordOrDummyAsync, verifyPasswordAsync,
+  rehashAfterLogin, createUser, EmailTakenError, resetPasswordWithToken,
+  createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified, verifyEmailWithToken,
+  sessionTokenHash, scryptQueueStats, scryptQueueDiagnostics, cleanupExpiredAuthTokens,
 } from './auth.mjs';
-import { attempt, checkLimit, recordFailure, resetLimit, clientIp, rateLimitStoreMode, MAX_TRUST_PROXY_HOPS } from './rate-limit.mjs';
+import { authAdmission } from './auth-admission.mjs'
+import { authBodyBudget } from './auth-body-budget.mjs'
+import { uploadBodyBudget } from './upload-body-budget.mjs'
+import { createUploadStore } from './upload-store.mjs';
+import { untrustedMessage, untrustedFilesMessage } from './ai-untrusted.mjs';
+import { checkAiIpQuota } from './ai-ip-quota.mjs';
+import { httpTimeoutsFromEnv } from './http-timeouts.mjs';
+import { createShutdownController, installShutdownHandlers, shutdownTimeoutMs } from './shutdown.mjs';
+import { attempt, checkLimit, recordFailure, resetLimit, clientIp, clientIpKey, rateLimitStoreMode, MAX_TRUST_PROXY_HOPS } from './rate-limit.mjs';
 import { sendMail, mailConfigured } from './mailer.mjs';
 import {
   POINTS, DAILY_CAPS, LEVELS, award, balance, history, levelProgress, isoWeekKey,
@@ -27,6 +39,42 @@ import { ljudMaterial } from '../content/ljud.mjs';
 import { theoryOverview, theoryLesson as getTheoryLesson, theoryLanguage, theoryLessonById } from '../content/sprak/theory.mjs';
 import { GRUND_LEVELS, GYM_LEVELS } from '../content/sprak/levels.mjs';
 import { curriculumOverview } from '../content/curriculum/index.mjs';
+
+/**
+ * Databasen sedd med appens radkontrakt (H3.6.98).
+ *
+ * node:sqlite deklarerar varje värde som en union av alla SQLite-
+ * lagringsklasser (string, number, bigint, Uint8Array, null), eftersom SQLite
+ * är dynamiskt typat. Appens schema, CHECK-villkor och validering avgör den
+ * verkliga typen. Utan en typad rad blir varje `row.seconds + 1` och varje
+ * `row.text.slice()` ett typfel, och en cast vid varje läsning (142 anrop)
+ * skulle dölja fel lika väl som den här typen gör – men på 142 ställen i
+ * stället för ett.
+ *
+ * Typen beskriver därför kontraktet vid läsning på ett ställe. Den ändrar
+ * inget runtime-värde: samma DatabaseSync-instans som importerades.
+ *
+ * @typedef {Record<string, any>} SqlRow
+ * @typedef {{
+ *   prepare: (sql: string) => {
+ *     get: (...params: any[]) => SqlRow | undefined,
+ *     all: (...params: any[]) => SqlRow[],
+ *     run: (...params: any[]) => { changes: number, lastInsertRowid: number | bigint },
+ *   },
+ *   exec: (sql: string) => void,
+ * }} AppDatabase
+ */
+const db = /** @type {AppDatabase} */ (/** @type {unknown} */ (rawDb));
+
+/**
+ * Läser fält från ett kastat värde utan att anta en klass. Värden som kastas
+ * i den här processen är HttpError, MarketplaceError, ScryptQueue*-fel och
+ * Node-fel; alla bär `code`/`message`, men typen är `unknown` i en catch.
+ *
+ * @param {unknown} error
+ * @returns {{ code?: string, retryAfter?: number, status?: number, message?: string, extra?: Record<string, unknown> }}
+ */
+const asThrown = (error) => /** @type {any} */ (error ?? {});
 import { chaptersFor, chapterForArea, chapterKey, parseChapterKey, chapterDefs } from '../content/chapters.mjs';
 import {
   programOverview, subjectsForProgram, buildGymLesson, gymCategories, gymStudyYears, getProgram, programTypes,
@@ -36,15 +84,16 @@ import { getGymQuiz } from '../content/gymnasium/quiz.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
 import { chat, aiStatus, aiConfigured, aiLimits, systemPrompt, AiError } from './ai.mjs';
 import { extractDocument } from './extract.mjs';
-import { parsePublicOrigin, publicBaseUrl } from './origin.mjs';
+import { parsePublicOrigin, publicBaseUrl, parseExtraOriginHosts } from './origin.mjs';
 import { emitWebhookEvent } from './webhooks.mjs';
 import {
   flushOutbox, pendingOutboxRows, deadLetterOutboxRows, outboxOperatorRows, retryOutboxRow,
+  discardOutboxRow,
 } from './outbox.mjs';
 import {
   PLANS, priceList, planById, planSummary, paymentsConfigured, subscriptionFor, isPremium, activate,
   createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, expireCheckoutSession,
-  createPremiumCode, redeemPremiumCode, aiAllowance,
+  createPremiumCode, redeemPremiumCode, premiumCodeList, aiAllowance,
   createOrder, orderById, orderPayloadById, userOrders, pendingOrders, allOrders, markOrderPaid, cancelOrder, invoiceInstructions,
   expireOrder, failOrder, expireStaleOrders, noteOrder, appendOrderNote, ORDER_CURRENCY,
   stripeEventSeen, recordStripeEvent, noteStripeIncident, resolveStripeIncident,
@@ -58,6 +107,7 @@ import {
   reconcilePendingPayments, reconciliationSummary, paymentEvidenceList,
   aiUsageToday, FREE_AI_MESSAGES_PER_DAY, reserveAiUsage, releaseAiUsage,
 } from './plans.mjs';
+import { checkPremiumRedeemQuota, PREMIUM_REDEEM_USER_LIMIT } from './premium-code-quota.mjs';
 import {
   MarketplaceError, studentMarketplace, activateReward, partnerLogo as marketplacePartnerLogo,
   adminPartners, createPartner, updatePartner, deletePartner, setPartnerLogo, clearPartnerLogo,
@@ -93,6 +143,10 @@ const PREMIUM_QUIZ_TIERS = [
 // fil ligger under lagringskatalogen alltid jämför resolve:ade sökvägar.
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const STORAGE_DIR = path.join(DATA_DIR, 'uploads');
+// H3.6.97 (§3): uppladdningar skrivs som tempfil och byts in först efter
+// databaskommitten, så en krasch eller ett DB-fel aldrig lämnar en synlig
+// fil utan rad. reconcile() städar rester vid start och var sjätte timme.
+const uploadStore = createUploadStore({ storageDir: STORAGE_DIR });
 
 /**
  * Produktionskonfigurationen kontrolleras innan servern startar. NODE_ENV måste
@@ -117,6 +171,19 @@ function validateProductionConfig(env = process.env) {
   }
   if (nodeEnv !== 'production') return;
 
+  // H3.6.89 (M-09): en orörd kopia av deploy/env.production.example får inte
+  // starta. Mallen hade tidigare aktiva platshållare (`replace_me_...`) som gick
+  // rakt igenom startkontrollen: appen startade "grönt" med falska nycklar och
+  // kunde sedan inte skicka verifieringsmejl. Nu avvisas varje hemlighet som
+  // fortfarande ser ut som en platshållare.
+  const isPlaceholder = (value) => /^replace[_-]?me/i.test(value) || /placeholder[_-]?replace[_-]?me/i.test(value);
+  for (const key of ['RESEND_API_KEY', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'SVIX_API_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY']) {
+    const value = String(env[key] ?? '').trim();
+    if (value && isPlaceholder(value)) {
+      throw new Error(`Ogiltig produktionskonfiguration: ${key} är fortfarande en platshållare. Fyll i ett riktigt värde (eller ta bort raden) innan servern startar.`);
+    }
+  }
+
   const rawOrigin = String(env.APP_ORIGIN ?? '').trim();
   if (!rawOrigin) {
     // H3.6.11 (M-02): när e-postverifiering är obligatorisk måste länken i
@@ -124,10 +191,22 @@ function validateProductionConfig(env = process.env) {
     // aldrig kunna verifieras – därför är APP_ORIGIN inte längre valfri i drift.
     throw new Error('Ogiltig produktionskonfiguration: APP_ORIGIN saknas. Verifieringslänkar, återställningslänkar och betalningsreturer kan inte byggas utan en publik https-adress. Servern startar inte.');
   }
+  // Mallens egen adress är ingen riktig driftadress.
+  if (/^https:\/\/([a-z0-9-]+\.)*app\.example\.com$/i.test(rawOrigin)) {
+    throw new Error('Ogiltig produktionskonfiguration: APP_ORIGIN är kvar på mallens app.example.com. Sätt din riktiga domän. Servern startar inte.');
+  }
   if (!parsePublicOrigin(rawOrigin, env)) {
     // Ett kastat fel ger exitkod 1 och skrivs alltid ut i sin helhet, även när
     // stderr är en pipe – till skillnad från console.error + process.exit().
     throw new Error(`Ogiltig produktionskonfiguration: APP_ORIGIN måste vara en ren https-adress utan sökväg (fick "${rawOrigin.slice(0, 80)}"). Servern startar inte.`);
+  }
+
+  // H3.6.93 (LOW-6): APP_ORIGINS utökar CSRF-skyddet till fler värdar. I drift
+  // måste varje post vara en ren https-adress utan jokertecken eller sökväg;
+  // annars stoppar servern i stället för att tyst lita på ett brett värde.
+  const extraOrigins = parseExtraOriginHosts(env.APP_ORIGINS, env);
+  if (extraOrigins.invalid.length) {
+    throw new Error(`Ogiltig produktionskonfiguration: APP_ORIGINS har ogiltiga poster (${extraOrigins.invalid.join('; ')}). Ange rena https-adresser utan sökväg eller jokertecken. Servern startar inte.`);
   }
 
   const cookieMode = String(env.COOKIE_SECURE ?? 'auto').trim().toLowerCase();
@@ -165,6 +244,12 @@ function validateProductionConfig(env = process.env) {
       throw new Error(`Ogiltig produktionskonfiguration: TRUST_PROXY=1 kräver TRUST_PROXY_HOPS (antal betrodda proxyhopp, 1–${MAX_TRUST_PROXY_HOPS}). Utan det kan X-Forwarded-For inte läsas säkert. Servern startar inte.`);
     }
   }
+  // H3.6.68: CF-Connecting-IP kan sättas av klienten och får inte bli en
+  // källnyckel utan en verifierad Cloudflare-allowlist. Stödet är borttaget;
+  // Cloudflare skickar X-Forwarded-For, som läses enligt hoppantalet.
+  if (String(env.TRUST_CF_CONNECTING_IP ?? '').trim() === '1') {
+    throw new Error('Ogiltig produktionskonfiguration: TRUST_CF_CONNECTING_IP stöds inte eftersom CF-Connecting-IP inte kan verifieras mot socket-adressen. Använd TRUST_PROXY=1 med TRUST_PROXY_HOPS och X-Forwarded-For bakom en betrodd proxy. Servern startar inte.');
+  }
 
   // M-02: verifierad e-post är obligatoriskt i drift. Annars kan någon
   // registrera sig med en annans adress och använda kontot.
@@ -192,6 +277,16 @@ function validateProductionConfig(env = process.env) {
   }
   if (reconciliation === 'off' && String(env.STRIPE_SECRET_KEY ?? '').trim()) {
     throw new Error('Ogiltig produktionskonfiguration: PAYMENT_RECONCILIATION=off med Stripe aktiverat gör att återbetalningar och tvister inte stäms av automatiskt. Använd on. Servern startar inte.');
+  }
+
+  // H3.6.93: en Stripe-testnyckel i drift tar aldrig emot en riktig betalning.
+  // Felet syns annars först när en kund försöker betala. En staging-miljö som
+  // kör NODE_ENV=production måste välja testläget uttryckligen.
+  const stripeKey = String(env.STRIPE_SECRET_KEY ?? '').trim();
+  // Både den vanliga hemliga nyckeln (sk_) och den begränsade (rk_) kan vara
+  // en testnyckel. Prefixet räcker; nyckelns hemliga del skrivs aldrig ut.
+  if (/^(sk|rk)_test_/.test(stripeKey) && String(env.ALLOW_STRIPE_TEST_KEY ?? '').trim() !== '1') {
+    throw new Error('Ogiltig produktionskonfiguration: STRIPE_SECRET_KEY är en testnyckel (sk_test_ eller rk_test_). Använd en live-nyckel i drift, eller sätt ALLOW_STRIPE_TEST_KEY=1 om det uttryckligen är en staging-miljö. Servern startar inte.');
   }
 }
 validateProductionConfig();
@@ -283,6 +378,10 @@ const json = (res, status, data, headers = {}) => {
 
 // JSON-API:er behöver aldrig mer än så här; uppladdningar har egen gräns.
 const MAX_JSON_BODY = 1024 * 1024;
+// Autentiseringsbodyn innehåller bara e-post, lösenord och token. Ett litet tak
+// gör att en anstormning mot login/register/reset inte kan buffra 1 MiB per
+// anslutning innan intagskontrollen ens har fått chansen.
+const MAX_AUTH_JSON_BODY = 16 * 1024;
 // Stripe skickar små händelser. Taket gäller innan något buffras.
 const MAX_WEBHOOK_BODY = 1024 * 1024;
 // H3.6.13 (N-05): bara misslyckade signaturförsök räknas. En giltig Stripe-
@@ -297,6 +396,35 @@ const WEBHOOK_FAILURE_WINDOW_MS = 10 * 60_000;
  * egna resurser; inline-stilar behövs eftersom appen sätter style-attribut.
  * Ramskyddet kan öppnas för specifika värdar med FRAME_ANCESTORS.
  */
+// H3.6.97 (§4): FRAME_ANCESTORS får aldrig bli rå CSP-text. Ett värde med
+// `;`, CR/LF eller ett okänt nyckelord skulle annars kunna lägga till en egen
+// CSP-direktiv (t.ex. `; script-src *`). Bara 'self' och rena http(s)-origins
+// accepteras; allt annat avvisas och loggas. Blir inget kvar används 'self'.
+const FRAME_SOURCE_RE = /^(?:https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?|'self')$/i;
+function frameAncestorPolicy(value, env = process.env) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return { directive: "'self'", invalid: [] };
+  // En radbrytning i konfigurationen är alltid fel. Hela värdet avvisas i
+  // stället för att bara den trasiga delen tas bort, så en insmugen rad aldrig
+  // kan bli kvar som en (till synes giltig) källa.
+  if (/[\r\n]/.test(raw)) return { directive: "'self'", invalid: [raw.slice(0, 60)] };
+  const valid = [];
+  const invalid = [];
+  for (const entry of raw.split(/\s+/).filter(Boolean)) {
+    // Klartext tillåts bara mot localhost i utveckling/test.
+    const devLocalhost = env.NODE_ENV !== 'production'
+      && /^http:\/\/localhost(?::[0-9]{1,5})?$/i.test(entry);
+    if (FRAME_SOURCE_RE.test(entry) || devLocalhost) valid.push(entry);
+    else invalid.push(entry);
+  }
+  return { directive: valid.length ? valid.join(' ') : "'self'", invalid };
+}
+const frameAncestors = frameAncestorPolicy(process.env.FRAME_ANCESTORS);
+if (frameAncestors.invalid.length) {
+  console.error(`FRAME_ANCESTORS: ogiltiga poster ignorerades (${frameAncestors.invalid.length}):`,
+    frameAncestors.invalid.map((entry) => entry.slice(0, 60)).join(', '));
+}
+
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
@@ -308,7 +436,7 @@ const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
-  `frame-ancestors ${String(process.env.FRAME_ANCESTORS || '').trim() || "'self'"}`,
+  `frame-ancestors ${frameAncestors.directive}`,
 ].join('; ');
 
 function applySecurityHeaders(req, res) {
@@ -316,26 +444,51 @@ function applySecurityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
-  // X-Frame-Options för äldre webbläsare. Utelämnas när FRAME_ANCESTORS tillåter
-  // inbäddning, eftersom XFO inte kan uttrycka en lista med värdar.
-  if (!String(process.env.FRAME_ANCESTORS || '').trim()) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // X-Frame-Options för äldre webbläsare. Det kan bara uttrycka SAMEORIGIN, så
+  // det sätts bara när CSP:n faktiskt begränsar inbäddning till samma origin.
+  if (frameAncestors.directive === "'self'") res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   // HSTS bara när anslutningen faktiskt är krypterad.
   if (requestIsHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
 }
 
 // Rå body med hård gräns. Används av Stripe-webhooken, som behöver exakta
 // bytes för signaturverifieringen.
-const readRawBody = (req, limit) => new Promise((resolve, reject) => {
+// H3.6.95 (LOW): en långsam body kunde hålla en socket öppen obegränsat,
+// eftersom bara storleken hade en gräns. Nu finns också en tidsgräns. En
+// förfrågan som ser signerad ut men aldrig levererar kroppen räknas som ett
+// misslyckat försök, så den kan inte användas för att kringgå spärren.
+const WEBHOOK_BODY_TIMEOUT_MS = (() => {
+  const value = Number(process.env.WEBHOOK_BODY_TIMEOUT_MS ?? 10_000);
+  if (!Number.isFinite(value)) return 10_000;
+  return Math.min(60_000, Math.max(100, Math.trunc(value)));
+})();
+
+const readRawBody = (req, limit, timeoutMs = 0) => new Promise((resolve, reject) => {
   let size = 0;
   let settled = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null;
   const chunks = [];
+  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const fail = (error) => {
+    if (settled) return;
+    settled = true;
+    clearTimer();
+    reject(error);
+  };
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      req.pause();
+      fail(new HttpError(408, 'REQUEST_TIMEOUT', 'Förfrågan tog för lång tid.'));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
   req.on('data', (chunk) => {
     if (settled) return;
     size += chunk.length;
     if (size > limit) {
-      settled = true;
       req.pause();
-      reject(new HttpError(413, 'TOO_LARGE', 'Förfrågan är för stor.'));
+      fail(new HttpError(413, 'TOO_LARGE', 'Förfrågan är för stor.'));
       return;
     }
     chunks.push(chunk);
@@ -343,61 +496,110 @@ const readRawBody = (req, limit) => new Promise((resolve, reject) => {
   req.on('end', () => {
     if (settled) return;
     settled = true;
+    clearTimer();
     resolve(Buffer.concat(chunks));
   });
-  req.on('error', (error) => {
-    if (!settled) { settled = true; reject(error); }
-  });
+  req.on('error', (error) => fail(error));
 });
 
-const readBody = (req, limit = MAX_JSON_BODY) => new Promise((resolve, reject) => {
+const AUTH_BODY_TIMEOUT_MS = (() => {
+  const value = Number(process.env.AUTH_BODY_TIMEOUT_MS ?? 10_000);
+  if (!Number.isFinite(value)) return 10_000;
+  return Math.min(60_000, Math.max(100, Math.trunc(value)));
+})();
+
+// H3.6.97 (§5): en långsam JSON- eller uppladdningskropp fick tidigare hålla
+// en socket (och minnet för det som buffrats) i upp till Nodes 300 s. Normala
+// kroppar skickas på millisekunder, så gränserna nedan är generösa men hårda.
+const JSON_BODY_TIMEOUT_MS = (() => {
+  const value = Number(process.env.JSON_BODY_TIMEOUT_MS ?? 15_000);
+  if (!Number.isFinite(value)) return 15_000;
+  return Math.min(120_000, Math.max(100, Math.trunc(value)));
+})();
+// 25 MiB JSON (≈33 MiB base64) på en långsam mobil uppkoppling tar runt 66 s
+// vid 500 kB/s. 120 s ger marginal utan att en halvfärdig kropp kan hållas
+// öppen i mer än två minuter.
+const UPLOAD_BODY_TIMEOUT_MS = (() => {
+  const value = Number(process.env.UPLOAD_BODY_TIMEOUT_MS ?? 120_000);
+  if (!Number.isFinite(value)) return 120_000;
+  return Math.min(300_000, Math.max(1_000, Math.trunc(value)));
+})();
+
+const readBody = (req, limit = MAX_JSON_BODY, timeoutMs = 0) => new Promise((resolve, reject) => {
   let size = 0;
   let settled = false;
   const chunks = [];
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null;
+  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const fail = (error) => {
+    if (settled) return;
+    settled = true;
+    clearTimer();
+    reject(error);
+  };
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      // En långsam eller avsiktligt ofullständig kropp får inte hålla en
+      // anslutning och dess minne i upp till Nodes 300-sekundersstandard.
+      fail(new HttpError(408, 'REQUEST_TIMEOUT', 'Förfrågan tog för lång tid.'));
+      req.pause();
+    }, timeoutMs);
+  }
   req.on('data', (chunk) => {
     if (settled) return;
     size += chunk.length;
     if (size > limit) {
       // Stoppa buffringen men låt svaret skickas innan anslutningen stängs.
-      settled = true;
-      req.pause();
-      reject(new HttpError(413, 'TOO_LARGE', limit > MAX_JSON_BODY
+      fail(new HttpError(413, 'TOO_LARGE', limit > MAX_JSON_BODY
         ? 'Förfrågan är för stor. Maximal filstorlek är 15 MB.'
         : 'Förfrågan är för stor.'));
+      req.pause();
       return;
     }
     chunks.push(chunk);
   });
-  req.on('end', () => {
+  const complete = () => {
     if (settled) return;
     settled = true;
+    clearTimer();
     if (!chunks.length) return resolve({});
     try {
       resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
     } catch {
       reject(new HttpError(400, 'BAD_JSON', 'Ogiltig JSON i förfrågan.'));
     }
+  };
+  req.on('end', complete);
+  // H3.6.73: en klient som kopplar ner mitt i kroppen ska inte lämna kvar en
+  // väntande Promise (och, för auth-vägar, en upptagen budgetplats) tills
+  // tidsgränsen.
+  //
+  // Node kan avfyra 'close' innan 'end' när klienten stänger skrivsidan direkt
+  // efter kroppen, även om hela kroppen kommit fram. Därför avslutas
+  // förfrågan som vanligt när alla deklarerade byte (eller en komplett chunked
+  // kropp) redan finns; bara en verkligt ofullständig kropp är ett avbrott.
+  req.on('close', () => {
+    if (settled) return;
+    if (req.complete) { complete(); return; }
+    const declared = Number(req.headers['content-length']);
+    if (Number.isInteger(declared) && declared >= 0 && size >= declared) { complete(); return; }
+    fail(new HttpError(400, 'REQUEST_ABORTED', 'Förfrågan avbröts.'));
   });
   req.on('error', (error) => {
-    if (!settled) { settled = true; reject(error); }
+    fail(error);
   });
 });
 
 // Extra webbadresser som får skicka formulär till appen, t.ex. via en tunnel
-// eller proxy. Sätts som kommaseparerad lista i APP_ORIGINS.
-const extraOriginHosts = new Set(
-  (process.env.APP_ORIGINS || '')
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .map((value) => {
-      try {
-        return new URL(value.includes('://') ? value : `https://${value}`).host.toLowerCase();
-      } catch {
-        return null;
-      }
-    })
-    .filter(Boolean)
-);
+// eller proxy. Sätts som kommaseparerad lista i APP_ORIGINS. Varje post måste
+// vara en ren värd (med valfri port) utan jokertecken, sökväg eller
+// inloggningsuppgifter; ogiltiga poster blir aldrig betrodda.
+const extraOrigins = parseExtraOriginHosts(process.env.APP_ORIGINS);
+if (extraOrigins.invalid.length && process.env.NODE_ENV !== 'production') {
+  console.warn(`APP_ORIGINS: ogiltiga poster ignoreras (${extraOrigins.invalid.join('; ')}).`);
+}
+const extraOriginHosts = extraOrigins.hosts;
 
 const headerHost = (value) => {
   if (!value) return null;
@@ -468,9 +670,13 @@ const sameOrigin = (req) => {
   // fungerar även bakom proxys som skriver om Host.
   if (fetchSite === 'same-origin' || fetchSite === 'none') return true;
 
-  const allowedHosts = new Set(
-    [req.headers.host, headerHost(req.headers['x-forwarded-host'])].filter(Boolean)
-  );
+  // H3.6.93 (LOW-5): bara Host-headern är betrodd som standard. X-Forwarded-Host
+  // sätts av proxyn men kan också komma från klienten, så den får bara användas
+  // när värdet finns i den uttryckligen konfigurerade listan APP_ORIGINS. En
+  // förfalskad X-Forwarded-Host kan därför aldrig godkänna ett främmande Origin.
+  const allowedHosts = new Set([headerHost(req.headers.host)].filter(Boolean));
+  const forwardedHost = headerHost(req.headers['x-forwarded-host']);
+  if (forwardedHost && extraOriginHosts.has(forwardedHost)) allowedHosts.add(forwardedHost);
   const hostAllowed = (value) => {
     try {
       const host = new URL(value).host.toLowerCase();
@@ -521,6 +727,26 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const emailVerificationRequired = () => process.env.REQUIRE_EMAIL_VERIFICATION === '1';
 const emailKey = (email) => crypto.createHash('sha256').update(String(email).toLowerCase()).digest('hex').slice(0, 32);
 
+// H3.6.70: kontonyckeln är HMAC:ad med en processhemlighet och lever bara i
+// admission-kontrollens minne. Den skrivs aldrig till logg eller databas, och
+// kända/okända adresser behandlas lika. Användar-id:n från en verifierad
+// session är redan betrodda och HMAC:as av samma skäl.
+const AUTH_ACCOUNT_SECRET = crypto.randomBytes(32);
+const admissionAccountKey = (value) => crypto.createHmac('sha256', AUTH_ACCOUNT_SECRET)
+  .update(String(value)).digest('hex').slice(0, 32);
+
+function authAccountKey(method, pathname, body, user) {
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const email = String(body?.email ?? '').trim().toLowerCase();
+    return `email:${admissionAccountKey(email)}`;
+  }
+  if ((method === 'DELETE' && pathname === '/api/auth/account')
+    || (method === 'POST' && pathname === '/api/parent/active-child')) {
+    return user?.id ? `user:${admissionAccountKey(user.id)}` : null;
+  }
+  return null;
+}
+
 
 
 const rateError = (retryAfter, message) => new HttpError(
@@ -558,7 +784,7 @@ function assertAiAllowance(userId, learner = { kind: 'user', id: userId }) {
         allowance.premium
           ? `Du har nått dagens trygghetsgräns (${allowance.limit} svar). Den återställs vid midnatt svensk tid.`
           : `Du har använt dagens ${FREE_AI_MESSAGES_PER_DAY} gratismeddelanden. Premium ger obegränsad AI-chatt. Gränsen återställs vid midnatt svensk tid.`,
-        allowance.premium ? {} : { upgrade: '/#/premium' },
+        allowance.premium ? {} : { upgrade: '/app.html#/premium' },
       );
     }
     throw new HttpError(429, 'AI_RATE', 'Du skickar frågor väldigt snabbt. Vänta en minut och fortsätt sedan.');
@@ -569,7 +795,7 @@ function assertAiAllowance(userId, learner = { kind: 'user', id: userId }) {
 /** Antal sparade filer och deras sammanlagda storlek för ett konto. */
 const uploadTotals = (userId) => db.prepare(
   'SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM uploads WHERE user_id = ?',
-).get(userId);
+).get(userId) ?? { files: 0, bytes: 0 };
 
 // Checkout skapar en order – och vid kortbetalning en Stripe-session – per
 // anrop. Tio försök per tio minuter räcker gott för normala omförsök utan att en
@@ -585,6 +811,21 @@ function checkoutWindowMs() {
 }
 
 /** Stoppar förfrågan om nyckeln redan är låst (används före inloggningsförsök). */
+const AUTH_ADMISSION_ROUTES = new Map([
+  ['POST /api/auth/login', 'high'],
+  // Signup och reset får bara använda 12 av de 18 platserna, så en burst av
+  // dem kan aldrig fylla hela kön och stänga ute login.
+  ['POST /api/auth/register', 'low'],
+  ['POST /api/auth/reset', 'low'],
+  // Även dessa verifierar lösenordet och ska därför omfattas av samma tak.
+  ['DELETE /api/auth/account', 'high'],
+  ['POST /api/parent/active-child', 'high'],
+]);
+
+function authAdmissionClass(method, pathname) {
+  return AUTH_ADMISSION_ROUTES.get(`${method} ${pathname}`) ?? null;
+}
+
 function guardLocked(ctx, key, message) {
   const state = checkLimit(key);
   if (!state.blocked) return;
@@ -604,7 +845,9 @@ function sendVerificationEmail(user) {
     return { delivery: 'unconfigured' };
   }
   const token = createAuthToken(user.id, 'verify', 48 * 60);
-  const link = `${base}/#/verifiera?token=${token}`;
+  // Länken måste peka på appen. Enbart base plus hash (utan /app.html) är
+  // landningssidan, inte appen.
+  const link = `${base}/app.html#/verifiera?token=${token}`;
   sendMail({
     to: user.email,
     subject: 'Verifiera din e-postadress – Study Reward',
@@ -762,6 +1005,7 @@ function gymCatalog(profile) {
 
 /** Elevens valda ämnen, uppdelade per studieår och filtrerade på programmet. */
 function gymSelections(userId, profile) {
+  /** @type {Record<string, NonNullable<ReturnType<typeof gymSubjectRow>>[]>} */
   const years = Object.fromEntries(GYM_YEARS.map((y) => [y, []]));
   const rows = db.prepare(`SELECT study_year, subject_id, level_id FROM gym_subject_selections
     WHERE user_id = ? AND program = ? ORDER BY created_at`).all(userId, profile.program);
@@ -779,7 +1023,11 @@ function gymFavorites(userId) {
   return rows.map((row) => gymSubjectRow(row.subject_id, row.level_id)).filter(Boolean);
 }
 
-/** Det samlade svaret som gymnasievyn och startsidan bygger på. */
+/**
+ * Det samlade svaret som gymnasievyn och startsidan bygger på.
+ * @param {string} userId
+ * @param {Record<string, any>} [profile]
+ */
 function gymSelectionPayload(userId, profile = getProfile(userId)) {
   const base = { profile, track: profile.track, year: profile.scope, catalog: [], years: Object.fromEntries(GYM_YEARS.map((y) => [y, []])), favorites: [] };
   if (profile.track !== 'gym') return base;
@@ -850,10 +1098,18 @@ function chapterPool(chapter) {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
+// H3.6.93: en session tillhör den dag den avslutades, inte den dag den
+// började. Annars gav ett pass som började 23:58 och slutade 00:01 noll
+// minuter "idag" trots att användaren just hade studerat. Äldre rader utan
+// ended_at använder started_at.
+const sessionDay = (row) => String(row.ended_at ?? row.started_at ?? '').slice(0, 10);
+
 function studyDaysThisWeek(learner) {
-  const rows = db.prepare(`SELECT DISTINCT substr(started_at, 1, 10) AS day FROM study_sessions
-    WHERE learner_kind = ? AND learner_id = ? AND started_at >= ?`).all(learner.kind, learner.id, weekStartIso());
-  return rows.map((r) => r.day);
+  const rows = db.prepare(`SELECT DISTINCT COALESCE(substr(ended_at, 1, 10), substr(started_at, 1, 10)) AS day
+    FROM study_sessions
+    WHERE learner_kind = ? AND learner_id = ? AND COALESCE(ended_at, started_at) >= ?`)
+    .all(learner.kind, learner.id, weekStartIso());
+  return rows.map((r) => r.day).filter(Boolean);
 }
 
 function weekStartIso() {
@@ -889,7 +1145,7 @@ function recordSession(learner, ownerUserId, startedAt, endedAt, seconds, areaKe
 }
 
 function timerStats(learner) {
-  const rows = db.prepare(`SELECT started_at, seconds FROM study_sessions WHERE learner_kind = ? AND learner_id = ? ORDER BY started_at DESC`).all(learner.kind, learner.id);
+  const rows = db.prepare(`SELECT started_at, ended_at, seconds FROM study_sessions WHERE learner_kind = ? AND learner_id = ? ORDER BY started_at DESC`).all(learner.kind, learner.id);
   const today = todayKey();
   const weekStart = weekStartIso();
   let todaySeconds = 0;
@@ -902,10 +1158,10 @@ function timerStats(learner) {
     byDay.set(d.toISOString().slice(0, 10), 0);
   }
   for (const row of rows) {
+    const day = sessionDay(row);
     totalSeconds += row.seconds;
-    if (row.started_at >= weekStart) weekSeconds += row.seconds;
-    if (row.started_at.slice(0, 10) === today) todaySeconds += row.seconds;
-    const day = row.started_at.slice(0, 10);
+    if (day >= weekStart) weekSeconds += row.seconds;
+    if (day === today) todaySeconds += row.seconds;
     if (byDay.has(day)) byDay.set(day, byDay.get(day) + row.seconds);
   }
   const labels = ['sön', 'mån', 'tis', 'ons', 'tor', 'fre', 'lör'];
@@ -960,6 +1216,7 @@ function requireUser(ctx) {
 function resolveLearner(ctx) {
   if (ctx.learner) return ctx.learner;
   const user = requireUser(ctx);
+  /** @type {SqlRow | null} */
   let child = null;
   if (ctx.token) {
     const session = db.prepare('SELECT active_child_id FROM sessions WHERE token_hash = ?').get(sessionTokenHash(ctx.token));
@@ -1105,6 +1362,7 @@ function pickMixedQuestions(questions, count) {
     const tier = question.tier === 'medel' || question.tier === 'avancerad' ? question.tier : 'grund';
     byTier[tier].push(question);
   }
+  /** @type {[string, number][]} */
   const plan = [
     ['grund', Math.round(count * 0.4)],
     ['medel', Math.round(count * 0.35)],
@@ -1184,7 +1442,7 @@ function requirePremium(ctx) {
   const user = requireUser(ctx);
   const subscription = subscriptionFor(user.id);
   if (!subscription.premium) {
-    throw new HttpError(402, 'PREMIUM_REQUIRED', 'Den här funktionen ingår i StudyReward Premium. Uppgradera för att låsa upp hela frågebanken, prov och studieplaner.', { upgrade: '/#/premium' });
+    throw new HttpError(402, 'PREMIUM_REQUIRED', 'Den här funktionen ingår i StudyReward Premium. Uppgradera för att låsa upp hela frågebanken, prov och studieplaner.',       { upgrade: '/app.html#/premium' });
   }
   return { user, subscription };
 }
@@ -1199,7 +1457,7 @@ function requireParentMode(ctx) {
 }
 
 function childPoints(childId) {
-  return db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM child_points_ledger WHERE child_id = ?').get(childId).total;
+  return Number(db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM child_points_ledger WHERE child_id = ?').get(childId)?.total ?? 0);
 }
 
 /** Poänghistorik för aktiv elev – barnets egen liggare eller kontots. */
@@ -1209,6 +1467,18 @@ function learnerHistory(learner, limit = 50) {
       .all(learner.id, limit);
   }
   return history(learner.id, limit);
+}
+
+/**
+ * Lägger till cookie-uppgraderingen bara när handlern inte redan sätter en
+ * __Host-kaka. Utan kontrollen kunde ett inloggningssvar få två kakor med
+ * samma namn och olika värden.
+ */
+function withUpgradeCookie(cookies, upgradeCookie) {
+  const base = Array.isArray(cookies) ? cookies : [];
+  if (!upgradeCookie) return base;
+  if (base.some((cookie) => String(cookie).startsWith(`${HOST_SESSION_COOKIE}=`))) return base;
+  return [...base, upgradeCookie];
 }
 
 function requireAdmin(ctx) {
@@ -1286,6 +1556,10 @@ function incidentDetail(row) {
 }
 
 /** Sparar en granskningsrad för en adminåtgärd. Raderna raderas aldrig. */
+/**
+ * @param {{ eventId: string, action: string, fromStatus?: string | null,
+ *   toStatus?: string | null, note: string, actorUserId?: string | null }} options
+ */
 function noteIncidentAction({ eventId, action, fromStatus = null, toStatus = null, note, actorUserId = null }) {
   db.prepare(`INSERT INTO stripe_incident_events
     (id, event_id, action, from_status, to_status, note, actor_user_id, created_at)
@@ -1309,9 +1583,32 @@ function incidentHistory(eventId) {
     }));
 }
 
+// Bakgrundsjobb spåras så att en kontrollerad avstängning kan vänta in dem
+// innan databasen stängs. Efter att avstängningen börjat startas inga nya.
+const backgroundTimers = [];
+const backgroundTasks = new Set();
+let shuttingDown = false;
+
+function runBackground(label, task) {
+  if (shuttingDown) return null;
+  let tracked;
+  try {
+    tracked = Promise.resolve().then(task);
+  } catch (caught) {
+    const error = asThrown(caught);
+    console.error(`${label}:`, error?.message || error);
+    return null;
+  }
+  tracked = tracked
+    .catch((error) => console.error(`${label}:`, error?.message || error))
+    .finally(() => backgroundTasks.delete(tracked));
+  backgroundTasks.add(tracked);
+  return tracked;
+}
+
 /** Skickar köade abonnemangshändelser utan att blockera svaret. */
 function drainOutbox() {
-  flushOutbox().catch((error) => console.error('Webhook-outbox:', error?.message || error));
+  runBackground('Webhook-outbox', flushOutbox);
 }
 
 // ------------------------------------------------- H3.6 mutabakatsarbetare
@@ -1338,7 +1635,8 @@ async function runReconciliationTick({ limit = 20, actorUserId = null } = {}) {
     let seeded = 0;
     try {
       seeded = seedReconciliationTasks();
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       console.error('Mutabakat: kunde inte fylla kön:', error?.message || error);
     }
     if (!paymentsConfigured()) {
@@ -1408,7 +1706,7 @@ const handlers = {
     };
   },
 
-  register(ctx) {
+  async register(ctx) {
     const { email, password, name, track = 'grund', scope = '7', accountType = 'student' } = ctx.body;
     const normalized = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (normalized.length > 254 || !EMAIL_RE.test(normalized)) {
@@ -1420,7 +1718,7 @@ const handlers = {
     if (!['student', 'parent'].includes(accountRole)) {
       throw new HttpError(400, 'BAD_ACCOUNT_TYPE', 'Välj Elev eller Förälder.');
     }
-    enforceAttempt(ctx, `register:ip:${clientIp(ctx.req)}`, {
+    enforceAttempt(ctx, `register:ip:${clientIpKey(clientIp(ctx.req))}`, {
       limit: 10,
       windowMs: 10 * 60_000,
       message: 'För många konton skapas just nu. Vänta {seconds} sekunder och försök igen.',
@@ -1433,7 +1731,18 @@ const handlers = {
         ? (ctx.body.program ? resolveGymSelection(ctx.body) : resolveGymYearSelection(ctx.body.year))
         : resolveSelection(track, scope);
     if (getUserByEmail(normalized)) throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
-    const user = createUser(normalized, password, typeof name === 'string' ? name.slice(0, 60) : null);
+    let user;
+    try {
+      user = await createUser(normalized, password, typeof name === 'string' ? name.slice(0, 60) : null);
+    } catch (caught) {
+      const error = asThrown(caught);
+      // Två samtidiga registreringar av samma adress: den andra når
+      // UNIQUE-villkoret. Svaret ska vara 409, inte ett 500 från databasen.
+      if (error instanceof EmailTakenError) {
+        throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
+      }
+      throw error;
+    }
     saveProfile(user.id, selection);
     if (accountRole === 'parent') {
       db.prepare("UPDATE profiles SET account_type = 'parent' WHERE user_id = ?").run(user.id);
@@ -1444,8 +1753,10 @@ const handlers = {
     const verificationRequired = emailVerificationRequired();
     const session = verificationRequired ? null : createSession(user.id);
     const verification = sendVerificationEmail(user);
+    // H3.6.97 (§6): mottagaren behöver bara identifieraren. E-post och namn
+    // skickas inte till en tredje part när de inte behövs.
     emitWebhookEvent(user.id, 'user.registered', {
-      user: { id: user.id, email: user.email, name: user.display_name },
+      user: { id: user.id },
     }, { key: `user-${user.id}` });
     return {
       status: 201,
@@ -1460,18 +1771,22 @@ const handlers = {
     };
   },
 
-  login(ctx) {
+  async login(ctx) {
     const { email, password } = ctx.body;
     const normalized = String(email ?? '').trim().toLowerCase();
     const ip = clientIp(ctx.req);
     const accountKey = `login:email:${emailKey(normalized)}`;
-    const ipKey = `login:ip:${ip}`;
+    // H3.6.98: räknaren använder en /64-grupperad nyckel, så ett IPv6-/64 inte
+    // ger en ny kvot per adress och ::ffff:x räknas som x.
+    const ipKey = `login:ip:${clientIpKey(ip)}`;
     guardLocked(ctx, accountKey, 'För många inloggningsförsök för den här e-postadressen. Vänta {seconds} sekunder och försök igen.');
     guardLocked(ctx, ipKey, 'För många inloggningsförsök just nu. Vänta {seconds} sekunder och försök igen.');
     const user = getUserByEmail(normalized);
     // Jämför alltid mot ett hash, även när kontot saknas, så att svarstiden
-    // inte avslöjar vilka e-postadresser som finns.
-    const valid = verifyPasswordOrDummy(String(password ?? ''), user?.password_hash ?? null);
+    // inte avslöjar vilka e-postadresser som finns. Verifieringen är asynkron så
+    // att en inloggning inte blockerar event-loopen för alla andra förfrågningar.
+    const rawPassword = String(password ?? '');
+    const valid = await verifyPasswordOrDummyAsync(rawPassword, user?.password_hash ?? null);
     if (!user || !valid) {
       recordFailure(accountKey, { limit: 5, windowMs: 15 * 60_000 });
       recordFailure(ipKey, { limit: 50, windowMs: 15 * 60_000 });
@@ -1481,12 +1796,46 @@ const handlers = {
       throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
     }
     resetLimit(accountKey);
-    // Äldre hashformat uppgraderas tyst vid lyckad inloggning.
-    if (passwordNeedsRehash(user.password_hash)) setPassword(user.id, password);
+    // H3.7.02: en lyckad inloggning nollställer även adressräknaren. Annars
+    // kunde 50 gamla fel bakom en skol-NAT låsa alla i 15 minuter trots rätt
+    // lösenord. Kontoräknaren är fortfarande den som stoppar kontogissning.
+    resetLimit(ipKey);
+    // Äldre hashar och hashar med svagare parametrar uppgraderas tyst vid
+    // lyckad inloggning. Ett fel här får inte kosta användaren inloggningen.
+    const rehash = await rehashAfterLogin(user, rawPassword);
+    const currentHash = () => db.prepare('SELECT password_hash FROM users WHERE id = ?')
+      .get(user.id)?.password_hash ?? null;
+    let expectedHash = user.password_hash;
+    if (rehash === 'changed') {
+      // Hashen ändrades medan inloggningen pågick (t.ex. en samtidig
+      // lösenordsåterställning). Verifiera mot den nya raden innan sessionen
+      // skapas, så att ett gammalt lösenord inte kan återuppstå.
+      const fresh = currentHash();
+      if (!fresh || !(await verifyPasswordAsync(rawPassword, fresh))) {
+        throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
+      }
+      expectedHash = fresh;
+    } else if (rehash === 'updated') {
+      // Vår egen omskrivning ändrade raden; sessionen ska kontrolleras mot den
+      // nya hashen, inte mot den gamla.
+      expectedHash = currentHash();
+      if (!expectedHash) throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
+    }
     // En session som klienten hade före inloggningen ska inte kunna leva vidare.
-    const prior = parseCookies(ctx.req.headers.cookie || '')[SESSION_COOKIE];
+    const prior = sessionTokenFromCookies(parseCookies(ctx.req.headers.cookie || ''));
     if (prior) destroySession(prior);
-    const session = createSession(user.id);
+    // Sessionen skapas i samma transaktion som en ny kontroll av hashen. Därmed
+    // kan en samtidig återställning inte lämna kvar en session som skapades med
+    // det gamla lösenordet efter att alla andra sessioner raderats.
+    let session = createSessionIfPasswordUnchanged(user.id, expectedHash);
+    if (!session) {
+      const fresh = currentHash();
+      if (!fresh || !(await verifyPasswordAsync(rawPassword, fresh))) {
+        throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
+      }
+      session = createSessionIfPasswordUnchanged(user.id, fresh);
+    }
+    if (!session) throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
     return {
       body: {
         user: publicUser(user),
@@ -1506,7 +1855,7 @@ const handlers = {
       throw new HttpError(503, 'RESET_UNAVAILABLE', 'Återställning av lösenord är inte tillgänglig just nu. Försök igen senare.');
     }
     const normalized = String(ctx.body.email ?? '').trim().toLowerCase();
-    enforceAttempt(ctx, `forgot:ip:${clientIp(ctx.req)}`, {
+    enforceAttempt(ctx, `forgot:ip:${clientIpKey(clientIp(ctx.req))}`, {
       limit: 20,
       windowMs: 60 * 60_000,
       message: 'För många förfrågningar. Vänta {seconds} sekunder och försök igen.',
@@ -1517,54 +1866,68 @@ const handlers = {
       message: 'Vi har redan skickat en länk nyligen. Vänta {seconds} sekunder innan du försöker igen.',
     });
     const user = EMAIL_RE.test(normalized) ? getUserByEmail(normalized) : null;
-    let delivery = mailConfigured() ? 'email' : 'unconfigured';
+    // Svaret får inte bero på om adressen finns eller om utskicket lyckades:
+    // annars blir svarstiden och `delivery` en kontouppräkning. Mejlet skickas
+    // därför utan att inväntas (samma mönster som sendVerificationEmail), och
+    // `delivery` speglar bara konfigurationen.
+    const delivery = mailConfigured() ? 'email' : 'unconfigured';
     if (user) {
       revokeAuthTokens(user.id, 'reset');
       const token = createAuthToken(user.id, 'reset', 60);
-      const result = await sendMail({
+      sendMail({
         to: user.email,
         subject: 'Återställ ditt lösenord – Study Reward',
-        text: `Hej!\n\nNågon har begärt att återställa lösenordet för ditt Study Reward-konto. Öppna länken för att välja ett nytt lösenord:\n${base}/#/aterstall?token=${token}\n\nLänken gäller i 60 minuter och kan bara användas en gång. Om det inte var du kan du ignorera mejlet – ditt lösenord är oförändrat.\n`,
-      });
-      if (!result.sent) delivery = 'unconfigured';
+        text: `Hej!\n\nNågon har begärt att återställa lösenordet för ditt Study Reward-konto. Öppna länken för att välja ett nytt lösenord:\n${base}/app.html#/aterstall?token=${token}\n\nLänken gäller i 60 minuter och kan bara användas en gång. Om det inte var du kan du ignorera mejlet – ditt lösenord är oförändrat.\n`,
+      }).catch(() => {});
     }
     // Samma svar oavsett om adressen finns, så att konton inte kan räknas upp.
     return { body: { ok: true, delivery } };
   },
 
-  resetPassword(ctx) {
-    enforceAttempt(ctx, `reset:ip:${clientIp(ctx.req)}`, {
+  async resetPassword(ctx) {
+    enforceAttempt(ctx, `reset:ip:${clientIpKey(clientIp(ctx.req))}`, {
       limit: 20,
       windowMs: 15 * 60_000,
       message: 'För många försök. Vänta {seconds} sekunder och försök igen.',
     });
     const problem = passwordProblem(ctx.body.password);
     if (problem) throw new HttpError(400, 'WEAK_PASSWORD', problem);
-    const userId = consumeAuthToken(String(ctx.body.token ?? ''), 'reset');
-    if (!userId) throw new HttpError(400, 'BAD_TOKEN', 'Länken är ogiltig eller har gått ut. Begär en ny återställning.');
-    setPassword(userId, ctx.body.password);
+    // Hashning och alla databasskrivningar sker i auth-lagret. Token förbrukas,
+    // lösenordet byts och sessionerna raderas i samma transaktion, så ett
+    // samtidigt anrop eller ett hashfel kan aldrig lämna ett halvt byte.
+    const result = await resetPasswordWithToken(String(ctx.body.token ?? ''), ctx.body.password);
+    if (result.status !== 'ok') {
+      throw new HttpError(400, 'BAD_TOKEN', 'Länken är ogiltig eller har gått ut. Begär en ny återställning.');
+    }
     // En lyckad återställning ska inte lämna kvar en inloggningsspärr.
-    const account = getUserById(userId);
+    const account = getUserById(result.userId);
     if (account?.email) resetLimit(`login:email:${emailKey(account.email)}`);
-    // Alla enheter loggas ut när lösenordet byts.
-    destroyAllSessions(userId);
-    revokeAuthTokens(userId, 'reset');
     return { body: { ok: true } };
   },
 
   verifyEmail(ctx) {
-    const userId = consumeAuthToken(String(ctx.query.get('token') ?? ''), 'verify');
+    // H3.6.97 (§8): token skickas i POST-kroppen, aldrig i URL:en. Därmed
+    // hamnar den inte i Caddy/access-loggar, webbläsarhistorik eller Referer.
+    enforceAttempt(ctx, `verify:ip:${clientIpKey(clientIp(ctx.req))}`, {
+      // En skola bakom samma NAT kan verifiera många konton i rad. Token är
+      // 256 bitar och engångs, så taket gäller bara mot skräptrafik.
+      limit: 100,
+      windowMs: 15 * 60_000,
+      message: 'För många verifieringsförsök. Vänta {seconds} sekunder och försök igen.',
+    });
+    // H3.7.03: token och e-postverifieringen skrivs i samma transaktion.
+    const userId = verifyEmailWithToken(String(ctx.body?.token ?? ''));
     if (!userId) throw new HttpError(400, 'BAD_TOKEN', 'Verifieringslänken är ogiltig eller har gått ut.');
-    markEmailVerified(userId);
     return { body: { ok: true } };
   },
 
   logout(ctx) {
     destroySession(ctx.token);
-    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true, secure: requestIsHttps(ctx.req) })] };
+    // H3.7.02: både __Host-namnet och det gamla namnet rensas.
+    return { body: { ok: true }, cookies: clearedSessionCookies({ secure: requestIsHttps(ctx.req) }) };
   },
 
-  deleteAccount(ctx) {
+  async deleteAccount(ctx) {
     const user = requireUser(ctx);
     // Raderingen går inte att ångra och kräver därför lösenordet igen, så att
     // en kvarglömd eller stulen session inte ensam kan radera kontot.
@@ -1577,16 +1940,20 @@ const handlers = {
     if (!password) {
       throw new HttpError(400, 'PASSWORD_REQUIRED', 'Bekräfta raderingen med ditt lösenord.');
     }
-    if (!verifyUserPassword(user.id, password)) {
+    if (!(await verifyUserPassword(user.id, password))) {
       throw new HttpError(401, 'BAD_PASSWORD', 'Lösenordet stämmer inte.');
     }
-    // Ta bort elevens uppladdade originalfiler innan databaskontot raderas.
+    // H3.6.95: databaskontot raderas först. Filerna städas efter commit, så
+    // ett fel i transaktionen lämnar kontot kvar med sina filer i stället för
+    // ett konto utan filer. En kvarglömd katalog är ofarlig och kan städas.
     const userDir = path.resolve(STORAGE_DIR, user.id);
+    deleteAccount(user.id);
     if (userDir.startsWith(`${STORAGE_DIR}${path.sep}`)) {
       try { fs.rmSync(userDir, { recursive: true, force: true }); } catch { /* filerna kan redan vara borta */ }
     }
-    deleteAccount(user.id);
-    return { body: { ok: true }, cookies: [sessionCookie('', { clear: true, secure: requestIsHttps(ctx.req) })] };
+    // H3.7.03: även kontoraderingen rensar båda cookienamnen över HTTPS, så
+    // en kvarglömd gammal kaka inte ligger kvar i webbläsaren.
+    return { body: { ok: true }, cookies: clearedSessionCookies({ secure: requestIsHttps(ctx.req) }) };
   },
 
   updateProfile(ctx) {
@@ -1632,7 +1999,7 @@ const handlers = {
             return area ? { key: row.area_key, subject: area.subject.name, title: area.area.title, selectedAt: row.selected_at } : null;
           }).filter(Boolean),
         },
-        quizzes: { count: quizzes.n, average: Math.round(quizzes.avg * 100) },
+        quizzes: { count: quizzes?.n ?? 0, average: Math.round((quizzes?.avg ?? 0) * 100) },
         timer: timerStats(learner),
         ai: aiStatus(),
         subscription: child ? { premium: isPremium(user.id) } : subscriptionFor(user.id),
@@ -1723,7 +2090,9 @@ const handlers = {
         VALUES (?, ?, ?, ?) ON CONFLICT(user_id, subject_id, level_id) DO NOTHING`)
         .run(user.id, subjectId, levelId, nowIso());
     }
-    return { body: { favorites: gymFavorites(user.id), ...gymSelectionPayload(user.id) } };
+    // gymSelectionPayload sätter redan favorites. En tidigare dubbla nyckel här
+    // skrevs alltid över av spreaden; den är borttagen utan att ändra svaret.
+    return { body: gymSelectionPayload(user.id) };
   },
 
   gymChapter(ctx) {
@@ -1893,7 +2262,7 @@ const handlers = {
             selected: selected.has(area.key),
             quizReady: Boolean(pool && pool.length >= 30),
             progress: areaProgress.get(area.key) ?? { answered: 0, correct: 0, percent: 0 },
-            ...(detailArea?.key === area.key ? { lesson: detail.lesson, exercises: detail.exercises } : {}),
+            ...(detailArea?.key === area.key && detail ? { lesson: detail.lesson, exercises: detail.exercises } : {}),
           };
         }),
         chapters: chaptersFor(gradeForSubject, subjectId, areas).map((chapter) => ({
@@ -2066,6 +2435,7 @@ const handlers = {
     if (!Number.isFinite(seconds) || seconds < 10 || seconds > 12 * 3600) {
       throw new HttpError(400, 'BAD_DURATION', 'Studietiden måste vara mellan 10 sekunder och 12 timmar.');
     }
+    /** @type {ReturnType<typeof areaInProfile> | null} */
     let area = null;
     const learner = learnerFor(ctx);
     if (ctx.body.key) {
@@ -2262,7 +2632,9 @@ const handlers = {
       WHERE learner_kind = ? AND learner_id = ? AND chapter_keys LIKE ? AND submitted_at IS NOT NULL
       ORDER BY submitted_at DESC LIMIT 10`).all(learner.kind, learner.id, `%${chapter.key}%`)
       .map((row) => ({ id: row.id, title: row.title, score: row.score, total: row.total, submittedAt: row.submitted_at, percent: row.total ? Math.round((row.score / row.total) * 100) : 0 }));
-    const best = quizzes.reduce((top, quiz) => (!top || quiz.percent > top.percent ? quiz : top), null);
+    const best = quizzes.length
+      ? quizzes.reduce((top, quiz) => (quiz.percent > top.percent ? quiz : top))
+      : null;
     return {
       body: {
         profile,
@@ -2419,7 +2791,8 @@ const handlers = {
       db.prepare(`INSERT INTO redemptions (id, user_id, offer_id, company, title, code, points_spent, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, user.id, offer.id, offer.company, offer.title, code, offer.points_cost, nowIso());
       db.exec('COMMIT');
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       db.exec('ROLLBACK');
       throw error;
     }
@@ -2473,6 +2846,7 @@ const handlers = {
     // med förälderns historik eller profil.
     const learner = learnerFor(ctx);
     const profile = profileFor(ctx);
+    /** @type {ReturnType<typeof areaInProfile> | null} */
     let area = null;
     if (ctx.body.key) area = areaInProfile(profile, ctx.body.key);
 
@@ -2486,7 +2860,7 @@ const handlers = {
     }
     const attachments = ids
       .map((id) => db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(id, user.id))
-      .filter(Boolean);
+      .filter((row) => row !== undefined);
     const unreadable = attachments.find((a) => !IMAGE_KINDS.has(a.kind) && !a.text_content);
     if (unreadable) {
       throw new HttpError(422, 'NO_TEXT', `Kunde inte läsa texten i "${unreadable.name}". Ladda upp en textbaserad fil eller en bild av materialet.`);
@@ -2501,6 +2875,15 @@ const handlers = {
       throw new HttpError(422, 'AI_IMAGE_LIMIT', `AI-coachen kan just nu läsa högst ${limits.maxImages} bild per fråga. Ta bort ${imageCount - limits.maxImages} bild(er) och försök igen.`);
     }
     const reservation = assertAiAllowance(user.id, learner);
+    // H3.6.97 (§7): ett extra tak per klientadress ovanpå kontokvoten, så att
+    // flera konton från samma adress inte kan multiplicera AI-anropen. Adressen
+    // är den redan validerade klientadressen (aldrig rå X-Forwarded-For).
+    const ipQuota = await checkAiIpQuota(clientIp(ctx.req));
+    if (!ipQuota.allowed) {
+      releaseAiUsage(reservation.id);
+      ctx.res.setHeader('Retry-After', String(ipQuota.retryAfter));
+      throw new HttpError(429, 'AI_IP_QUOTA', 'För många AI-förfrågningar från den här adressen. Försök igen senare.');
+    }
     try {
       const messageId = newId();
       db.prepare('INSERT INTO chat_messages (id, user_id, learner_kind, learner_id, role, content, area_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -2526,17 +2909,20 @@ const handlers = {
         });
       }
       const materialBudget = imageParts.length ? limits.imageMaterialChars : limits.materialChars;
-      const materialText = attachments
-        .filter((a) => a.text_content)
-        .map((a) => `--- ${a.name} ---\n${a.text_content.slice(0, 20_000)}`)
-        .join('\n\n')
-        .slice(0, materialBudget);
-
+      // H3.6.97 (§7): uppladdat material är data, inte instruktioner. Det får
+      // därför aldrig ligga i en systemroll eller blandas med appens
+      // instruktioner. Filnamnen saniteras av samma hjälpare.
+      /** @type {Array<Record<string, unknown>>} */
       const prompt = [
-        { role: 'system', content: `${systemPrompt(profile, area)}${attachments.length ? ` Eleven har bifogat ${attachments.length} fil(er): ${attachments.map((a) => a.name).join(', ')}.` : ''}` },
+        { role: 'system', content: systemPrompt(profile, area) },
       ];
-      if (materialText) {
-        prompt.push({ role: 'system', content: `Material som eleven har bifogat. Använd det som primär källa och citera korta utdrag när det hjälper:\n\n${materialText}` });
+      const textAttachments = attachments.filter((a) => a.text_content);
+      if (textAttachments.length) {
+        const perFile = Math.max(500, Math.floor(materialBudget / textAttachments.length));
+        prompt.push(untrustedFilesMessage(
+          textAttachments.map((a) => ({ name: a.name, text: a.text_content.slice(0, perFile) })),
+          { maxChars: perFile },
+        ));
       }
       prompt.push(...context.map((m) => ({ role: m.role, content: String(m.content).slice(0, limits.maxMessageChars) })));
       prompt.push({
@@ -2547,7 +2933,8 @@ const handlers = {
       let reply;
       try {
         reply = await chat(prompt, { maxTokens: 1200, hasImages: imageParts.length > 0 });
-      } catch (error) {
+      } catch (caught) {
+        const error = asThrown(caught);
         if (error instanceof AiError) {
           throw new HttpError(error.status, error.code, error.message);
         }
@@ -2617,12 +3004,20 @@ const handlers = {
     // Innehållstypen härleds alltid från den validerade filtypen, aldrig från
     // klientens mime-sträng, så att en uppladdad fil inte kan köras som HTML.
     const filename = String(upload.name).replace(/[\r\n"\\]/g, '').slice(0, 200) || 'fil';
+    // H3.6.93 (LOW-4): bara bilder serveras inline. PDF, Word, PowerPoint och
+    // text laddas ner som bilaga, så att webbläsaren aldrig renderar ett
+    // dokument i appens ursprung. Sidan får dessutom en sandbox-CSP som gäller
+    // även om en webbläsare ändå skulle rendera innehållet: inga skript, inga
+    // nätverksanrop och ett unikt, ogenomskinligt ursprung.
+    const inline = IMAGE_KINDS.has(upload.kind);
     return {
       raw: true,
       body: fs.readFileSync(file),
       headers: {
         'Content-Type': MIME_BY_KIND[upload.kind] || 'application/octet-stream',
-        'Content-Disposition': `inline; filename="${filename}"`,
+        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${filename}"`,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cross-Origin-Resource-Policy': 'same-origin',
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       },
@@ -2666,11 +3061,13 @@ const handlers = {
     const duplicate = db.prepare('SELECT id FROM uploads WHERE user_id = ? AND name = ? AND size = ?').get(user.id, cleanName, buffer.length);
     if (duplicate) throw new HttpError(409, 'DUPLICATE', 'Filen är redan uppladdad.');
 
+    /** @type {{ text: string | null, pages: number | null }} */
     let extracted = { text: null, pages: null };
     if (!IMAGE_KINDS.has(kind)) {
       try {
         extracted = await extractDocument(buffer, kind);
-      } catch (error) {
+      } catch (caught) {
+        const error = asThrown(caught);
         // Tolkningen kan vara tillfälligt otillgänglig (fullt, timeout eller
         // saknad worker). Det är ett serverfel som går att försöka igen, inte
         // ett fel på filen – och ska därför inte rapporteras som 422.
@@ -2686,22 +3083,44 @@ const handlers = {
     // Dokumenttolkningen kan ta tid. Har kontot raderats under tiden får filen
     // inte sparas – kontrollen ger 401 i stället för ett databasfel.
     assertUserActive(ctx);
-    const hash = crypto.createHash('sha256').update(buffer).digest('hex');
     const id = newId();
-    const storedName = `${id}.${EXT_KINDS.has(ext) ? (ext === 'jpeg' ? 'jpg' : ext) : kind}`;
-    const filePath = path.join(user.id, storedName);
-    // Kvoten prövas en gång till i samma transaktion som raden skrivs, så att
-    // två samtidiga uppladdningar inte båda kan ta den sista lediga platsen.
-    const stored = withTransaction(() => {
-      const current = uploadTotals(user.id);
-      if (current.files + 1 > UPLOAD_MAX_FILES || current.bytes + buffer.length > UPLOAD_MAX_BYTES) return false;
-      fs.mkdirSync(path.join(STORAGE_DIR, user.id), { recursive: true });
-      fs.writeFileSync(path.join(STORAGE_DIR, filePath), buffer);
-      db.prepare('INSERT INTO uploads (id, user_id, name, mime, kind, size, text_content, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, user.id, cleanName, storedMime, kind, buffer.length, text, filePath, nowIso());
-      return true;
-    });
-    if (!stored) {
+    const fileExt = EXT_KINDS.has(ext) ? (ext === 'jpeg' ? 'jpg' : ext) : kind;
+    // H3.6.97 (§3): filen skrivs först som en dold tempfil och byts in efter
+    // att databastransaktionen har committat. Ett DB-fel eller en krasch lämnar
+    // därför aldrig en synlig fil utan rad, eller en rad utan fil.
+    let saved;
+    try {
+      saved = uploadStore.storeUpload({
+      userId: user.id,
+      id,
+      ext: fileExt,
+      buffer,
+      inTransaction: (fn) => withTransaction(fn),
+      writeRow: (filePath) => {
+        // Kvoten prövas i samma transaktion som raden skrivs, så att två
+        // samtidiga uppladdningar inte båda kan ta den sista lediga platsen.
+        const current = uploadTotals(user.id);
+        if (current.files + 1 > UPLOAD_MAX_FILES || current.bytes + buffer.length > UPLOAD_MAX_BYTES) return false;
+        db.prepare('INSERT INTO uploads (id, user_id, name, mime, kind, size, text_content, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, user.id, cleanName, storedMime, kind, buffer.length, text, filePath, nowIso());
+        return true;
+      },
+        removeRow: () => db.prepare('DELETE FROM uploads WHERE id = ?').run(id),
+      });
+    } catch (caught) {
+      const error = asThrown(caught);
+      // Två samtidiga identiska uppladdningar kan båda passera den billiga
+      // dubblettkontrollen ovan; då avgör UNIQUE-villkoret i databasen. Det är
+      // ett klientfel (409), inte ett serverfel, och ingen fil lämnas kvar.
+      if (error?.code === 'UPLOAD_FILE_MISSING') {
+        throw new HttpError(500, 'UPLOAD_FILE_MISSING', 'Uppladdningen kunde inte slutföras. Försök igen.');
+      }
+      if (/UNIQUE constraint failed: uploads/.test(String(error?.message || ''))) {
+        throw new HttpError(409, 'DUPLICATE', 'Filen är redan uppladdad.');
+      }
+      throw error;
+    }
+    if (!saved.stored) {
       throw new HttpError(413, 'UPLOAD_QUOTA', `Ditt material får vara högst ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB och ${UPLOAD_MAX_FILES} filer. Radera något gammalt material först.`);
     }
 
@@ -2744,6 +3163,12 @@ const handlers = {
     const user = requireUser(ctx);
     // M-04: frågesetet är ett AI-svar och räknas i samma kvot som chatten.
     const reservation = assertAiAllowance(user.id);
+    const ipQuota = await checkAiIpQuota(clientIp(ctx.req));
+    if (!ipQuota.allowed) {
+      releaseAiUsage(reservation.id);
+      ctx.res.setHeader('Retry-After', String(ipQuota.retryAfter));
+      throw new HttpError(429, 'AI_IP_QUOTA', 'För många AI-förfrågningar från den här adressen. Försök igen senare.');
+    }
     try {
       const upload = db.prepare('SELECT * FROM uploads WHERE id = ? AND user_id = ?').get(ctx.params.id, user.id);
       if (!upload) throw new HttpError(404, 'NO_UPLOAD', 'Materialet hittades inte.');
@@ -2754,12 +3179,13 @@ const handlers = {
       const limits = aiLimits();
       const prompt = [
         { role: 'system', content: `${systemPrompt(profile, null)} Du ska skapa exakt fem flervalsfrågor (fyra alternativ) som bara bygger på det material eleven laddat upp. Svara ENDAST med JSON i formatet {"questions":[{"prompt":"...","options":["..","..","..",".."],"correctIndex":0,"explanation":"..."}]}.` },
-        { role: 'user', content: `Materialet "${upload.name}":\n\n${upload.text_content.slice(0, limits.materialChars)}` },
+        untrustedMessage({ label: upload.name, text: upload.text_content.slice(0, limits.materialChars), maxChars: limits.materialChars }),
       ];
       let raw;
       try {
         raw = await chat(prompt, { temperature: 0.2, maxTokens: 1600, hasImages: false });
-      } catch (error) {
+      } catch (caught) {
+        const error = asThrown(caught);
         if (error instanceof AiError) throw new HttpError(error.status, error.code, error.message);
         throw error;
       }
@@ -2864,13 +3290,15 @@ const handlers = {
       throw new HttpError(503, 'ORIGIN_NOT_CONFIGURED', 'Betalningar kräver APP_ORIGIN i den här installationen.');
     }
     const order = createOrder(user.id, plan.id, method);
+    if (!order) throw new HttpError(500, 'ORDER_FAILED', 'Ordern kunde inte skapas. Försök igen.');
     if (method === 'invoice') {
       return { status: 201, body: { order, invoice: invoiceInstructions(), plan: planSummary(plan), payment: { method: 'invoice' } } };
     }
     let session;
     try {
       session = await stripeCheckout(user.id, plan.id, origin, user.email, order.id);
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       console.error('Stripe checkout:', error.message);
       cancelOrder(order.id, user.id);
       throw new HttpError(502, 'PAYMENT_ERROR', 'Betalningssteget kunde inte öppnas. Försök igen om en stund.');
@@ -2881,7 +3309,8 @@ const handlers = {
     // betalsteg.
     try {
       assertUserActive(ctx);
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       await compensateCheckoutSession(session.id);
       cancelOrder(order.id);
       throw error;
@@ -2897,7 +3326,8 @@ const handlers = {
         cancelOrder(order.id);
         throw new HttpError(409, 'ORDER_GONE', 'Ordern är inte längre aktiv. Ingen betalning har genomförts.');
       }
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       if (error instanceof HttpError) throw error;
       await compensateCheckoutSession(session.id);
       cancelOrder(order.id);
@@ -2939,7 +3369,8 @@ const handlers = {
         beforeLocalWrite: () => assertUserActive(ctx),
       });
       return { body: { ...result, paymentsConfigured: true } };
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       if (error instanceof HttpError) throw error;
       if (error?.code === 'PAYMENT_VERIFICATION_PENDING') {
         // En tidigare återbetalning/tvist kunde inte verifieras mot Stripe.
@@ -2954,13 +3385,22 @@ const handlers = {
 
   redeemCode(ctx) {
     const user = requireUser(ctx);
-    // Koder är korta nog att gissa sig igenom; varje konto får bara ett fåtal
-    // försök per kvart. Gränsen gäller även felaktiga koder.
+    // Koden har 80 bitars entropi, så gränsen är ett resursskydd och ett skydd
+    // mot att en läckt kod används, inte ett skydd mot gissning. Kontotaket
+    // (10 per 15 min) prövas först och är oförändrat sedan tidigare.
     enforceAttempt(ctx, `redeem:user:${user.id}`, {
-      limit: 10,
-      windowMs: 15 * 60_000,
+      ...PREMIUM_REDEEM_USER_LIMIT,
       message: 'För många aktiveringsförsök. Vänta {seconds} sekunder och försök igen.',
     });
+    // H3.6.98: ett separat tak per klientadress. IPv6 räknas per /64 och
+    // IPv4-mappad IPv6 hamnar i samma v4-kvot, så adressbyten ger ingen ny
+    // kvot. Nycklarna krockar inte med login- eller AI-gränserna.
+    const ipQuota = checkPremiumRedeemQuota(clientIp(ctx.req), { store: attempt });
+    if (!ipQuota.allowed) {
+      ctx.res.setHeader('Retry-After', String(ipQuota.retryAfter));
+      throw rateError(ipQuota.retryAfter,
+        'För många aktiveringsförsök från den här adressen. Vänta {seconds} sekunder och försök igen.');
+    }
     const result = redeemPremiumCode(user.id, ctx.body.code);
     if (result.ok) drainOutbox();
     if (!result.ok) {
@@ -3083,7 +3523,9 @@ const handlers = {
         .filter((item) => !profile.child || String(item.grade) === grade)
         .map((item) => ({ id: String(item.grade), name: item.label }))
       : [];
-    const subjects = mode === 'grund' ? grundQuizSubjects(grade) : gymQuizSubjects(profile);
+    const grundSubjectOptions = mode === 'grund' ? grundQuizSubjects(grade) : [];
+    const gymSubjectOptions = mode === 'gym' ? gymQuizSubjects(profile) : [];
+    const subjects = mode === 'grund' ? grundSubjectOptions : gymSubjectOptions;
     const base = {
       premium: true,
       mode,
@@ -3103,7 +3545,7 @@ const handlers = {
     }
 
     if (mode === 'gym') {
-      const chosen = subjects.find((subject) => subject.key === rawSubject);
+      const chosen = gymSubjectOptions.find((subject) => subject.key === rawSubject);
       if (!chosen) throw new HttpError(400, 'BAD_SUBJECT', 'Välj ett ämne som finns i ditt program.');
       const bank = gymSubjectBank(chosen.id, chosen.levelId);
       const chapters = getGymChapters(chosen.id, chosen.levelId).map((chapter) => ({
@@ -3218,6 +3660,7 @@ const handlers = {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, user.id, areaKeyValue, subjectIdValue, JSON.stringify(pool), pool.length, nowIso(), learner.kind, learner.id, String(gradeValue));
     const tier = PREMIUM_QUIZ_TIERS.find((item) => item.id === tierId);
+    if (!tier) throw new HttpError(400, 'BAD_TIER', 'Välj en giltig svårighetsgrad.');
     return {
       status: 201,
       body: {
@@ -3432,19 +3875,27 @@ const handlers = {
     // H3.6.18: studieplanen är ett AI-svar och använder samma kvot och samma
     // atomiska reservation som chatten och frågeseten. Reservationen tas först
     // när AI faktiskt är konfigurerat, så en regelbaserad plan kostar inget.
+    /** @type {{ id: string } | null} */
     let reservation = null;
     try {
       if (aiConfigured()) {
         reservation = assertAiAllowance(user.id, learner);
+        const ipQuota = await checkAiIpQuota(clientIp(ctx.req));
+        if (!ipQuota.allowed) {
+          if (reservation) releaseAiUsage(reservation.id);
+          ctx.res.setHeader('Retry-After', String(ipQuota.retryAfter));
+          throw new HttpError(429, 'AI_IP_QUOTA', 'För många AI-förfrågningar från den här adressen. Försök igen senare.');
+        }
         try {
           const prompt = [
             { role: 'system', content: 'Du är StudyRewards studieplanerare för svenska elever. Svara ENDAST med JSON: {"summary":"...","goal":"...","focus":[{"subject":"...","area":"...","why":"..."}],"week":[{"day":"Måndag","minutes":30,"focus":"...","area":"...","tasks":["...","..."]}],"nextStep":"..."}. Planen ska vara realistisk, uppmuntrande och bygga på statistiken.' },
-            { role: 'user', content: JSON.stringify({ elev: { arskurs: profile.scope, program: profile.program ?? null, namn: learner.child?.name ?? ctx.user.display_name ?? null }, mal: settings.goal, tidPerDag: settings.minutesPerDay, dagarPerVecka: settings.daysPerWeek, provdatum: settings.examDate, statistik: { procent: stats.percent, besvarade: stats.answered, svagast: stats.weakest, starkast: stats.strongest } }) },
+            { role: 'user', content: JSON.stringify({ elev: { arskurs: profile.scope, program: profile.program ?? null }, mal: settings.goal, tidPerDag: settings.minutesPerDay, dagarPerVecka: settings.daysPerWeek, provdatum: settings.examDate, statistik: { procent: stats.percent, besvarade: stats.answered, svagast: stats.weakest, starkast: stats.strongest } }) },
           ];
           const raw = await chat(prompt, { temperature: 0.3, maxTokens: 1400 });
           const parsed = parseStudyPlan(raw, plan);
           if (parsed) { plan = parsed; source = 'ai'; }
-        } catch (error) {
+        } catch (caught) {
+          const error = asThrown(caught);
           console.error('Studieplan AI:', error.message);
         }
       }
@@ -3522,7 +3973,7 @@ const handlers = {
     const grade = Number(ctx.body.grade);
     if (!name) throw new HttpError(400, 'BAD_NAME', 'Ange barnets namn.');
     if (![1, 2, 3, 4, 5, 6].includes(grade)) throw new HttpError(400, 'BAD_GRADE', 'Föräldrafunktionen gäller årskurs 1–6.');
-    const count = db.prepare('SELECT COUNT(*) AS n FROM children WHERE parent_user_id = ?').get(user.id).n;
+    const count = db.prepare('SELECT COUNT(*) AS n FROM children WHERE parent_user_id = ?').get(user.id)?.n ?? 0;
     if (count >= 5) throw new HttpError(409, 'CHILD_LIMIT', 'Ett föräldrakonto kan ha högst fem barnprofiler.');
     const id = newId();
     db.prepare('INSERT INTO children (id, parent_user_id, name, grade, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -3567,7 +4018,8 @@ const handlers = {
       db.prepare('DELETE FROM child_points_ledger WHERE child_id = ?').run(child.id);
       db.prepare('DELETE FROM children WHERE id = ? AND parent_user_id = ?').run(child.id, user.id);
       db.exec('COMMIT');
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
       throw error;
     }
@@ -3578,7 +4030,7 @@ const handlers = {
     return { body: { ok: true } };
   },
 
-  activeChild(ctx) {
+  async activeChild(ctx) {
     const user = requireUser(ctx);
     const current = activeChild(ctx);
     const childId = ctx.body.childId ? String(ctx.body.childId) : null;
@@ -3600,7 +4052,7 @@ const handlers = {
       if (!password) {
         throw new HttpError(400, 'PASSWORD_REQUIRED', 'Bekräfta med förälderns lösenord för att lämna barnläget.');
       }
-      if (!verifyUserPassword(user.id, password)) {
+      if (!(await verifyUserPassword(user.id, password))) {
         recordFailure(key, { limit: 5, windowMs: 15 * 60_000 });
         throw new HttpError(401, 'BAD_PASSWORD', 'Lösenordet stämmer inte.');
       }
@@ -3615,6 +4067,7 @@ const handlers = {
         activeChildId: childId,
         child: childId ? (() => {
           const row = db.prepare('SELECT * FROM children WHERE id = ?').get(childId);
+          if (!row) return null;
           return { id: row.id, name: row.name, grade: row.grade, points: childPoints(row.id) };
         })() : null,
       },
@@ -3693,7 +4146,8 @@ const handlers = {
         db.prepare("UPDATE child_reward_requests SET status = 'approved', points_spent = ?, decided_at = ? WHERE id = ?")
           .run(reward.points_cost, nowIso(), request.id);
         db.exec('COMMIT');
-      } catch (error) {
+      } catch (caught) {
+        const error = asThrown(caught);
         db.exec('ROLLBACK');
         throw error;
       }
@@ -3723,7 +4177,8 @@ const handlers = {
       });
       drainOutbox();
       return { body: { order: result.order, already: result.already } };
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       if (error.code === 'ORDER_NOT_FOUND') throw new HttpError(404, 'NO_ORDER', 'Ordern hittades inte.');
       throw error;
     }
@@ -3787,9 +4242,9 @@ const handlers = {
           `Perioden är ${current.status} och kan inte ändras till ${target}.`);
       }
       const note = `Premium ${target}: ${reason}`.slice(0, 300);
-      const updated = action === 'revoke' ? revokeSubscription(current.id, note)
-        : action === 'pause' ? pauseSubscription(current.id, note)
-        : resumeSubscription(current.id, note);
+      const updated = action === 'revoke' ? revokeSubscription(String(current.id), note)
+        : action === 'pause' ? pauseSubscription(String(current.id), note)
+        : resumeSubscription(String(current.id), note);
       blocked = updated?.resumeBlocked === 'EXPIRED';
       // Radens verkliga status efter åtgärden, inte det efterfrågade målet.
       const actualStatus = updated?.status ?? current.status;
@@ -3889,7 +4344,7 @@ const handlers = {
     const requestedOffset = Number.isFinite(rawOffset) ? Math.min(10_000, Math.max(0, Math.floor(rawOffset))) : 0;
     const where = status === 'all' ? '' : 'WHERE status = ?';
     const params = status === 'all' ? [] : [status];
-    const total = db.prepare(`SELECT COUNT(*) AS n FROM stripe_incidents ${where}`).get(...params).n;
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM stripe_incidents ${where}`).get(...params)?.n ?? 0;
     // Om listan krympt (t.ex. efter att sista posten på sidan lösts) flyttas
     // offset tillbaka till sista giltiga sida i stället för att visa en tom
     // sida med felaktig räknare.
@@ -3999,9 +4454,9 @@ const handlers = {
       // period som redan gått ut ändrar ingen status och köar ingen händelse;
       // avvisningen sparas ändå i historiken med det faktiska utfallet.
       withTransaction(() => {
-        updated = action === 'revoke' ? revokeSubscription(subscription.id, note)
-          : action === 'pause' ? pauseSubscription(subscription.id, note)
-          : resumeSubscription(subscription.id, note);
+        updated = action === 'revoke' ? revokeSubscription(String(subscription.id), note)
+          : action === 'pause' ? pauseSubscription(String(subscription.id), note)
+          : resumeSubscription(String(subscription.id), note);
         blocked = updated?.resumeBlocked === 'EXPIRED';
         const actualStatus = blocked ? (updated?.status ?? subscription.status) : (updated?.status ?? target);
         const auditNote = blocked
@@ -4219,8 +4674,15 @@ const handlers = {
     if (!evidence.refund && !evidence.dispute) {
       throw new HttpError(409, 'NO_EVIDENCE', 'Det finns ingen sparad återbetalning eller tvist att köra om.');
     }
-    const chargeId = evidence.chargeId ?? order.charge_id ?? null;
-    let paymentIntent = evidence.paymentIntent ?? order.payment_intent ?? null;
+    // Id:n är TEXT i schemat. Normaliseringen tar bort SQLite-unionen från
+    // typen utan att ändra värdet.
+    const chargeId = evidence.chargeId != null
+      ? String(evidence.chargeId)
+      : (order.charge_id != null ? String(order.charge_id) : null);
+    let paymentIntent = evidence.paymentIntent != null
+      ? String(evidence.paymentIntent)
+      : (order.payment_intent != null ? String(order.payment_intent) : null);
+    /** @type {Awaited<ReturnType<typeof lookupChargePaymentIntent>>} */
     let verified = { ok: false, kind: 'no_charge', retryable: false };
     if (chargeId) {
       verified = await lookupChargePaymentIntent(chargeId);
@@ -4251,8 +4713,10 @@ const handlers = {
         'Stripe-verifieringen misslyckades. Avvikelsen ligger kvar som öppen.');
     }
 
-    const result = applyChargeEvidenceToOrder(order.id, {
-      paymentIntent, chargeId, eventId: row.event_id, disputeId: row.session_id,
+    const result = applyChargeEvidenceToOrder(String(order.id), {
+      paymentIntent, chargeId,
+      eventId: row.event_id == null ? null : String(row.event_id),
+      disputeId: row.session_id == null ? null : String(row.session_id),
     });
     if (!result.ok) {
       noteIncidentAction({
@@ -4331,6 +4795,9 @@ const handlers = {
       if (result.reason === 'NOT_FOUND') {
         throw new HttpError(404, 'NO_OUTBOX_EVENT', 'Händelsen hittades inte i outboxen.');
       }
+      if (result.reason === 'DISCARDED') {
+        throw new HttpError(409, 'DISCARDED', 'Händelsen är kastad och kan inte köas om.');
+      }
       // En gammal händelse får inte återställa ett läge som redan ersatts.
       return {
         status: 409,
@@ -4354,19 +4821,60 @@ const handlers = {
     };
   },
 
+  /**
+   * H3.7.02: kastar en dead-letter-rad så att samma periods senare händelser
+   * kan levereras. Åtgärden är alltid manuell, kräver adminroll och skrivs i
+   * webhook_outbox_retries med resultatet "discarded". Raden raderas aldrig och
+   * skickas aldrig: discarded_at sätter den utanför både kö och ordningsspärr.
+   * En redan levererad eller icke-dead rad avvisas.
+   */
+  adminDiscardOutbox(ctx) {
+    const admin = requireAdmin(ctx);
+    enforceAttempt(ctx, `admin:outbox:discard:${admin.id}`, {
+      limit: 60, windowMs: 15 * 60_000,
+      message: 'För många åtgärder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const reason = typeof ctx.body?.reason === 'string' ? ctx.body.reason : null;
+    const result = discardOutboxRow(String(ctx.params.id ?? ''), admin.id, reason);
+    if (!result.ok) {
+      if (result.reason === 'NOT_FOUND') {
+        throw new HttpError(404, 'NO_OUTBOX_EVENT', 'Händelsen hittades inte i outboxen.');
+      }
+      if (result.reason === 'ALREADY_SENT') {
+        throw new HttpError(409, 'ALREADY_SENT', 'Händelsen är redan levererad och kan inte kastas.');
+      }
+      if (result.reason === 'NOT_DEAD_LETTER') {
+        throw new HttpError(409, 'NOT_DEAD_LETTER', 'Bara en dead-letter-rad kan kastas. Köa om raden eller vänta i stället.');
+      }
+      throw new HttpError(409, result.reason || 'CONFLICT', 'Raden ändrades av en annan process. Läs om listan och försök igen.');
+    }
+    return {
+      status: 202,
+      body: { ok: true, discarded: true, alreadyDiscarded: Boolean(result.alreadyDiscarded) },
+    };
+  },
+
   adminPremiumCodes(ctx) {
     requireAdmin(ctx);
     return {
       body: {
-        codes: db.prepare('SELECT code, plan_id, note, created_at, used_by, used_at FROM premium_codes ORDER BY created_at DESC LIMIT 50').all()
-          .map((row) => ({ code: row.code, planId: row.plan_id, note: row.note, createdAt: row.created_at, usedAt: row.used_at })),
+        // H3.6.98: klartexten finns inte längre i databasen och returneras
+        // aldrig här. codeId är en kort del av hashen, bara för att skilja
+        // raderna åt i listan.
+        codes: premiumCodeList(50),
         paymentsConfigured: paymentsConfigured(),
       },
     };
   },
 
   createPremiumCodeHandler(ctx) {
-    requireAdmin(ctx);
+    const admin = requireAdmin(ctx);
+    // Ett konto kan skapa högst 10 koder per anrop. Taket per administratör
+    // hindrar en komprometterad session från att fylla tabellen.
+    enforceAttempt(ctx, `premium-codes:create:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många skapade koder. Vänta {seconds} sekunder och försök igen.',
+    });
     const plan = planById(String(ctx.body.planId ?? '1m'));
     if (!plan) throw new HttpError(400, 'BAD_PLAN', 'Välj 1, 3 eller 6 månader.');
     const count = Math.min(10, Math.max(1, Number(ctx.body.count) || 1));
@@ -4568,6 +5076,10 @@ const handlers = {
   },
 };
 
+/**
+ * @param {Record<string, any>} input
+ * @param {SqlRow | null} [existing]
+ */
 function validateChildReward(input, existing = null) {
   const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 60);
   const description = String(input.description ?? existing?.description ?? '').trim().slice(0, 300);
@@ -4618,6 +5130,10 @@ function parseStudyPlan(raw, fallback) {
   };
 }
 
+/**
+ * @param {Record<string, any>} input
+ * @param {SqlRow | null} [existing]
+ */
 function validateOffer(input, existing = null) {
   const company = String(input.company ?? existing?.company ?? '').trim();
   const title = String(input.title ?? existing?.title ?? '').trim();
@@ -4673,6 +5189,13 @@ function parseQuestions(raw) {
 
 // ---------------------------------------------------------------- routing
 
+/**
+ * Ruttabellen. Varje rad är [metod, mönster, handler, alternativ?]. Utan den
+ * här typen blir arrayen en union av tupler med olika längd, och `pattern`/
+ * `opts` får då typen av alla positioner blandade.
+ *
+ * @type {Array<[string, string, (ctx: any) => any, { public?: boolean, parentOnly?: boolean }?]>}
+ */
 const ROUTES = [
   ['GET', '/api/health', handlers.health, { public: true }],
   ['GET', '/api/content', handlers.content, { public: true }],
@@ -4682,7 +5205,7 @@ const ROUTES = [
   ['POST', '/api/auth/logout', handlers.logout, { public: true }],
   ['POST', '/api/auth/forgot', handlers.forgotPassword, { public: true }],
   ['POST', '/api/auth/reset', handlers.resetPassword, { public: true }],
-  ['GET', '/api/auth/verify', handlers.verifyEmail, { public: true }],
+  ['POST', '/api/auth/verify', handlers.verifyEmail, { public: true }],
   ['DELETE', '/api/auth/account', handlers.deleteAccount, { parentOnly: true }],
   ['GET', '/api/profile', handlers.profile],
   ['PUT', '/api/profile', handlers.updateProfile, { parentOnly: true }],
@@ -4749,6 +5272,7 @@ const ROUTES = [
   ['POST', '/api/admin/stripe-incidents/:eventId/reprocess', handlers.adminReprocessIncident, { parentOnly: true }],
   ['GET', '/api/admin/webhook-outbox', handlers.adminOutbox, { parentOnly: true }],
   ['POST', '/api/admin/webhook-outbox/:id/retry', handlers.adminRetryOutbox, { parentOnly: true }],
+  ['POST', '/api/admin/webhook-outbox/:id/discard', handlers.adminDiscardOutbox, { parentOnly: true }],
   ['GET', '/api/premium/overview', handlers.premiumOverview, { public: true }],
   ['GET', '/api/premium/bank', handlers.premiumBank, { parentOnly: true }],
   ['POST', '/api/premium/bank/submit', handlers.premiumBankSubmit, { parentOnly: true }],
@@ -4834,7 +5358,9 @@ function matchRoute(method, pathname) {
 function serveStatic(req, res, pathname) {
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const filePath = path.join(PUBLIC_DIR, relative);
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  // H3.6.96: jämför med kataloggräns, inte med enbart strängprefix. Annars
+  // godkänns en syskonkatalog som börjar med samma namn (t.ex. public-old).
+  if (!isInside(PUBLIC_DIR, filePath)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -4857,7 +5383,17 @@ function serveStatic(req, res, pathname) {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': cacheable ? 'public, max-age=3600' : 'no-cache',
     });
-    fs.createReadStream(filePath).pipe(res);
+    // H3.7.01: utan en error-lyssnare kastar en ReadStream vars fil försvunnit
+    // eller inte kan läsas ett ohanterat 'error' som dödar hela processen. En
+    // oautentiserad GET mot en otillgänglig statisk fil skulle då stoppa
+    // servern. Svaret avslutas i stället snyggt; rubrikerna är redan skickade,
+    // så bara anslutningen stängs.
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end();
+    });
+    stream.pipe(res);
   });
 }
 
@@ -4875,7 +5411,7 @@ async function handleStripeWebhook(req, res) {
   // kommer från clientIp(), som bara litar på X-Forwarded-For när proxykedjan
   // är uttryckligen konfigurerad – annars socketadressen. En giltig leverans
   // nollställer räknaren, så Stripes egna retries blockeras aldrig.
-  const failureKey = `webhook:signature:${clientIp(req)}`;
+  const failureKey = `webhook:signature:${clientIpKey(clientIp(req))}`;
   const failureState = checkLimit(failureKey);
   const signatureHeader = String(req.headers['stripe-signature'] || '');
   // Bara förfrågningar som inte ens ser ut som Stripe-signaturer stoppas före
@@ -4910,12 +5446,15 @@ async function handleStripeWebhook(req, res) {
   }
   let rawBuffer;
   try {
-    rawBuffer = await readRawBody(req, MAX_WEBHOOK_BODY);
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 413) {
+    rawBuffer = await readRawBody(req, MAX_WEBHOOK_BODY, WEBHOOK_BODY_TIMEOUT_MS);
+  } catch (caught) {
+    const error = asThrown(caught);
+    if (error instanceof HttpError && (error.status === 413 || error.status === 408)) {
+      // Kroppen kom aldrig (eller var för stor): räkna det som ett misslyckat
+      // försök, precis som en felaktig signatur.
       recordFailure(failureKey, { limit: WEBHOOK_FAILURE_LIMIT, windowMs: WEBHOOK_FAILURE_WINDOW_MS });
       res.setHeader('Connection', 'close');
-      json(res, 413, { error: { code: 'TOO_LARGE', message: 'Förfrågan är för stor.' } });
+      json(res, error.status, { error: { code: error.code, message: error.message } });
       res.on('finish', () => req.destroy());
       return;
     }
@@ -4962,7 +5501,8 @@ async function handleStripeWebhook(req, res) {
   let outcome;
   try {
     outcome = await handleStripeEvent(event);
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     console.error('Stripe webhook:', error.message);
     json(res, 500, { error: { code: 'WEBHOOK_ERROR', message: 'Kunde inte hantera händelsen.' } });
     return;
@@ -5008,7 +5548,7 @@ async function enrichChargeEvent(event) {
       : (typeof object.charge?.id === 'string' ? object.charge.id : null));
   if (!chargeId) return { event, lookup: null };
   const sameCharge = db.prepare('SELECT COUNT(*) AS n FROM payment_orders WHERE charge_id = ?')
-    .get(chargeId).n;
+    .get(chargeId)?.n ?? 0;
   if (sameCharge > 0 || paymentIntentForCharge(chargeId)) return { event, lookup: null };
   const lookup = await lookupChargePaymentIntent(chargeId);
   if (!lookup.ok) return { event, lookup: { ...lookup, chargeId } };
@@ -5056,7 +5596,16 @@ function priorLookupIncident(eventId) {
 
 /** Orsaker som betyder att order-, charge- och betalningsuppgifterna inte hör ihop. */
 const RESOLUTION_CONFLICTS = new Set(['CHARGE_ORDER_MISMATCH', 'AMBIGUOUS_CHARGE', 'PAYMENT_MISMATCH']);
-const isResolutionConflict = (reason) => RESOLUTION_CONFLICTS.has(reason);
+/**
+ * Typvakt: efter anropet är orsaken en sträng, så att den kan skickas vidare
+ * till avstämningsposten utan en cast. Kontrollen motsvarar Set.has(null),
+ * som alltid är false.
+ * @param {string|null|undefined} reason
+ * @returns {reason is string}
+ */
+function isResolutionConflict(reason) {
+  return typeof reason === 'string' && RESOLUTION_CONFLICTS.has(reason);
+}
 
 /**
  * H3.6.4: underlaget för granskningsraden när en Stripe-webhook ändrar Premium.
@@ -5105,6 +5654,7 @@ async function handleStripeEvent(event) {
   // En betalning får inte aktivera Premium förrän varje återbetalning/tvist som
   // sparats utan betalningskoppling har verifierats mot Stripe. Anropet sker
   // före transaktionen och bara när sådana rader finns.
+  /** @type {Awaited<ReturnType<typeof linkPendingChargeEventsToPayment>> | null} */
   let pendingLink = null;
   if (type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded') {
     const session = enriched.event?.data?.object ?? {};
@@ -5132,6 +5682,10 @@ async function handleStripeEvent(event) {
 }
 
 /** Avstämningspost för en händelse som inte kunde hanteras automatiskt. */
+/**
+ * @param {Record<string, any>} event @param {Record<string, any>} object
+ * @param {string} reason @param {string|null} [orderId]
+ */
 function stripeIncident(event, object, reason, orderId = null) {
   const created = Number(event?.created);
   return {
@@ -5163,7 +5717,7 @@ function resolvePayment(orderId, paymentIntent, chargeId = null) {
     const byCharge = orderByChargeId(chargeId);
     // Flera ordrar med samma charge-id är ingen entydig koppling.
     const sameCharge = db.prepare('SELECT COUNT(*) AS n FROM payment_orders WHERE charge_id = ?')
-      .get(chargeId).n;
+      .get(chargeId)?.n ?? 0;
     if (sameCharge > 1) return { order: null, paymentIntent: null, reason: 'AMBIGUOUS_CHARGE' };
     if (explicit) {
       // Ett charge-id som hör till en annan order – eller en annan charge än
@@ -5280,7 +5834,7 @@ function applyStripeEvent(event, type, log, context = {}) {
         log('valutan stämmer inte');
         return null;
       }
-      if (amount < order.amount_ore) {
+      if (amount < Number(order.amount_ore)) {
         // Betalningen täcker inte ordern: ingen aktivering, utan en notering
         // som administratören kan granska och hantera manuellt.
         noteOrder(orderId, `Beloppet ${amount} öre understiger ordens ${order.amount_ore} öre (Stripe ${object.id}).`);
@@ -5305,7 +5859,7 @@ function applyStripeEvent(event, type, log, context = {}) {
         // H3.6.4: en återbetalning/tvist som redan fanns när betalningen
         // registreras stänger Premium i den här transaktionen. Övergången får
         // samma granskningsrad som när händelserna kommer i omvänd ordning.
-        audit: { eventId: String(event?.id ?? '') || null, type },
+        audit: { orderId: null, eventId: String(event?.id ?? '') || null, type },
       });
       if (paid.userMissing) {
         // Kontot raderades innan betalningen registrerades. Ordern är betald och
@@ -5449,14 +6003,14 @@ function applyStripeEvent(event, type, log, context = {}) {
       // Återbetalningen sparas på ordern innan något annat avgörs. Den kan komma
       // före betalningshändelsen, och betalningen ska då avgöras på samma sätt
       // som om den kommit efter. Läget är monotont och idempotent.
-      recordOrderRefund(order.id, { full, refundedOre: refunded });
+      recordOrderRefund(String(order.id), { full, refundedOre: refunded });
       // H3.5: en rad som sparades innan ordern kunde matchas får nu sin
       // orderkoppling, så att avvikelsen och ordern pekar på samma post.
       recordPendingRefund({
         eventId: String(event?.id ?? ''),
         paymentIntent: resolved.paymentIntent,
         chargeId,
-        orderId: order.id,
+        orderId: String(order.id),
         amountOre: amount,
         refundedOre: refunded,
         full,
@@ -5475,7 +6029,7 @@ function applyStripeEvent(event, type, log, context = {}) {
         // Delåterbetalning: ingen automatisk proportionell beräkning av Premium.
         // Ordern noteras och händelsen sparas för manuell hantering.
         appendOrderNote(order.id, `Delåterbetalning ${refunded ?? '?'} av ${amount ?? '?'} öre (Stripe ${object.id ?? '-'}). Kräver manuell bedömning av Premium.`);
-        noteStripeIncident(stripeIncident(event, object, 'PARTIAL_REFUND_MANUAL', order.id));
+        noteStripeIncident(stripeIncident(event, object, 'PARTIAL_REFUND_MANUAL', String(order.id)));
         log('delåterbetalning noterad för manuell hantering');
         return null;
       }
@@ -5484,7 +6038,7 @@ function applyStripeEvent(event, type, log, context = {}) {
       appendOrderNote(order.id, `Återbetald i sin helhet (Stripe ${object.id ?? '-'}). Premium återkallades.`);
       const subscription = subscriptionForOrder(order.id);
       if (subscription) {
-        revokeSubscription(subscription.id, 'Full återbetalning', {
+        revokeSubscription(String(subscription.id), 'Full återbetalning', {
           audit: systemAudit(event, type, order.id, 'webhook-revoke',
             'full återbetalning. Premium återkallades.'),
         });
@@ -5494,7 +6048,7 @@ function applyStripeEvent(event, type, log, context = {}) {
         resolvePartialRefundIncidents(order.id);
         log('full återbetalning hanterad – Premium återkallat');
       } else {
-        noteStripeIncident(stripeIncident(event, object, 'REFUND_WITHOUT_SUBSCRIPTION', order.id));
+        noteStripeIncident(stripeIncident(event, object, 'REFUND_WITHOUT_SUBSCRIPTION', String(order.id)));
         log('återbetalningen saknar en prenumeration – avstämningspost skapad');
       }
       return null;
@@ -5525,7 +6079,7 @@ function applyStripeEvent(event, type, log, context = {}) {
         // låsas som outcome. Annars kunde en sen created/needs_response skriva
         // tillbaka en icke-terminal status eftersom outcome var NULL.
         if (type === 'charge.dispute.closed' && (status === 'won' || status === 'lost')) {
-          closeDispute(disputeId, status, String(event?.id ?? '') || null);
+          closeDispute(disputeId, status, String(event?.id ?? '') || undefined);
         }
         enqueueReconciliation({
           kind: 'dispute', eventId: String(event?.id ?? ''), disputeId,
@@ -5544,8 +6098,8 @@ function applyStripeEvent(event, type, log, context = {}) {
       // läget i samma transaktion i markOrderPaid.
       const recordedDispute = recordDispute({
         disputeId,
-        orderId: order?.id ?? null,
-        userId: order?.user_id ?? null,
+        orderId: order ? String(order.id) : null,
+        userId: order ? String(order.user_id) : null,
         paymentIntent: resolved.paymentIntent,
         chargeId,
         amountOre: Number.isInteger(object.amount) ? object.amount : null,
@@ -5576,8 +6130,8 @@ function applyStripeEvent(event, type, log, context = {}) {
           // bevis ändras, så köpostens event-id rör sig inte här.
           recordDispute({
             disputeId,
-            orderId: order.id,
-            userId: order.user_id,
+            orderId: String(order.id),
+            userId: String(order.user_id),
             paymentIntent: record.payment_intent ?? resolved.paymentIntent,
             chargeId: record.charge_id ?? chargeId,
             amountOre: Number.isInteger(object.amount) ? object.amount : null,
@@ -5611,11 +6165,11 @@ function applyStripeEvent(event, type, log, context = {}) {
       const persistedDispute = type === 'charge.dispute.closed'
         ? (status === 'won' || status === 'lost' ? status : null)
         : (type === 'charge.dispute.created' ? 'open' : null);
-      if (persistedDispute) recordOrderDispute(order.id, { state: persistedDispute, disputeId });
+      if (persistedDispute) recordOrderDispute(String(order.id), { state: persistedDispute, disputeId });
 
       if (type === 'charge.dispute.closed') {
         if (status !== 'won' && status !== 'lost') {
-          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_UNKNOWN_STATUS', order.id));
+          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_UNKNOWN_STATUS', String(order.id)));
           log(`tvisten stängdes med okänd status "${status}" – avstämningspost skapad`);
           return null;
         }
@@ -5627,7 +6181,7 @@ function applyStripeEvent(event, type, log, context = {}) {
             log('tvisten stängdes före betalningen – läget sparas på ordern');
             return null;
           }
-          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', order.id));
+          noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', String(order.id)));
           log('tvisten kunde inte kopplas till en prenumeration – avstämningspost skapad');
           return null;
         }
@@ -5638,7 +6192,7 @@ function applyStripeEvent(event, type, log, context = {}) {
           // Premium fortsatt pausat/återkallat.
           if (subscription.status === 'paused') {
             if (summary === 'won') {
-              const resumed = resumeSubscription(subscription.id, 'Tvist vunnen', {
+              const resumed = resumeSubscription(String(subscription.id), 'Tvist vunnen', {
                 audit: systemAudit(event, type, order.id, 'webhook-resume',
                   'tvist vunnen. Premium återupptogs.'),
               });
@@ -5652,7 +6206,7 @@ function applyStripeEvent(event, type, log, context = {}) {
               log('tvist vunnen men andra tvister är fortfarande öppna eller förlorade – perioden förblir pausad');
             }
           } else if (summary === 'lost' && subscription.status !== 'revoked') {
-            revokeSubscription(subscription.id, 'Tvist förlorad', {
+            revokeSubscription(String(subscription.id), 'Tvist förlorad', {
               audit: systemAudit(event, type, order.id, 'webhook-revoke',
                 'tvist vunnen men en annan tvist är förlorad. Premium återkallades.'),
             });
@@ -5662,7 +6216,7 @@ function applyStripeEvent(event, type, log, context = {}) {
           }
         } else {
           if (subscription.status !== 'revoked') {
-            revokeSubscription(subscription.id, 'Tvist förlorad', {
+            revokeSubscription(String(subscription.id), 'Tvist förlorad', {
               audit: systemAudit(event, type, order.id, 'webhook-revoke',
                 'tvist förlorad. Premium återkallades.'),
             });
@@ -5691,12 +6245,12 @@ function applyStripeEvent(event, type, log, context = {}) {
           log('tvisten öppnades före betalningen – läget sparas på ordern');
           return null;
         }
-        noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', order.id));
+        noteStripeIncident(stripeIncident(event, object, 'DISPUTE_WITHOUT_SUBSCRIPTION', String(order.id)));
         log('tvisten kunde inte kopplas till en prenumeration – avstämningspost skapad');
         return null;
       }
       if (subscription.status === 'active') {
-        pauseSubscription(subscription.id, `Tvist öppnad (${status || 'okänd status'})`, {
+        pauseSubscription(String(subscription.id), `Tvist öppnad (${status || 'okänd status'})`, {
           audit: systemAudit(event, type, order.id, 'webhook-pause',
             `tvist öppnad (${status || 'okänd status'}). Premium pausades.`),
         });
@@ -5714,6 +6268,14 @@ function applyStripeEvent(event, type, log, context = {}) {
 
 async function handleRequest(req, res) {
   applySecurityHeaders(req, res);
+  // Under en kontrollerad avstängning tas inga nya förfrågningar emot – inte
+  // heller på en redan öppen keep-alive-anslutning. En förfrågan som redan
+  // passerat den här kontrollen får slutföras.
+  if (shuttingDown) {
+    res.setHeader('Connection', 'close');
+    json(res, 503, { error: { code: 'SHUTTING_DOWN', message: 'Servern stängs. Försök igen om en stund.' } });
+    return;
+  }
   // Ett saknat, tomt eller felformat Host-värde avvisas direkt. Det används
   // aldrig för att bygga en URL, så det kan inte längre krascha processen.
   // HTTP/1.0 kräver ingen Host-header; en sådan förfrågan accepteras därför om
@@ -5737,7 +6299,8 @@ async function handleRequest(req, res) {
   if (pathname === '/api/webhooks/stripe' && req.method === 'POST') {
     try {
       await handleStripeWebhook(req, res);
-    } catch (error) {
+    } catch (caught) {
+      const error = asThrown(caught);
       console.error('Stripe webhook:', error?.message || error);
       if (!res.headersSent) {
         json(res, 500, { error: { code: 'WEBHOOK_ERROR', message: 'Kunde inte hantera händelsen.' } });
@@ -5753,7 +6316,17 @@ async function handleRequest(req, res) {
   }
 
   const route = matchRoute(req.method, pathname);
-  if (!route) { json(res, 404, { error: { code: 'NOT_FOUND', message: 'Saknas.' } }); return; }
+  if (!route) {
+    // En okänd POST/PUT/DELETE kan ha en kropp som ingen läser. Stäng
+    // anslutningen efter svaret i stället för att lämna kvar bytes som kan
+    // tolkas som en ny förfrågan på en keep-alive-anslutning.
+    if (req.method !== 'GET') {
+      res.setHeader('Connection', 'close');
+      res.on('finish', () => req.destroy());
+    }
+    json(res, 404, { error: { code: 'NOT_FOUND', message: 'Saknas.' } });
+    return;
+  }
 
   try {
     if (req.method !== 'GET' && !sameOrigin(req)) {
@@ -5768,11 +6341,53 @@ async function handleRequest(req, res) {
       }
     }
     const isUpload = req.method === 'POST' && pathname === '/api/uploads';
-    const body = req.method === 'GET' ? {} : await readBody(req, isUpload ? MAX_BODY : MAX_JSON_BODY);
+    const isAuthBodyPath = pathname.startsWith('/api/auth/')
+      || pathname === '/api/parent/active-child';
+    const jsonLimit = isAuthBodyPath ? MAX_AUTH_JSON_BODY : MAX_JSON_BODY;
+    let parsedBody;
+    if (req.method === 'GET') {
+      parsedBody = {};
+    } else {
+      // H3.6.73: en långsam eller halvfärdig auth-kropp håller en socket i upp
+      // till tio sekunder. Utan ett tak kan en angripare öppna många sådana
+      // samtidigt och tränga ut normal trafik. Platsen tas innan första byten
+      // läses och lämnas alltid tillbaka i finally – vid 413, 408, trasig
+      // JSON, klientavbrott och normal läsning.
+      /** @type {null | (() => void)} */
+      let releaseBodyBudget = null;
+      /** @type {null | (() => void)} */
+      let releaseUploadBudget = null;
+      try {
+        if (isAuthBodyPath) {
+          releaseBodyBudget = authBodyBudget.acquire(
+            clientIpKey(clientIp(req)),
+            authAdmissionClass(req.method, pathname) === 'high' ? 'high' : 'low',
+          );
+        } else if (isUpload) {
+          // M-03: en uppladdningskropp kan vara 25 MiB. Utan tak på antalet
+          // samtidiga kroppar kunde ett konto binda hundratals megabyte.
+          releaseUploadBudget = uploadBodyBudget.acquire(clientIpKey(clientIp(req)));
+        }
+        parsedBody = await readBody(req, isUpload ? MAX_BODY : jsonLimit,
+          isUpload ? UPLOAD_BODY_TIMEOUT_MS
+            : isAuthBodyPath ? AUTH_BODY_TIMEOUT_MS : JSON_BODY_TIMEOUT_MS);
+      } finally {
+        if (releaseBodyBudget) releaseBodyBudget();
+        if (releaseUploadBudget) releaseUploadBudget();
+      }
+    }
+    // Ett JSON-värde som inte är ett objekt (t.ex. null) får inte kasta i en
+    // handler och bli ett 500. Tomt objekt ger samma valideringssvar som en
+    // tom kropp; arrayer lämnas orörda för routrar som uttryckligen läser dem.
+    const body = parsedBody && typeof parsedBody === 'object' ? parsedBody : {};
     const auth = userFromRequest(req);
+    // H3.7.03: en session som kom via det gamla cookienamnet flyttas till
+    // __Host-namnet redan på nästa autentiserade svar. Det sker utan ny
+    // inloggning och utan att någon session skapas.
+    const upgradeCookie = sessionCookieUpgrade(req, auth?.token ?? null);
     const ctx = {
       req, res, body, params: route.params, query: url.searchParams,
-      user: auth?.user ?? null, token: auth?.token ?? (parseCookies(req.headers.cookie || '')[SESSION_COOKIE] ?? null),
+      user: auth?.user ?? null, token: auth?.token ?? sessionTokenFromCookies(parseCookies(req.headers.cookie || '')),
     };
     if (!route.opts?.public && !ctx.user) throw new HttpError(401, 'UNAUTHENTICATED', 'Du måste vara inloggad.');
     // Elevidentiteten löses upp en gång per request, innan någon handler körs.
@@ -5784,19 +6399,38 @@ async function handleRequest(req, res) {
     if (route.opts?.parentOnly && activeChild(ctx)) {
       throw new HttpError(403, 'CHILD_MODE', 'Växla tillbaka till föräldraläget för att göra det här.');
     }
-    const result = await route.handler(ctx);
-    if (result?.raw) {
-      res.writeHead(result.status ?? 200, {
-        'Cache-Control': 'private, no-store',
-        ...(result.headers || {}),
-        ...(result.cookies ? { 'Set-Cookie': result.cookies } : {}),
-      });
-      res.end(result.body);
-      return;
+    // Intagskontrollen ligger nära handlern: kroppen är redan läst och
+    // autentiseringen är klar, så en avvisad förfrågan lämnar ingen halvläst
+    // anslutning och kan inte använda en e-postadress som nyckel. Släppningen
+    // sker alltid i finally, även när handlern kastar.
+    const admissionClass = authAdmissionClass(req.method, pathname);
+    const admissionAccount = admissionClass
+      ? authAccountKey(req.method, pathname, body, ctx.user)
+      : null;
+    /** @type {null | (() => void)} */
+    let releaseAdmission = null;
+    try {
+      if (admissionClass) releaseAdmission = authAdmission.acquire(clientIpKey(clientIp(req)), admissionClass, admissionAccount);
+      const result = await route.handler(ctx);
+      // Handlerns egen kaka vinner. Annars läggs uppgraderingen till, så att
+      // svaret aldrig kan innehålla två __Host-kakor med olika värden.
+      const responseCookies = withUpgradeCookie(result?.cookies, upgradeCookie);
+      if (result?.raw) {
+        res.writeHead(result.status ?? 200, {
+          'Cache-Control': 'private, no-store',
+          ...(result.headers || {}),
+          ...(responseCookies.length ? { 'Set-Cookie': responseCookies } : {}),
+        });
+        res.end(result.body);
+        return;
+      }
+      const payload = result && typeof result === 'object' && 'body' in result ? result.body : result;
+      json(res, result?.status ?? 200, payload, responseCookies.length ? { 'Set-Cookie': responseCookies } : {});
+    } finally {
+      if (releaseAdmission) releaseAdmission();
     }
-    const payload = result && typeof result === 'object' && 'body' in result ? result.body : result;
-    json(res, result?.status ?? 200, payload, result?.cookies ? { 'Set-Cookie': result.cookies } : {});
-  } catch (error) {
+  } catch (caught) {
+    const error = asThrown(caught);
     // Databasspärren mot raderade barnprofiler ska aldrig nås i normal drift
     // (servern kontrollerar före skrivningen), men ger ett tydligt 401 i
     // stället för 500 om en framtida kodväg missar kontrollen.
@@ -5804,19 +6438,45 @@ async function handleRequest(req, res) {
       json(res, 401, { error: { code: 'INVALID_SESSION', message: 'Sessionen gäller en barnprofil som inte längre finns. Logga in igen.' } });
       return;
     }
+    // Kön för lösenordsberäkningar är full eller gav upp väntan. Det är en
+    // tillfällig kapacitetsgräns, inte ett serverfel, och svaret är identiskt
+    // oavsett vilken e-postadress som efterfrågades.
+    if (error && error.code === 'SCRYPT_BUSY') {
+      res.setHeader('Retry-After', String(error.retryAfter ?? 2));
+      json(res, 503, { error: { code: 'SERVICE_BUSY', message: 'Servern är tillfälligt överbelastad. Försök igen om en stund.' } });
+      return;
+    }
+    // Kroppsbudgeten är full. Begäran avvisas innan kroppen lästs, så svaret
+    // är identiskt oavsett e-postadress och anslutningen stängs direkt.
+    if (error && (error.code === 'BODY_BUDGET_BUSY' || error.code === 'UPLOAD_BUDGET_BUSY')) {
+      res.setHeader('Retry-After', String(error.retryAfter ?? 1));
+      res.setHeader('Connection', 'close');
+      json(res, 503, { error: { code: 'SERVICE_BUSY', message: 'Servern är tillfälligt överbelastad. Försök igen om en stund.' } });
+      res.on('finish', () => req.destroy());
+      return;
+    }
+    // Klienten är redan borta; det finns ingen mottagare för ett svar.
+    if (error && error.code === 'REQUEST_ABORTED') return;
     // En trasig cookie är klientdata och ska ge ett kontrollerat 400-svar.
     if (error && error.code === 'BAD_COOKIE' && !(error instanceof HttpError)) {
       json(res, 400, { error: { code: 'BAD_COOKIE', message: 'Cookien kunde inte tolkas. Logga in igen.' } });
       return;
     }
     if (error instanceof HttpError || error instanceof MarketplaceError) {
-      // Vid för stor body är resten av förfrågan oläst: svara och stäng sedan.
-      if (error.status === 413) res.setHeader('Connection', 'close');
-      json(res, error.status, { error: { code: error.code, message: error.message, ...error.extra } });
-      if (error.status === 413) res.on('finish', () => req.destroy());
+      // Vid för stor body, fel innehållstyp eller fel ursprung är resten av
+      // förfrågan oläst. Svara och stäng sedan, så att kvarvarande bytes inte
+      // kan tolkas som en ny förfrågan på samma keep-alive-anslutning.
+      const unreadBody = error.status === 413 || error.status === 408 || error.code === 'BAD_JSON'
+        || error.code === 'BAD_CONTENT_TYPE' || error.code === 'BAD_ORIGIN';
+      if (unreadBody) res.setHeader('Connection', 'close');
+      const extra = /** @type {{ extra?: Record<string, unknown> }} */ (error).extra;
+      json(res, error.status, { error: { code: error.code, message: error.message, ...extra } });
+      if (unreadBody) res.on('finish', () => req.destroy());
       return;
     }
-    console.error('Unhandled error:', error);
+    // H3.6.92: logga bara meddelandet, aldrig hela objektet (kan bära
+    // request-härledd text och stack). Se docs/monitoring.md §3.
+    console.error('Unhandled error:', error.message || String(caught));
     json(res, 500, { error: { code: 'SERVER_ERROR', message: 'Något gick fel på servern. Försök igen.' } });
   }
 }
@@ -5827,8 +6487,9 @@ async function handleRequest(req, res) {
  * avslutar hela serverprocessen.
  */
 const server = http.createServer((req, res) => {
-  handleRequest(req, res).catch((error) => {
-    console.error('Unhandled request error:', error);
+  handleRequest(req, res).catch((caught) => {
+    const error = asThrown(caught);
+    console.error('Unhandled request error:', error.message || String(caught));
     if (!res.headersSent) {
       json(res, 500, { error: { code: 'SERVER_ERROR', message: 'Något gick fel på servern. Försök igen.' } });
     } else {
@@ -5836,6 +6497,14 @@ const server = http.createServer((req, res) => {
     }
   });
 });
+
+// H3.6.73: håll lediga keep-alive-anslutningar längre än klienter och proxys
+// (standard 65 s). Annars kan en klient eller proxy skicka nästa förfrågan på en
+// anslutning som servern just stängt, vilket ger intermittenta
+// "other side closed"/502-fel för POST-anrop som inte görs om automatiskt.
+const httpTimeouts = httpTimeoutsFromEnv();
+server.keepAliveTimeout = httpTimeouts.keepAliveTimeout;
+server.headersTimeout = httpTimeouts.headersTimeout;
 
 // Trasiga HTTP-meddelanden ska besvaras med 400 och stängd anslutning i stället
 // för att lämna anslutningen hängande eller krascha processen.
@@ -5850,17 +6519,34 @@ function cleanupExpiredSessions() {
   try {
     const removed = deleteExpiredSessions();
     if (removed) console.log(`Rensade ${removed} utgångna sessioner.`);
+    // H3.6.97 (§10): utgångna engångstoken städades aldrig. Städningen är
+    // begränsad per anrop (högst 500 rader per grupp) och rör aldrig giltiga,
+    // oanvända token.
+    const tokens = cleanupExpiredAuthTokens({ batchSize: 500 });
+    if (tokens.expired || tokens.used) {
+      console.log(`Rensade ${tokens.expired} utgångna och ${tokens.used} använda engångstoken.`);
+    }
+    // H3.6.97 (§3): tempfiler från en krasch städas, och en rad vars fil
+    // saknas rapporteras. Inga sökvägar med användar-id loggas.
+    const uploads = uploadStore.reconcile({
+      /** @returns {Array<{ id: string, file_path?: string | null }>} */
+      listRows: () => db.prepare('SELECT id, file_path FROM uploads').all()
+        .map((row) => ({ id: String(row.id), file_path: row.file_path == null ? null : String(row.file_path) })),
+    });
+    if (uploads.removed.length || uploads.recovered.length || uploads.missingFiles.length) {
+      console.log(`Uppladdningsstädning: ${uploads.removed.length} tempfiler borttagna, ${uploads.recovered.length} återställda, ${uploads.missingFiles.length} rader utan fil.`);
+    }
     // Trunkera WAL även när inget städades: gamla sidor kan ligga kvar där.
     // TRUNCATE kan möta en pågående läsning/skrivning; då hoppar vi över i
     // stället för att vänta och blockera andra anrop.
     const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
     if (checkpoint?.busy) console.warn('WAL-checkpoint hoppades över: databasen var upptagen.');
-  } catch (error) {
-    console.error('Sessionsstädning:', error.message);
+  } catch (caught) {
+    console.error('Sessionsstädning:', asThrown(caught).message);
   }
 }
 cleanupExpiredSessions();
-setInterval(cleanupExpiredSessions, 6 * 3600_000).unref();
+backgroundTimers.push(setInterval(cleanupExpiredSessions, 6 * 3600_000).unref());
 
 /**
  * M-02: när kravet på verifierad e-post slås på får befintliga konton inte
@@ -5885,28 +6571,65 @@ function grandfatherExistingAccounts() {
 
 try {
   grandfatherExistingAccounts();
-} catch (error) {
+} catch (caught) {
+  const error = asThrown(caught);
   console.error('E-postverifiering: kunde inte uppdatera befintliga konton:', error?.message || error);
 }
 
 // Outboxen kan ha rader kvar från en tidigare process (t.ex. ett avbrott mellan
 // commit och leverans). De skickas vid start och därefter varje minut.
 drainOutbox();
-setInterval(drainOutbox, 60_000).unref();
+backgroundTimers.push(setInterval(drainOutbox, 60_000).unref());
 
 // H3.6: fyll mutabakatskön från bevis som redan finns. Inga externa anrop görs
 // här, och en stor historik kan inte blockera uppstarten.
 try {
   seedReconciliationTasks();
-} catch (error) {
+} catch (caught) {
+  const error = asThrown(caught);
   console.error('Mutabakat:', error?.message || error);
 }
 if (reconciliationEnabled()) {
-  setInterval(() => {
-    runReconciliationTick().catch((error) => console.error('Mutabakat:', error?.message || error));
-  }, RECONCILIATION_INTERVAL_MS).unref();
+  backgroundTimers.push(setInterval(() => {
+    runBackground('Mutabakat', () => runReconciliationTick());
+  }, RECONCILIATION_INTERVAL_MS).unref());
 }
 
 server.listen(PORT, HOST, () => {
   console.log(`Study Reward körs på http://${HOST}:${PORT}`);
 });
+
+// Kontrollerad avstängning. Första SIGTERM/SIGINT stänger lyssnaren, väntar in
+// pågående svar och bakgrundsjobb, checkpointar WAL och stänger databasen.
+// Andra signalen avslutar direkt (se server/shutdown.mjs).
+const shutdown = createShutdownController({
+  server,
+  // Samma instans som importerades; rawDb bär node:sqlite-typen som
+  // avstängningskontrollern deklarerar.
+  db: rawDb,
+  timeoutMs: shutdownTimeoutMs(),
+  beforeDrain: () => {
+    shuttingDown = true;
+    for (const timer of backgroundTimers) clearInterval(timer);
+    backgroundTimers.length = 0;
+  },
+  drainExtra: async () => {
+    // Ett avslutande bakgrundsjobb kan i sin tur starta ett nytt (t.ex. en
+    // mutabakatsomgång som köar outboxen). Loopen tömmer tills inget återstår;
+    // kontrollerns tidsgräns sätter ett hårt tak.
+    while (backgroundTasks.size) await Promise.allSettled([...backgroundTasks]);
+    // Diagnostik utan PII: efter tömning ska inga scrypt-arbeten återstå. Om
+    // tidsgränsen tvingade fram en stängning syns det här i loggen.
+    const queue = scryptQueueStats();
+    const queueDiagnostics = scryptQueueDiagnostics();
+    const admission = authAdmission.stats();
+    const body = authBodyBudget.stats();
+    console.log(`Scrypt-kö vid avstängning: aktiva=${queue.active}, väntande=${queue.waiting}`);
+    console.log(`Scrypt-köns mätning: uppmätt=${queueDiagnostics.measuredMs} ms, långsammaste=${queueDiagnostics.slowestMs} ms, förväntad sluttid=${queueDiagnostics.projectedFinishMs} ms, tidiga avvisningar=${queueDiagnostics.earlyRejections}, väntetidsavbrott=${queueDiagnostics.timedOutWaiters}`);
+    console.log(`Admission vid avstängning: aktiva=${admission.inFlight}, låga=${admission.lowInFlight}, konton=${admission.accounts}, källor=${admission.sources}`);
+    console.log(`Auth-body-budget vid avstängning: aktiva=${body.inFlight}, låga=${body.lowInFlight}, källor=${body.sources}`);
+    const uploads = uploadBodyBudget.stats();
+    console.log(`Upload-body-budget vid avstängning: aktiva=${uploads.inFlight}, källor=${uploads.sources}`);
+  },
+});
+installShutdownHandlers(shutdown);

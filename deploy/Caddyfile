@@ -1,0 +1,106 @@
+# StudyReward – Caddy 2 (Debian-paketet).
+#
+# Installeras som /etc/caddy/Caddyfile. Appen lyssnar bara på 127.0.0.1:8080;
+# Caddy äger 80/443 och terminerar TLS. Port 8080 publiceras aldrig.
+#
+# Sätt domän och ACME-adress i en systemd-override (inte i den här filen):
+#   /etc/systemd/system/caddy.service.d/override.conf
+#     [Service]
+#     Environment=APP_DOMAIN=app.example.com
+#     Environment=ACME_EMAIL=drift@example.com
+#   systemctl daemon-reload && systemctl restart caddy
+#
+# BÅDA variablerna är obligatoriska (L-07). Saknas APP_DOMAIN blir sitadressen
+# tom; saknas ACME_EMAIL blir `email`-direktivet tomt. Båda fallen är
+# konfigurationsfel som Caddy underkänner – det är avsiktligt: en tyst start på
+# fel domän, eller utan giltig ACME-kontakt, är värre än ett tydligt fel.
+# deploy/host-setup.sh kör `caddy validate` innan tjänsten aktiveras.
+
+{
+	email {$ACME_EMAIL}
+	# Admin-API:t behövs inte på servern och stängs av.
+	admin off
+
+	# H3.6.93: slowloris-skydd på kanten. Rubrikgränsen är 1 min som standard
+	# (obegränsad i äldre versioner); 10 s räcker för en normal anslutning. Kroppen får
+	# generös tid eftersom en uppladdning kan vara 25 MiB (appen har ett eget
+	# tak på 25 MiB och 15 MiB per fil). Caddy 2.6 saknar `request_body`;
+	# storleksgränsen ligger därför kvar i appen (server/index.mjs MAX_BODY).
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 300s
+		}
+	}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Åtkomstlogg med rotation (Caddy roterar själv). Katalogen måste finnas
+	# och ägas av caddy:adm (deploy/host-setup.sh skapar den).
+	log {
+		output file /var/log/caddy/studyreward-access.log {
+			roll_size 10MiB
+			roll_keep 10
+			roll_keep_for 720h
+		}
+		format json
+		level INFO
+	}
+
+	# M-01 (H3.6.89): appen sätter också Strict-Transport-Security
+	# (server/index.mjs, när anslutningen är krypterad). Caddy skrev tidigare
+	# sitt värde före reverse_proxy, varpå Go's ReverseProxy lade till appens
+	# värde ovanpå – två STS-fält i samma svar. RFC 6797 §8.1 säger att en
+	# klient då SKA ignorera HSTS helt, så skyddet var i praktiken avstängt.
+	#
+	# `defer` gör att hela blocket körs när svaret skrivs, alltså EFTER att
+	# upstreamens huvuden kopierats. Set-operationerna skriver då över appens
+	# värden i stället för att lägga sig bredvid dem: exakt ett fält per rubrik.
+	header {
+		# HSTS: bara HTTPS, ett år. Lägg till preload först när domänen är
+		# permanent och alla subdomäner är HTTPS.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Cross-Origin-Opener-Policy "same-origin"
+		# Dölj serverversion.
+		-Server
+		defer
+	}
+
+	# X-Frame-Options sätts medvetet inte här: appen styr inbäddning via CSP
+	# frame-ancestors (FRAME_ANCESTORS) och en statisk rubrik skulle motsäga
+	# den konfigurationen. Ändra hellre FRAME_ANCESTORS i env-filen.
+	# Appens CSP innehåller dessutom frame-ancestors 'self' som standard.
+
+	reverse_proxy 127.0.0.1:8080 {
+		health_uri /api/health
+		health_interval 30s
+		health_timeout 5s
+		health_status 2xx
+
+		# L-08 (H3.6.89): vid `docker compose up -d` stängs den gamla
+		# containern innan den nya lyssnar. Utan retry ger det 502 för de
+		# anrop som råkar ligga i det fönstret. Caddy försöker bara igen så
+		# länge ingenting skickats till en upstream, så en icke-idempotent
+		# POST kan aldrig köras två gånger av det här.
+		lb_try_duration 3s
+		lb_try_interval 250ms
+
+		# Caddy lägger klientens IP sist i X-Forwarded-For. Appen läser från
+		# höger med TRUST_PROXY_HOPS=1, så inget får skrivas om här – annars
+		# kan en klient spoofa sin IP och kringgå per-IP-gränserna.
+		header_up X-Forwarded-Proto {scheme}
+
+		# H3.6.93: appen håller lediga keep-alive-anslutningar i 65 s
+		# (HTTP_KEEPALIVE_TIMEOUT_MS). Caddy:s standard för backend-keepalive
+		# är 2 min, alltså LÄNGRE än appens. Då kan Caddy återanvända en
+		# anslutning som appen redan stängt, och en POST som inte får göras om
+		# kan svara 502. 30 s ligger under appens 65 s, så Caddy stänger först.
+		transport http {
+			keepalive 30s
+		}
+	}
+}

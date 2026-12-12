@@ -48,7 +48,11 @@ const tempRoot = (label) => {
 // läcka in i barnprocesserna och göra ett avvisande test grönt av misstag.
 function envFor(overrides = {}) {
   const env = {};
-  for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR']) {
+  // Samma lista som data-dir-toctou.test.mjs: på Windows avgör TEMP/TMP (och
+  // USERPROFILE som sista utväg) vilken katalog barnets os.tmpdir() pekar på.
+  // Ärvs de inte kan barnet få en annan temp-katalog än föräldern, och då
+  // jämför TMPDIR-kontrollen olika kataloger.
+  for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE']) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   return { ...env, ...overrides };
@@ -117,6 +121,19 @@ const assertProductionUnchanged = (label) => {
 };
 
 try {
+  // H3.6.40: barnet måste lösa samma temp-katalog som föräldern. Annars kan en
+  // positiv kontroll fela på Windows av miljöskäl i stället för av koden, och
+  // ett negativt test avvisas av fel anledning.
+  const childTmp = spawnSync(process.execPath, ['-e', "process.stdout.write(require('node:os').tmpdir())"], {
+    cwd: os.tmpdir(), env: envFor({}), encoding: 'utf8', timeout: 20_000,
+  });
+  const realDir = (dir) => {
+    try { return fs.realpathSync(dir); } catch { return path.resolve(dir); }
+  };
+  check('barnet löser samma temp-katalog som föräldern',
+    childTmp.status === 0 && realDir(childTmp.stdout.trim()) === realDir(os.tmpdir()),
+    `förälder: ${os.tmpdir()} barn: ${childTmp.stdout.trim()} ${childTmp.stderr.slice(-200)}`);
+
   // ---------------------------------------------------------------- 1. utan DATA_DIR
   {
     const result = runImport({ cwd: tempRoot('no-dir'), env: { NODE_ENV: 'test' } });
@@ -222,16 +239,36 @@ try {
 
   // ------------------------------ 5. delad katalog kräver uttrycklig flagga
   {
-    const shared = path.join('/var/tmp', `sr-shared-${crypto.randomBytes(6).toString('hex')}`);
+    // Barnet får en egen TMPDIR (en syskonkatalog under systemets temp) så att
+    // den "delade" katalogen ligger utanför TMPDIR utan att någon hårdkodad
+    // /var/tmp behövs. Projektet ligger aldrig inuti systemets temp.
+    const sharedScope = tempRoot('shared-scope');
+    const shared = path.join(os.tmpdir(), `sr-shared-${crypto.randomBytes(6).toString('hex')}`);
     created.push(shared);
-    const withoutAck = runImport({ cwd: os.tmpdir(), env: { NODE_ENV: 'development', DATA_DIR: shared } });
+    const withoutAck = runImport({
+      cwd: os.tmpdir(),
+      env: {
+        NODE_ENV: 'development',
+        DATA_DIR: shared,
+        TMPDIR: sharedScope,
+        TMP: sharedScope,
+        TEMP: sharedScope,
+      },
+    });
     check('delad katalog utanför TMPDIR avvisas utan flagga', withoutAck.status === 1,
       `status ${withoutAck.status}: ${withoutAck.stderr.slice(-300)}`);
     check('katalogen skapas inte av ett avvisat försök', !fs.existsSync(shared));
 
     const withAck = runImport({
       cwd: os.tmpdir(),
-      env: { NODE_ENV: 'development', DATA_DIR: shared, STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1' },
+      env: {
+        NODE_ENV: 'development',
+        DATA_DIR: shared,
+        STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1',
+        TMPDIR: sharedScope,
+        TMP: sharedScope,
+        TEMP: sharedScope,
+      },
     });
     check('delad katalog godkänns med STUDYREWARD_ALLOW_SHARED_DATA_DIR=1', withAck.status === 0,
       `status ${withAck.status}: ${withAck.stderr.slice(-300)}`);
@@ -239,7 +276,14 @@ try {
 
     const testWithAck = runImport({
       cwd: os.tmpdir(),
-      env: { NODE_ENV: 'test', DATA_DIR: shared, STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1' },
+      env: {
+        NODE_ENV: 'test',
+        DATA_DIR: shared,
+        STUDYREWARD_ALLOW_SHARED_DATA_DIR: '1',
+        TMPDIR: sharedScope,
+        TMP: sharedScope,
+        TEMP: sharedScope,
+      },
     });
     check('NODE_ENV=test kan inte kringgå TMPDIR-kravet med flaggan', testWithAck.status === 1,
       `status ${testWithAck.status}: ${testWithAck.stderr.slice(-300)}`);
@@ -385,10 +429,12 @@ try {
   // ---------------- 11. databasfilen får inte vara en länk till produktionen
   {
     // En syntetisk "projektkatalog" med egen data/ – aldrig den riktiga.
-    // Utanför TMPDIR, så att testet träffar länkkontrollen och inte regeln att
-    // TMPDIR inte får omfatta projektet.
-    const fake = fs.mkdtempSync('/var/tmp/sr-datadir-fake-repo-');
+    // Den ligger under systemets temp men utanför barnets TMPDIR, så att testet
+    // träffar länkkontrollen och inte regeln att TMPDIR inte får omfatta
+    // projektet. Samma villkor på Linux och Windows – ingen hårdkodad /var/tmp.
+    const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-datadir-fake-repo-'));
     created.push(fake);
+    const linkScope = tempRoot('db-link-scope');
     fs.mkdirSync(path.join(fake, 'server'), { recursive: true });
     fs.mkdirSync(path.join(fake, 'data'), { recursive: true });
     // db.mjs importerar db-guard.mjs, så båda filerna måste finnas i kopian.
@@ -398,15 +444,25 @@ try {
     fs.writeFileSync(path.join(fake, 'data', 'studyreward.db'), 'syntetisk produktionsfil', { mode: 0o600 });
     const fakeModule = pathToFileURL(path.join(fake, 'server', 'db.mjs')).href;
 
-    const symlinkDir = tempRoot('db-symlink');
+    const symlinkDir = path.join(linkScope, 'symlink');
+    fs.mkdirSync(symlinkDir, { recursive: true });
     fs.symlinkSync(path.join(fake, 'data', 'studyreward.db'), path.join(symlinkDir, 'studyreward.db'));
-    const symlink = runImport({ cwd: os.tmpdir(), env: { NODE_ENV: 'test', DATA_DIR: symlinkDir }, moduleHref: fakeModule });
+    const symlink = runImport({
+      cwd: os.tmpdir(),
+      env: { NODE_ENV: 'test', DATA_DIR: symlinkDir, TMPDIR: linkScope, TMP: linkScope, TEMP: linkScope },
+      moduleHref: fakeModule,
+    });
     check('en symlänkad studyreward.db i TMPDIR avvisas',
       symlink.status === 1 && /symbolisk länk/.test(symlink.stderr), `status ${symlink.status}: ${symlink.stderr.slice(-300)}`);
 
-    const hardlinkDir = tempRoot('db-hardlink');
+    const hardlinkDir = path.join(linkScope, 'hardlink');
+    fs.mkdirSync(hardlinkDir, { recursive: true });
     fs.linkSync(path.join(fake, 'data', 'studyreward.db'), path.join(hardlinkDir, 'studyreward.db'));
-    const hardlink = runImport({ cwd: os.tmpdir(), env: { NODE_ENV: 'test', DATA_DIR: hardlinkDir }, moduleHref: fakeModule });
+    const hardlink = runImport({
+      cwd: os.tmpdir(),
+      env: { NODE_ENV: 'test', DATA_DIR: hardlinkDir, TMPDIR: linkScope, TMP: linkScope, TEMP: linkScope },
+      moduleHref: fakeModule,
+    });
     check('en hårdlänkad studyreward.db till produktionen avvisas',
       hardlink.status === 1 && /hårdlänk/.test(hardlink.stderr), `status ${hardlink.status}: ${hardlink.stderr.slice(-300)}`);
     assertProductionUnchanged('databasfil som länk');

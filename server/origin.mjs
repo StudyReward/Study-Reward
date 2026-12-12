@@ -27,6 +27,56 @@ export function parsePublicOrigin(value, env = process.env) {
   return url.origin;
 }
 
+// H3.6.93 (LOW-6): APP_ORIGINS utökar vilka värdar som får skicka formulär
+// till appen. En felstavad eller för bred post ("*", en sökväg, en
+// inloggningsuppgift eller en post utan https) får därför aldrig tyst bli en
+// betrodd värd. Ogiltiga poster ignoreras i utveckling och stoppar starten i
+// drift, där listan granskas av validateProductionConfig.
+const EXTRA_ORIGIN_MAX = 20;
+
+/** Varför en post i APP_ORIGINS inte får användas, eller null när den är giltig. */
+function extraOriginProblem(entry, env) {
+  if (entry.includes('*')) return 'jokertecken stöds inte';
+  let url;
+  try {
+    url = new URL(entry.includes('://') ? entry : `https://${entry}`);
+  } catch {
+    return 'ogiltig adress';
+  }
+  if (url.username || url.password) return 'inloggningsuppgifter får inte anges';
+  if (url.pathname !== '/' || url.search || url.hash) return 'ange bara värd och port, ingen sökväg';
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'okänt protokoll';
+  if (env.NODE_ENV === 'production' && url.protocol !== 'https:') return 'endast https i drift';
+  if (/^([a-z0-9-]+\.)*app\.example\.com$/i.test(url.hostname)) return 'mallens app.example.com';
+  return null;
+}
+
+/**
+ * Tolkar APP_ORIGINS till en mängd betrodda värdar och en lista med giltiga
+ * poster som avvisades. Ingen post kan bli betrodd utan att ha gått igenom
+ * hela kontrollen.
+ */
+export function parseExtraOriginHosts(value, env = process.env) {
+  const hosts = new Set();
+  const invalid = [];
+  const raw = String(value ?? '').trim();
+  if (!raw) return { hosts, invalid };
+  const entries = raw.split(/[\s,]+/).filter(Boolean);
+  if (entries.length > EXTRA_ORIGIN_MAX) {
+    invalid.push(`för många poster (${entries.length} > ${EXTRA_ORIGIN_MAX})`);
+    return { hosts, invalid };
+  }
+  for (const entry of entries) {
+    const problem = extraOriginProblem(entry, env);
+    if (problem) {
+      invalid.push(`${entry.slice(0, 80)}: ${problem}`);
+      continue;
+    }
+    hosts.add(new URL(entry.includes('://') ? entry : `https://${entry}`).host.toLowerCase());
+  }
+  return { hosts, invalid };
+}
+
 /** Publik basadress, eller null när den inte kan fastställas säkert. */
 export function publicBaseUrl(env = process.env) {
   const configured = parsePublicOrigin(env.APP_ORIGIN, env);

@@ -14,6 +14,9 @@
 import { db, newId, nowIso } from './db.mjs';
 import { withTransaction } from './learning.mjs';
 import { sendWebhookEvent, webhooksConfigured } from './webhooks.mjs';
+import { httpStatusOf, deliveryErrorCode, deliveryTimeoutError } from './outbox-error.mjs';
+
+export { httpStatusOf, deliveryErrorCode };
 
 /** Hur länge en enskild leverans får ta innan den räknas som misslyckad. */
 const SEND_TIMEOUT_MS = 10_000;
@@ -72,6 +75,11 @@ function subscriptionPayload(subscription, note) {
  * Returnerar false när webhooks inte är konfigurerade – då köas ingenting, och
  * ingen gammal händelse skickas i efterhand när nyckeln senare sätts.
  */
+/**
+ * @param {Record<string, import('node:sqlite').SQLOutputValue>|null|undefined} subscription
+ * @param {string} eventType
+ * @param {string|null} [note]
+ */
 export function enqueueSubscriptionEvent(subscription, eventType, note = null) {
   if (!subscription || !subscription.user_id || !webhooksConfigured()) return false;
   // Dedupe-nyckeln måste skilja varje *faktisk* övergång åt men ändå vara
@@ -94,7 +102,7 @@ export function enqueueSubscriptionEvent(subscription, eventType, note = null) {
   // millisekund ändå får en stabil leveransordning. Sekvensen läses och skrivs
   // i anroparens transaktion (statusändringen och raden committas tillsammans),
   // så en annan skrivning kan inte hinna emellan.
-  const seq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM webhook_outbox').get().n;
+  const seq = Number(db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM webhook_outbox').get()?.n ?? 0);
   // ON CONFLICT(dedupe_key) DO NOTHING är avsiktligt smalt: exakt en dubblett
   // av samma övergång ignoreras, medan NOT NULL-, CHECK-, FOREIGN KEY- och
   // andra begränsningsfel kastas vidare och rullar tillbaka hela
@@ -135,15 +143,6 @@ function nextAttemptAt(attempts) {
 /** Efter så många permanenta 4xx-försök flyttas raden till dead-letter. */
 export const MAX_PERMANENT_ATTEMPTS = 3;
 
-/**
- * HTTP-statusen bakom ett leveransfel. Svix kastar ApiException med `code`
- * som numerisk status; andra fel saknar status och behandlas som tillfälliga.
- */
-function httpStatusOf(error) {
-  const value = Number(error?.code ?? error?.statusCode ?? error?.response?.status);
-  return Number.isInteger(value) ? value : null;
-}
-
 /** 408/409/425/429 är 4xx men tillfälliga och ska inte dead-letter-markeras. */
 const TRANSIENT_4XX = new Set([408, 409, 425, 429]);
 
@@ -155,18 +154,20 @@ function isPermanentFailure(error) {
 function withTimeout(promise, ms) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('SVIX_TIMEOUT')), ms);
+    timer = setTimeout(() => reject(deliveryTimeoutError()), ms);
     timer.unref?.();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** Pågående flush, eller null. Typen behövs för att .catch() ska vara känd. @type {Promise<{ sent: number, failed: number, skipped: number|boolean, processId?: string }>|null} */
 let flushing = null;
 // En rad som köas medan en flush redan pågår får inte vänta på minuttimern.
 // Efter den pågående körningen görs därför en ny, och alla samtidiga anrop
 // delar samma köade körning. Annars kunde t.ex. ett `resumed` som skrivs under
 // en långsam leverans av det föregående `paused` bli liggande i upp till en
 // minut trots att det redan finns en ledig flush.
+/** @type {Promise<{ sent: number, failed: number, skipped: number|boolean, processId?: string }>|null} */
 let flushQueued = null;
 
 /**
@@ -186,7 +187,7 @@ function claimOutboxRow(id) {
   const leaseUntil = new Date(Date.now() + LEASE_MS).toISOString();
   return withTransaction(() => db.prepare(`UPDATE webhook_outbox
     SET claimed_by = ?, lease_until = ?
-    WHERE id = ? AND sent_at IS NULL AND dead_letter_at IS NULL
+    WHERE id = ? AND sent_at IS NULL AND dead_letter_at IS NULL AND discarded_at IS NULL
       AND (claimed_by IS NULL OR lease_until IS NULL OR lease_until <= ?)`)
     .run(OUTBOX_PROCESS_ID, leaseUntil, id, now).changes === 1);
 }
@@ -209,14 +210,16 @@ export function flushOutbox() {
     // räknas även när de ligger i backoff eller är dead-letter, eftersom en
     // senare händelse annars kan beskriva ett läge som aldrig levererats.
     // Andra perioder påverkas inte: blockeringen gäller bara samma
-    // subscription_id.
+    // subscription_id. En rad som en administratör har kastat (discarded_at)
+    // räknas inte som väntande: annars kunde en gammal händelse blockera
+    // perioden för alltid.
     const rows = db.prepare(`SELECT o.* FROM webhook_outbox o
-      WHERE o.sent_at IS NULL AND o.dead_letter_at IS NULL
+      WHERE o.sent_at IS NULL AND o.dead_letter_at IS NULL AND o.discarded_at IS NULL
         AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)
         AND (o.claimed_by IS NULL OR o.lease_until IS NULL OR o.lease_until <= ?)
         AND NOT EXISTS (
           SELECT 1 FROM webhook_outbox p
-          WHERE p.sent_at IS NULL
+          WHERE p.sent_at IS NULL AND p.discarded_at IS NULL
             AND p.subscription_id IS o.subscription_id
             AND (p.seq < o.seq OR (p.seq = o.seq AND p.id < o.id))
         )
@@ -230,7 +233,7 @@ export function flushOutbox() {
       if (!claimOutboxRow(row.id)) { skipped += 1; continue; }
       let payload;
       try {
-        payload = JSON.parse(row.payload);
+        payload = JSON.parse(String(row.payload));
       } catch {
         // En rad vars payload inte kan läsas kan aldrig levereras. Den stängs
         // som dead-letter i stället för att retryas för evigt, och raden
@@ -247,9 +250,10 @@ export function flushOutbox() {
         // Svix lägger själv till typen i sitt eventId, så den skickas utan
         // prefixet och blir "subscription.revoked-<period>-<status>-<tid>".
         const prefix = `${row.event_type}:`;
-        const providerKey = row.dedupe_key.startsWith(prefix)
-          ? row.dedupe_key.slice(prefix.length)
-          : row.dedupe_key;
+        const dedupeKey = /** @type {string} */ (row.dedupe_key);
+        const providerKey = dedupeKey.startsWith(prefix)
+          ? dedupeKey.slice(prefix.length)
+          : dedupeKey;
         const result = await withTimeout(
           sendWebhookEvent(row.user_id, row.event_type, payload, { key: providerKey }),
           SEND_TIMEOUT_MS,
@@ -268,7 +272,7 @@ export function flushOutbox() {
         // processen dog efter en lyckad leverans men före markeringen, och
         // betyder att mottagaren redan har händelsen. Raden får inte fastna i
         // evig retry – och ingen dubblett skickas.
-        if (Number(error?.code) === 409) {
+        if (Number(/** @type {{ code?: unknown }} */ (error)?.code) === 409) {
           db.prepare(`UPDATE webhook_outbox SET sent_at = ?, attempts = attempts + 1,
             next_attempt_at = NULL, last_error = 'REDAN_LEVERERAD', claimed_by = NULL, lease_until = NULL
             WHERE id = ? AND sent_at IS NULL AND claimed_by = ?`)
@@ -277,18 +281,21 @@ export function flushOutbox() {
           continue;
         }
         failed += 1;
-        const attempts = (row.attempts ?? 0) + 1;
+        const attempts = Number(row.attempts ?? 0) + 1;
         // Permanenta 4xx (t.ex. 400/404/422) kan inte lyckas genom att bara
         // försökas igen. Efter ett litet antal försök blir raden dead-letter:
         // den ligger kvar med felorsak och försöksantal, syns för operatören
         // och kan köas om manuellt. 429, timeout och 5xx retryas vidare med
         // backoff.
         const deadLetter = isPermanentFailure(error) && attempts >= MAX_PERMANENT_ATTEMPTS;
+        // H3.6.93 (LOW-7): bara en kontrollerad felkod sparas. Providerns
+        // meddelande kan bära endpoint-adresser eller nyckeldelar och visas för
+        // en administratör, så rå text får aldrig nå outboxen.
         db.prepare(`UPDATE webhook_outbox SET attempts = ?, last_error = ?, next_attempt_at = ?,
             dead_letter_at = COALESCE(dead_letter_at, ?), claimed_by = NULL, lease_until = NULL
           WHERE id = ? AND sent_at IS NULL AND claimed_by = ?`).run(
           attempts,
-          String(error?.message || error).slice(0, 300),
+          deliveryErrorCode(error),
           deadLetter ? null : nextAttemptAt(attempts),
           deadLetter ? nowIso() : null,
           row.id,
@@ -305,11 +312,11 @@ export function flushOutbox() {
 
 /** Antal rader som ännu inte skickats och fortfarande är köbara. */
 export const pendingOutboxRows = () =>
-  db.prepare('SELECT COUNT(*) AS n FROM webhook_outbox WHERE sent_at IS NULL AND dead_letter_at IS NULL').get().n;
+  Number(db.prepare('SELECT COUNT(*) AS n FROM webhook_outbox WHERE sent_at IS NULL AND dead_letter_at IS NULL AND discarded_at IS NULL').get()?.n ?? 0);
 
 /** Antal rader som getts upp efter permanenta fel. De raderas aldrig. */
 export const deadLetterOutboxRows = () =>
-  db.prepare('SELECT COUNT(*) AS n FROM webhook_outbox WHERE sent_at IS NULL AND dead_letter_at IS NOT NULL').get().n;
+  Number(db.prepare('SELECT COUNT(*) AS n FROM webhook_outbox WHERE sent_at IS NULL AND dead_letter_at IS NOT NULL AND discarded_at IS NULL').get()?.n ?? 0);
 
 /**
  * Operatörslista över outboxen. Payload, användar-id och annan känslig
@@ -322,7 +329,7 @@ export function outboxOperatorRows({ limit = 50, beforeSeq = null } = {}) {
   const parsed = Number(beforeSeq);
   const before = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   const select = `SELECT id, event_type, attempts, last_error, created_at,
-      next_attempt_at, dead_letter_at, sent_at, seq FROM webhook_outbox`;
+      next_attempt_at, dead_letter_at, sent_at, seq, discarded_at FROM webhook_outbox`;
   const rows = before === null
     ? db.prepare(`${select} ORDER BY seq DESC, id DESC LIMIT ?`).all(capped)
     : db.prepare(`${select} WHERE seq < ? ORDER BY seq DESC, id DESC LIMIT ?`).all(before, capped);
@@ -330,7 +337,12 @@ export function outboxOperatorRows({ limit = 50, beforeSeq = null } = {}) {
   return { events: rows, nextCursor };
 }
 
-/** Sparar en rad i retry-historiken. Ingen payload och inga betalningsuppgifter. */
+/**
+ * Sparar en rad i retry-historiken. Ingen payload och inga betalningsuppgifter.
+ * @param {{ outboxId: string|number, adminUserId?: string|null, eventType?: string|null,
+ *   previousDeadLetterAt?: string|null, previousAttempts?: number|null,
+ *   result: string, reason?: string|null }} entry
+ */
 function recordRetryAudit({
   outboxId, adminUserId = null, eventType = null, previousDeadLetterAt = null,
   previousAttempts = null, result, reason = null,
@@ -362,12 +374,19 @@ export function retryOutboxRow(id, adminUserId = null) {
     return { ok: false, reason: 'NOT_FOUND' };
   }
   const base = {
-    outboxId: row.id, adminUserId, eventType: row.event_type,
-    previousDeadLetterAt: row.dead_letter_at, previousAttempts: row.attempts,
+    outboxId: String(row.id), adminUserId, eventType: String(row.event_type),
+    previousDeadLetterAt: row.dead_letter_at == null ? null : String(row.dead_letter_at),
+    previousAttempts: row.attempts == null ? null : Number(row.attempts),
   };
   if (row.sent_at) {
     recordRetryAudit({ ...base, result: 'already_sent', reason: 'ALREADY_SENT' });
     return { ok: true, alreadySent: true, row };
+  }
+  // En kastad rad får aldrig köas om: då skulle den kunna levereras trots att
+  // operatören uttryckligen avstått från den.
+  if (row.discarded_at) {
+    recordRetryAudit({ ...base, result: 'rejected', reason: 'DISCARDED' });
+    return { ok: false, reason: 'DISCARDED', row };
   }
   if (row.subscription_id) {
     const newer = db.prepare(`SELECT id, event_type, sent_at FROM webhook_outbox
@@ -384,7 +403,7 @@ export function retryOutboxRow(id, adminUserId = null) {
       .get(row.subscription_id) ?? null;
     if (subscription) {
       let eventStatus = null;
-      try { eventStatus = JSON.parse(row.payload)?.subscription?.status ?? null; } catch { eventStatus = null; }
+      try { eventStatus = JSON.parse(String(row.payload))?.subscription?.status ?? null; } catch { eventStatus = null; }
       if (eventStatus && eventStatus !== subscription.status) {
         recordRetryAudit({ ...base, result: 'rejected', reason: 'STALE_EVENT' });
         return {
@@ -400,4 +419,65 @@ export function retryOutboxRow(id, adminUserId = null) {
       WHERE id = ? AND sent_at IS NULL`).run(id);
   });
   return { ok: true, alreadySent: false, row: db.prepare('SELECT * FROM webhook_outbox WHERE id = ?').get(id) };
+}
+
+/**
+ * H3.7.02: kastar en dead-letter-rad. Bara en rad som faktiskt getts upp kan
+ * kastas; en väntande rad ska köas om eller vänta, och en levererad rad rörs
+ * aldrig. Åtgärden kräver en administratör (kontrolleras i HTTP-lagret) och
+ * skrivs alltid i webhook_outbox_retries med resultatet "discarded" – även när
+ * den avvisas. Raden raderas aldrig och payloaden lämnas aldrig ut.
+ *
+ * Kastning är inte automatiskt: inget i flushOutbox anropar den här funktionen.
+ * @param {string|number} id
+ * @param {string|null} [adminUserId]
+ * @param {string|null} [reason]
+ */
+export function discardOutboxRow(id, adminUserId = null, reason = null) {
+  const row = db.prepare('SELECT * FROM webhook_outbox WHERE id = ?').get(id) ?? null;
+  if (!row) {
+    recordRetryAudit({ outboxId: id, adminUserId, result: 'not_found', reason: 'NOT_FOUND' });
+    return { ok: false, reason: 'NOT_FOUND' };
+  }
+  const base = {
+    outboxId: String(row.id), adminUserId, eventType: String(row.event_type),
+    previousDeadLetterAt: row.dead_letter_at == null ? null : String(row.dead_letter_at),
+    previousAttempts: row.attempts == null ? null : Number(row.attempts),
+  };
+  if (row.sent_at) {
+    recordRetryAudit({ ...base, result: 'rejected', reason: 'ALREADY_SENT' });
+    return { ok: false, reason: 'ALREADY_SENT', row };
+  }
+  if (row.discarded_at) {
+    recordRetryAudit({ ...base, result: 'already_discarded', reason: 'ALREADY_DISCARDED' });
+    return { ok: true, alreadyDiscarded: true, row };
+  }
+  if (!row.dead_letter_at) {
+    recordRetryAudit({ ...base, result: 'rejected', reason: 'NOT_DEAD_LETTER' });
+    return { ok: false, reason: 'NOT_DEAD_LETTER', row };
+  }
+  // Orsaken är operatörens fritext. Kontrolltecken och radbrytningar tas bort
+  // innan den når audit-tabellen, och längden är begränsad.
+  const clean = typeof reason === 'string'
+    ? reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200)
+    : '';
+  const changed = withTransaction(() => {
+    const result = db.prepare(`UPDATE webhook_outbox
+      SET discarded_at = ?, next_attempt_at = NULL, claimed_by = NULL, lease_until = NULL
+      WHERE id = ? AND sent_at IS NULL AND dead_letter_at IS NOT NULL AND discarded_at IS NULL`)
+      .run(nowIso(), id);
+    if (result.changes !== 1) return false;
+    recordRetryAudit({ ...base, result: 'discarded', reason: clean || null });
+    return true;
+  });
+  if (!changed) {
+    // En annan process hann före mellan läsningen och uppdateringen.
+    const fresh = db.prepare('SELECT * FROM webhook_outbox WHERE id = ?').get(id) ?? null;
+    if (fresh?.discarded_at) return { ok: true, alreadyDiscarded: true, row: fresh };
+    return { ok: false, reason: 'CONFLICT', row: fresh };
+  }
+  return {
+    ok: true, alreadyDiscarded: false,
+    row: db.prepare('SELECT * FROM webhook_outbox WHERE id = ?').get(id),
+  };
 }

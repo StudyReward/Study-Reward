@@ -94,7 +94,23 @@ check('verify-backups: namnger den felaktiga', /Felaktiga: clean-20260102T000000
 const emptyRoot = path.join(h.tmp, 'tom', 'backups');
 fs.mkdirSync(emptyRoot, { recursive: true, mode: 0o700 });
 const empty = h.runVerifyBackups([emptyRoot]);
-check('verify-backups: tom katalog ger exit 0 med besked', empty.code === 0 && /Inga backuper hittades/.test(empty.out), empty.out);
+check('verify-backups: tom katalog ger exit 1 så att övervakningen larmar',
+  empty.code === 1 && /Inga backuper hittades/.test(empty.out) && /FAIL/.test(empty.out), empty.out);
+const emptyAllowed = h.runVerifyBackups([emptyRoot, '--allow-empty']);
+check('verify-backups: --allow-empty ger exit 0 (för övningar)',
+  emptyAllowed.code === 0 && /Inga backuper hittades/.test(emptyAllowed.out), emptyAllowed.out);
+
+// H3.6.99: monitorn måste använda samma behörighetskrav som `backup.mjs --verify`.
+if (process.platform !== 'win32') {
+  const looseRoot = path.join(h.tmp, 'los', 'backups');
+  fs.mkdirSync(looseRoot, { recursive: true, mode: 0o700 });
+  copyBackup(looseRoot);
+  fs.chmodSync(path.join(looseRoot, NAME), 0o755);
+  const loose = h.runVerifyBackups([looseRoot]);
+  check('verify-backups: backup med mode 0755 ger exit 1',
+    loose.code === 1 && /behörigheterna 0755/.test(loose.out), loose.out);
+  check('verify-backups: 0755-backup rapporteras som FAIL', /FAIL/.test(loose.out), loose.out);
+}
 
 const missing = h.runVerifyBackups([path.join(h.tmp, 'finns-inte')]);
 check('verify-backups: saknad katalog ger exit 1', missing.code === 1 && /hittar ingen backupkatalog/.test(missing.out), missing.out);

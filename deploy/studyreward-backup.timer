@@ -1,0 +1,16 @@
+# StudyReward – daglig säkerhetskopiering.
+# Persistent=true kör en missad körning när maskinen startar igen.
+[Unit]
+Description=Daglig säkerhetskopiering av StudyReward
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+# Jämn minut ger förutsägbara logg- och larmtider.
+AccuracySec=1min
+RandomizedDelaySec=15m
+# En missad körning (t.ex. nattlig omstart) körs vid uppstart i stället.
+Persistent=true
+Unit=studyreward-backup.service
+
+[Install]
+WantedBy=timers.target

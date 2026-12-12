@@ -2,22 +2,55 @@
 // nyckel. Groqs gratisnivå kräver inget betalkort och används inte för att
 // träna modeller. Nyckeln lämnar aldrig servern och skickas aldrig till webbläsaren.
 //
-// Om GROQ_API_KEY saknas används Pollinations klassiska gratis-API automatiskt.
-// Det kräver ingen nyckel eller registrering, men tillåter bara en textfråga
-// var 30:e sekund och har ingen bildtolkning. Groq är fortfarande den
-// rekommenderade produktionsvägen.
+// Om GROQ_API_KEY saknas används Pollinations klassiska gratis-API automatiskt
+// i utveckling och test. Pollinations är en anonym tredjepartstjänst: i
+// produktion används den bara när den uttryckligen valts med
+// AI_PROVIDER=pollinations, annars är AI-coachen avstängd tills en leverantör
+// och nyckel konfigurerats. Användartexter skickas aldrig dit av misstag.
 //
 // Valfri legacystöd för OpenAI finns kvar, men är avstängt som standard:
 // sätt AI_PROVIDER=openai för att använda OPENAI_API_KEY i stället.
+//
+// H3.6.97 (PII): all text som skickas till leverantören går genom
+// `minimizeMessages`, som tar bort e-postadresser och namnfältsvärden. Det är
+// ett skyddsnät utöver att anroparen redan har minimerat prompten. Se
+// server/ai-untrusted.mjs, som också ger datablock för uppladdat material.
+
+import { minimizeMessages } from './ai-untrusted.mjs';
 
 const GROQ_BASE = 'https://api.groq.com/openai/v1';
 const GROQ_TEXT_MODEL = 'openai/gpt-oss-120b';
 const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 const POLLINATIONS_BASE = 'https://text.pollinations.ai/openai';
 const POLLINATIONS_TEXT_MODEL = 'openai';
-const OPENAI_BASE = 'https://freebuff.com/api/v1/paid';
+const OPENAI_BASE = 'https://api.openai.com/v1';
 const OPENAI_DEFAULT_MODEL = 'gpt-4o-mini';
 const OPENAI_ALLOWED_MODELS = new Set(['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1', 'gpt-4o']);
+
+// H3.6.92: en anropad bas-URL får aldrig skicka leverantörens nyckel till en
+// godtycklig värd. Endast https tillåts; http bara mot loopback, vilket är vad
+// de lokala AI-attrapparna i testsviten använder. Användare/lösenord i URL:en
+// avvisas, eftersom de annars hamnar i Authorization-kedjan.
+function resolveBaseUrl(provider) {
+  const raw = String(process.env.AI_BASE_URL || '').trim();
+  if (!raw) {
+    return (provider === 'groq' ? GROQ_BASE : provider === 'pollinations' ? POLLINATIONS_BASE : OPENAI_BASE);
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new AiError('AI_BAD_CONFIG', 'AI_BASE_URL är inte en giltig URL.', 503);
+  }
+  if (url.username || url.password) {
+    throw new AiError('AI_BAD_CONFIG', 'AI_BASE_URL får inte innehålla användare eller lösenord.', 503);
+  }
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    throw new AiError('AI_BAD_CONFIG', 'AI_BASE_URL måste vara https (http tillåts bara mot 127.0.0.1 i test).', 503);
+  }
+  return url.toString().replace(/\/$/, '');
+}
 
 export class AiError extends Error {
   constructor(code, message, status = 503) {
@@ -30,7 +63,10 @@ export class AiError extends Error {
 function activeProvider() {
   const requested = String(process.env.AI_PROVIDER || '').trim().toLowerCase();
   if (requested === 'groq' || requested === 'openai' || requested === 'pollinations') return requested;
-  return process.env.GROQ_API_KEY ? 'groq' : 'pollinations';
+  if (process.env.GROQ_API_KEY) return 'groq';
+  // Fail closed i produktion: ingen implicit tredjepart för användartexter.
+  if (process.env.NODE_ENV === 'production') return 'none';
+  return 'pollinations';
 }
 
 function keyName(provider = activeProvider()) {
@@ -50,14 +86,16 @@ export const aiConfigured = () => activeProvider() === 'pollinations' || Boolean
 export function aiStatus() {
   const provider = activeProvider();
   const configured = aiConfigured();
-  const label = provider === 'groq' ? 'Groq' : provider === 'pollinations' ? 'Pollinations' : 'OpenAI';
+  const label = provider === 'groq' ? 'Groq'
+    : provider === 'pollinations' ? 'Pollinations'
+      : provider === 'openai' ? 'OpenAI' : 'Ingen';
   return {
     available: configured,
     provider,
     providerLabel: label,
     freeTier: provider !== 'openai',
     temporary: provider === 'pollinations',
-    vision: provider !== 'pollinations',
+    vision: provider === 'groq' || provider === 'openai',
     model: configured ? modelFor(false, provider) : null,
     message: configured
       ? provider === 'groq'
@@ -67,7 +105,9 @@ export function aiStatus() {
           : 'AI-studiecoachen är tillgänglig.'
       : provider === 'groq'
         ? 'AI-coachen är inte konfigurerad ännu. Lägg till GROQ_API_KEY som projektets hemlighet – Groq har en gratisnivå utan betalkort.'
-        : 'AI-studiecoachen är inte konfigurerad ännu. Lägg till OPENAI_API_KEY som projektets hemlighet.',
+        : provider === 'none'
+          ? 'AI-coachen är avstängd i produktion tills en leverantör väljs med AI_PROVIDER och en nyckel sätts.'
+          : 'AI-studiecoachen är inte konfigurerad ännu. Lägg till OPENAI_API_KEY som projektets hemlighet.',
   };
 }
 
@@ -140,18 +180,23 @@ export async function chat(messages, { temperature = 0.4, maxTokens = 900, hasIm
       503,
     );
   }
-  const base = (process.env.AI_BASE_URL || (provider === 'groq' ? GROQ_BASE : provider === 'pollinations' ? POLLINATIONS_BASE : OPENAI_BASE)).replace(/\/$/, '');
+  const base = resolveBaseUrl(provider);
   const model = modelFor(hasImages, provider);
   const key = apiKey(provider);
   const headers = { 'Content-Type': 'application/json' };
   if (key) headers.Authorization = `Bearer ${key}`;
+
+  // Personuppgifter som inte behövs för svaret ska aldrig lämna servern, även
+  // om en anropare skulle råka lägga dem i en prompt. Funktionen skapar nya
+  // meddelanden och rör inte anroparens array.
+  const safeMessages = minimizeMessages(messages);
 
   let response;
   try {
     response = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens }),
+      body: JSON.stringify({ model, messages: safeMessages, temperature, max_tokens: maxTokens }),
       signal: AbortSignal.timeout(45_000),
     });
   } catch {

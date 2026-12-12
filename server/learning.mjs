@@ -27,7 +27,7 @@ export function questionKeyOf(areaKey, question) {
 
 export function learnerBalance(learner) {
   if (learner.kind === 'child') {
-    return db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM child_points_ledger WHERE child_id = ?').get(learner.id).total;
+    return Number(db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM child_points_ledger WHERE child_id = ?').get(learner.id)?.total ?? 0);
   }
   return balance(learner.id);
 }
@@ -213,8 +213,10 @@ export function gymSubjectBank(subjectId, levelId) {
  * Antal frågor per ämne i hela grundskolan (alla årskurser). Premiummålet är
  * 1 000 frågor per ämne totalt, inte per årskurs.
  */
+/** @type {Array<{ id: string, name: string, icon: string, count: number }> | null} */
 let totalsCache = null;
 const COUNTS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'content', 'quiz-counts.json');
+/** @returns {Array<{ id: string, name: string, icon: string, count: number }>} */
 export function bankTotalsBySubject() {
   if (totalsCache) return totalsCache;
   // Den färdigräknade filen läses direkt; att generera alla frågebanker tar
@@ -223,7 +225,7 @@ export function bankTotalsBySubject() {
     const data = JSON.parse(fs.readFileSync(COUNTS_FILE, 'utf8'));
     if (Array.isArray(data.subjects) && data.subjects.length) {
       totalsCache = data.subjects;
-      return totalsCache;
+      return data.subjects;
     }
   } catch { /* filen saknas – räkna i stället */ }
   const map = new Map();
@@ -281,6 +283,7 @@ function pickByTier(questions, count) {
     const tier = TIER_POINTS[question.tier] ? question.tier : 'grund';
     byTier[tier].push(question);
   }
+  /** @type {[string, number][]} */
   const plan = [
     ['grund', Math.round(count * 0.4)],
     ['medel', Math.round(count * 0.35)],
@@ -308,6 +311,10 @@ function pickByTier(questions, count) {
   return shuffled(picked).slice(0, count);
 }
 
+/**
+ * @param {{ profile: any, subjectId: string, levelId?: string | null,
+ *   count?: number | string, minutes?: number | string, chapters?: string[] }} options
+ */
 export function buildExam({ profile, subjectId, levelId = null, count = 20, minutes = 60, chapters = [] }) {
   const safeCount = Math.min(40, Math.max(5, Number(count) || 20));
   const safeMinutes = Math.min(MAX_EXAM_MINUTES, Math.max(5, Number(minutes) || 60));
@@ -542,7 +549,7 @@ export function progressOverview(profile, learner) {
     subject: row.subject_name,
     score: row.score,
     total: row.total,
-    percent: row.total ? Math.round((row.score / row.total) * 100) : 0,
+    percent: Number(row.total) ? Math.round((Number(row.score) / Number(row.total)) * 100) : 0,
     submittedAt: row.submitted_at,
     autoSubmitted: Boolean(row.auto_submitted),
   }));
@@ -586,6 +593,10 @@ const WEEKDAYS = ['Måndag', 'Tisdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lördag',
 /**
  * Regelbaserad plan som alltid fungerar, även utan AI. AI:n kan sedan skriva en
  * mer personlig text utifrån samma statistik.
+ */
+/**
+ * @param {{ profile: any, stats: any, goal?: string, minutesPerDay?: number,
+ *   daysPerWeek?: number, examDate?: string | null }} options
  */
 export function buildPlan({ profile, stats, goal = '', minutesPerDay = 30, daysPerWeek = 5, examDate = null }) {
   const minutes = Math.min(180, Math.max(10, Number(minutesPerDay) || 30));

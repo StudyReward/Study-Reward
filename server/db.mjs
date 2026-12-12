@@ -143,7 +143,7 @@ function prepareDatabaseFiles() {
     try {
       return fileIdentity(file);
     } catch (error) {
-      throw new Error(`Databasfilen ${file} kunde inte inspekteras: ${error.message}. Servern startar inte.`);
+      throw new Error(`Databasfilen ${file} kunde inte inspekteras: ${/** @type {{ message?: string }} */ (error)?.message}. Servern startar inte.`);
     }
   };
   const expected = new Map();
@@ -203,53 +203,37 @@ function assertOpenedDatabaseFiles(phase) {
 export const SCHEMA_VERSION = 5;
 
 /**
- * Läser den sparade schemaversionen på en egen, uttryckligen **skrivskyddad**
- * anslutning innan huvudanslutningen öppnas. Därmed kan versionskontrollen
- * aldrig själv ändra en rad, en kolumn eller journalistatus – inte ens om
- * något går fel längre ned.
+ * Läser den sparade schemaversionen på den redan verifierade anslutningen.
  *
- * Saknas filen är databasen ny och versionen 0. Saknas schema_meta (äldre
- * databas) eller själva raden (avbruten allra första start) behandlas den som
- * 0 så att migreringen kan slutföras. En rad som finns men inte är ett
- * icke-negativt heltal avvisas: ett tyst antagande om 0 skulle köra
- * migreringar mot en databas vars version vi inte förstår.
+ * H3.6.55: tidigare öppnades en separat read-only-anslutning **före**
+ * huvudanslutningen. Mellan filidentitetskontrollen och den öppningen kunde
+ * sökvägen bytas ut, så versionskontrollen kunde läsa en annan fil än den som
+ * kontrollerades – och SQLite kunde skapa en -shm för den. Nu läses versionen
+ * först efter att assertOpenedFileIdentity har bekräftat att huvudanslutningen
+ * öppnade exakt den fil som kontrollen godkände. Före den kontrollen har ingen
+ * skrivning, PRAGMA eller migrering skett på anslutningen.
  *
- * SQLite skapar -wal/-shm även för en skrivskyddad anslutning till en databas
- * i WAL-läge. Huvudfilen ändras inte, men ytterligare filer kan tillkomma; det
- * är en egenskap hos SQLite och dokumenteras i README.
+ * Saknas schema_meta (äldre databas) eller själva raden (avbruten allra första
+ * start) behandlas versionen som 0 så att migreringen kan slutföras. En rad som
+ * finns men inte är ett icke-negativt heltal avvisas: ett tyst antagande om 0
+ * skulle köra migreringar mot en databas vars version vi inte förstår.
  */
-function readStoredSchemaVersion() {
-  if (!fs.existsSync(DB_PATH)) return 0;
-  let guard;
-  try {
-    guard = new DatabaseSync(DB_PATH, { readOnly: true });
-  } catch (error) {
-    throw new Error(`Databasen kunde inte öppnas för versionskontroll: ${error.message}`);
+function readStoredSchemaVersion(connection) {
+  const schemaMetaExists = Boolean(connection.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
+  ).get());
+  if (!schemaMetaExists) return 0;
+  const row = connection.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get();
+  if (!row) return 0;
+  const text = String(row.value ?? '').trim();
+  if (!/^\d+$/.test(text)) {
+    throw new Error(`Databasen har en ogiltig schema_version ("${text}"). Värdet måste vara ett icke-negativt heltal.`);
   }
-  try {
-    const schemaMetaExists = Boolean(guard.prepare(
-      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
-    ).get());
-    if (!schemaMetaExists) return 0;
-    const row = guard.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get();
-    if (!row) return 0;
-    const text = String(row.value ?? '').trim();
-    if (!/^\d+$/.test(text)) {
-      throw new Error(`Databasen har en ogiltig schema_version ("${text}"). Värdet måste vara ett icke-negativt heltal.`);
-    }
-    const version = Number(text);
-    if (!Number.isSafeInteger(version) || version < 0) {
-      throw new Error(`Databasen har en ogiltig schema_version ("${text}"). Värdet måste vara ett icke-negativt heltal.`);
-    }
-    return version;
-  } finally {
-    guard.close();
+  const version = Number(text);
+  if (!Number.isSafeInteger(version) || version < 0) {
+    throw new Error(`Databasen har en ogiltig schema_version ("${text}"). Värdet måste vara ett icke-negativt heltal.`);
   }
-}
-
-const storedSchemaVersion = readStoredSchemaVersion();
-if (storedSchemaVersion > SCHEMA_VERSION) {
-  throw new Error(`Databasen har schema_version ${storedSchemaVersion}, men servern stöder högst ${SCHEMA_VERSION}.`);
+  return version;
 }
 
 export const db = new DatabaseSync(DB_PATH);
@@ -270,6 +254,27 @@ try {
   throw error;
 }
 
+// Vänta på en kort låsning redan vid versionskontrollen. busy_timeout gäller
+// bara anslutningen och skriver inget i databasen. Utan den här raden kunde en
+// samtidig kort skrivning ge SQLITE_BUSY innan den vanliga tidsgränsen hann
+// sättas längre ned.
+db.exec('PRAGMA busy_timeout = 5000;');
+
+// H3.6.55: versionskontrollen görs på samma anslutning som just har
+// identitetsverifierats. Ingen separat anslutning kan därför öppna en utbytt
+// sökväg, och kontrollen kan inte heller skapa sidofiler för en annan fil.
+let storedSchemaVersion;
+try {
+  storedSchemaVersion = readStoredSchemaVersion(db);
+} catch (error) {
+  try { db.close(); } catch { /* anslutningen kan redan vara stängd */ }
+  throw new Error(`Databasen kunde inte läsas för versionskontroll: ${/** @type {{ message?: string }} */ (error)?.message}`);
+}
+if (storedSchemaVersion > SCHEMA_VERSION) {
+  try { db.close(); } catch { /* anslutningen kan redan vara stängd */ }
+  throw new Error(`Databasen har schema_version ${storedSchemaVersion}, men servern stöder högst ${SCHEMA_VERSION}.`);
+}
+
 db.exec('PRAGMA journal_mode = WAL;');
 // WAL-läget öppnar -wal/-shm för en befintlig databas. Deras filbeskrivningar
 // verifieras innan något skrivs; för en helt ny databas sker kontrollen efter
@@ -283,14 +288,6 @@ db.exec('PRAGMA secure_delete = ON;');
 // Låt WAL-filen krympa vid checkpoint och checkpointa oftare än standard (1000).
 db.exec('PRAGMA journal_size_limit = 16777216;');
 db.exec('PRAGMA wal_autocheckpoint = 256;');
-// En skrivning som möter en annan anslutnings lås väntar i upp till fem
-// sekunder i stället för att direkt ge SQLITE_BUSY. Driftsmodellen är en
-// serverprocess per datakatalog (se README); väntetiden gör att en kort
-// samtidig skrivning – t.ex. en Stripe-webhook medan en säkerhetskopia läser –
-// ändå lyckas. Vid en längre låssituation svarar webhooken 500 och levereras om
-// av Stripe, så ingen betalning tappas.
-db.exec('PRAGMA busy_timeout = 5000;');
-
 // En återställd kopia kan ha vidare behörigheter. Dra åt dem vid start; WAL/SHM
 // skapas först vid första skrivningen och fångas då av samma loop.
 for (const suffix of ['', '-wal', '-shm']) {
@@ -545,18 +542,32 @@ CREATE TABLE IF NOT EXISTS payment_orders (
 CREATE INDEX IF NOT EXISTS idx_orders_user ON payment_orders(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON payment_orders(status, created_at);
 
+-- H3.6.98: premium-koden lagras bara som SHA-256. Klartexten finns i svaret
+-- till den som skapar koden och skrivs aldrig till databasen. Nya databaser får
+-- den här formen direkt; en äldre databas har kvar klartextkolumnen code tills
+-- migreringen i server/premium-code-migration.mjs körs med --apply (kräver
+-- ägarens godkännande, se docs/premium-code-migration.md).
 CREATE TABLE IF NOT EXISTS premium_codes (
-  code TEXT PRIMARY KEY,
+  code_hash TEXT PRIMARY KEY,
   plan_id TEXT NOT NULL,
   note TEXT,
   created_at TEXT NOT NULL,
   used_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   used_at TEXT,
-  subscription_id TEXT
+  subscription_id TEXT,
+  CHECK (length(code_hash) = 64 AND code_hash NOT GLOB '*[^0-9a-f]*')
 );
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id, expires_at);
 `);
+
+// H3.6.97/H3.6.98: en äldre databas har klartextkolumnen `code` kvar. Kolumnen
+// code_hash och dess index läggs då till, så att servern kan slå upp på hash
+// även före migreringen. En ny databas har redan code_hash som primärnyckel;
+// ALTER och index skapas då inte.
+const premiumCodeColumns = db.prepare('PRAGMA table_info(premium_codes)').all().map((c) => c.name);
+if (!premiumCodeColumns.includes('code_hash')) db.exec('ALTER TABLE premium_codes ADD COLUMN code_hash TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_premium_codes_hash ON premium_codes(code_hash) WHERE code_hash IS NOT NULL');
 
 // Migrering: ordern kopplas till Stripes betalning (payment_intent) så att en
 // återbetalning eller tvist kan matchas tillbaka till rätt kund och period.
@@ -576,13 +587,30 @@ function paymentOrderHistoryReady() {
   const column = db.prepare('PRAGMA table_info(payment_orders)').all().find((c) => c.name === 'user_id');
   const foreignKey = db.prepare('PRAGMA foreign_key_list(payment_orders)').all()
     .find((row) => row.from === 'user_id' && row.table === 'users');
+  // H3.6.98: betalningsläget måste finnas i den ombyggda tabellen. Annars är
+  // ombyggnaden inte klar, även om nyckeln på user_id är rätt.
+  const columns = new Set(db.prepare('PRAGMA table_info(payment_orders)').all().map((row) => row.name));
+  const keepsPaymentState = ['refund_state', 'refunded_ore', 'dispute_state', 'dispute_id', 'charge_id']
+    .every((name) => columns.has(name));
   return Boolean(column && column.notnull === 0 && foreignKey
-    && String(foreignKey.on_delete).toUpperCase() === 'SET NULL');
+    && String(foreignKey.on_delete).toUpperCase() === 'SET NULL' && keepsPaymentState);
 }
 
 function rebuildPaymentOrdersForHistory() {
   if (paymentOrderHistoryReady()) return;
-  const before = db.prepare('SELECT COUNT(*) AS n FROM payment_orders').get().n;
+  const before = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_orders').get()?.n ?? 0);
+  // H3.6.98 (granskning, HIGH): en äldre databas kan redan ha återbetalnings-
+  // och tvistläget. Den gamla ombyggnaden kopierade bara 14 kolumner och lade
+  // till de fem betalningskolumnerna *efteråt* med standardvärden – en full
+  // återbetalning blev "none" och ett charge-id gick förlorat. Kolumnerna
+  // skapas nu i den nya tabellen och kopieras när de finns i källan.
+  const sourceColumns = new Set(db.prepare('PRAGMA table_info(payment_orders)').all().map((column) => column.name));
+  const source = (name, fallback) => (sourceColumns.has(name) ? name : fallback);
+  const refundState = source('refund_state', "'none'");
+  const refundedOre = source('refunded_ore', '0');
+  const disputeState = source('dispute_state', "'none'");
+  const disputeId = source('dispute_id', 'NULL');
+  const chargeId = source('charge_id', 'NULL');
   // PRAGMA foreign_keys kan inte ändras inuti en transaktion. Ingen annan
   // tabell refererar till payment_orders, så ombyggnaden påverkar inga andra.
   db.exec('PRAGMA foreign_keys = OFF');
@@ -603,19 +631,26 @@ function rebuildPaymentOrdersForHistory() {
         created_at TEXT NOT NULL,
         paid_at TEXT,
         expires_at TEXT,
-        payment_intent TEXT
+        payment_intent TEXT,
+        refund_state TEXT NOT NULL DEFAULT 'none',
+        refunded_ore INTEGER NOT NULL DEFAULT 0,
+        dispute_state TEXT NOT NULL DEFAULT 'none',
+        dispute_id TEXT,
+        charge_id TEXT
       )`);
       // En historisk rad vars konto redan saknas blir anonym i stället för att
       // stoppas av den nya nyckeln.
       db.exec(`INSERT INTO payment_orders_history
         (id, user_id, plan_id, months, amount_ore, method, reference, status, provider_ref,
-          note, created_at, paid_at, expires_at, payment_intent)
+          note, created_at, paid_at, expires_at, payment_intent,
+          refund_state, refunded_ore, dispute_state, dispute_id, charge_id)
         SELECT id,
           CASE WHEN user_id IN (SELECT id FROM users) THEN user_id ELSE NULL END,
           plan_id, months, amount_ore, method, reference, status, provider_ref,
-          note, created_at, paid_at, expires_at, payment_intent
+          note, created_at, paid_at, expires_at, payment_intent,
+          ${refundState}, ${refundedOre}, ${disputeState}, ${disputeId}, ${chargeId}
         FROM payment_orders`);
-      const copied = db.prepare('SELECT COUNT(*) AS n FROM payment_orders_history').get().n;
+      const copied = Number(db.prepare('SELECT COUNT(*) AS n FROM payment_orders_history').get()?.n ?? 0);
       if (copied !== before) {
         throw new Error(`Ombyggnaden av payment_orders tappade rader (${before} → ${copied}).`);
       }
@@ -638,7 +673,7 @@ function rebuildPaymentOrdersForHistory() {
   if (broken.length) {
     throw new Error(`Databasschemat är felaktigt: payment_orders har ${broken.length} brutna nycklar.`);
   }
-  if (db.prepare('SELECT COUNT(*) AS n FROM payment_orders').get().n !== before) {
+      if (Number(db.prepare('SELECT COUNT(*) AS n FROM payment_orders').get()?.n ?? 0) !== before) {
     throw new Error('Databasschemat är felaktigt: payment_orders tappade rader vid ombyggnaden.');
   }
 }
@@ -680,6 +715,9 @@ CREATE TABLE IF NOT EXISTS stripe_events (
   event_type TEXT NOT NULL,
   handled_at TEXT NOT NULL
 );
+-- H3.7.04: retention frågar efter handled_at. Indexet gör det till en
+-- intervallscan i stället för en full tabellscan.
+CREATE INDEX IF NOT EXISTS idx_stripe_events_handled ON stripe_events(handled_at);
 
 -- Avstämningsposter för betalningar som inte kunde kopplas till en order, eller
 -- som kräver manuell hantering (t.ex. delåterbetalning). Bara nödvändiga
@@ -835,7 +873,11 @@ CREATE TABLE IF NOT EXISTS webhook_outbox (
   -- äldre server (som stöder högst 4) avvisar databasen i stället för att
   -- ignorera leasen och leverera en rad som en annan process äger.
   claimed_by TEXT,
-  lease_until TEXT
+  lease_until TEXT,
+  -- H3.7.02: discarded_at sätter en dead-letter-rad utanför kön och
+  -- ordningsspärren. Raden raderas aldrig och skickas aldrig; bara en
+  -- administratör kan sätta värdet.
+  discarded_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_webhook_outbox_pending ON webhook_outbox(sent_at, next_attempt_at, created_at);
@@ -888,6 +930,25 @@ if (!outboxColumns.includes('seq')) db.exec('ALTER TABLE webhook_outbox ADD COLU
 if (!outboxColumns.includes('dead_letter_at')) db.exec('ALTER TABLE webhook_outbox ADD COLUMN dead_letter_at TEXT');
 if (!outboxColumns.includes('claimed_by')) db.exec('ALTER TABLE webhook_outbox ADD COLUMN claimed_by TEXT');
 if (!outboxColumns.includes('lease_until')) db.exec('ALTER TABLE webhook_outbox ADD COLUMN lease_until TEXT');
+// H3.7.02: additiv kolumn. schema_version höjs inte: en äldre server som stöder
+// v5 ser kolumnen som okänd och blockerar på den kastade raden – den skickar
+// aldrig något fel, men blir stående tills den uppgraderas.
+if (!outboxColumns.includes('discarded_at')) db.exec('ALTER TABLE webhook_outbox ADD COLUMN discarded_at TEXT');
+// H3.7.03: en kastad rad får aldrig återuppstå. Triggern gäller även en äldre
+// binär som inte känner till discarded_at: SQLite verkställer den ändå, så en
+// retry från en gammal version kan inte rensa dead_letter_at och skicka raden.
+// Triggern nämner medvetet inga andra kolumner än discarded_at. Då kan en
+// äldre databas fortfarande migreras (t.ex. DROP COLUMN dead_letter_at i
+// schema-guard-testet) utan att SQLite avvisar ändringen. Appen uppdaterar
+// aldrig en kastad rad, så varje UPDATE på en sådan rad är ett fel.
+db.exec(`
+CREATE TRIGGER IF NOT EXISTS webhook_outbox_discarded_immutable
+BEFORE UPDATE ON webhook_outbox
+WHEN OLD.discarded_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'DISCARDED_ROW_IMMUTABLE');
+END;
+`);
 db.exec('UPDATE webhook_outbox SET seq = rowid WHERE seq IS NULL');
 db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_outbox_seq ON webhook_outbox(seq)');
 // Schema v4: sökningen efter en periods tidigare, ej levererade rader ska inte
@@ -926,6 +987,9 @@ for (const required of ['id', 'outbox_id', 'admin_user_id', 'event_type',
   }
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_outbox_retries ON webhook_outbox_retries(outbox_id, created_at)');
+// H3.7.04: retention väljer rader på enbart created_at. Utan det här indexet
+// blir varje retention allvar en full tabellscan.
+db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_outbox_retries_created ON webhook_outbox_retries(created_at)');
 
 // Migrering: charge_id tillkom med H3.1. Äldre databaser får kolumnen utan att
 // några rader ändras.
@@ -1095,6 +1159,66 @@ CREATE INDEX IF NOT EXISTS idx_child_rewards_parent ON child_rewards(parent_user
 CREATE INDEX IF NOT EXISTS idx_child_requests_child ON child_reward_requests(child_id, status);
 `);
 
+// --------------------------------------- H3.6.97: datamodellens integritet
+
+// Tvister saknade foreign key till kontot. En tvist är bokföring och ska
+// bevaras även när kontot raderas, så rätt regel är ON DELETE SET NULL – samma
+// modell som betalningsordrarna redan använder. SQLite kan inte lägga till en
+// nyckel på en befintlig tabell, så tabellen byggs om i en IMMEDIATE-
+// transaktion. En rad vars konto redan hunnit raderas blir anonym (user_id
+// NULL) i stället för att stoppa migreringen. Misslyckas något rullas allt
+// tillbaka och den gamla tabellen är kvar orörd.
+//
+// Ingen annan tabell refererar till payment_disputes, så ombyggnaden påverkar
+// inga andra nycklar. Indexet återskapas med samma namn.
+function paymentDisputeUserForeignKeyReady() {
+  return db.prepare('PRAGMA foreign_key_list(payment_disputes)').all()
+    .some((row) => row.from === 'user_id' && row.table === 'users'
+      && String(row.on_delete).toUpperCase() === 'SET NULL');
+}
+
+function rebuildPaymentDisputesForUserForeignKey() {
+  if (paymentDisputeUserForeignKeyReady()) return false;
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE payment_disputes_h3697 (
+        dispute_id TEXT PRIMARY KEY,
+        order_id TEXT,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        payment_intent TEXT,
+        charge_id TEXT,
+        amount_ore INTEGER,
+        currency TEXT,
+        status TEXT NOT NULL,
+        outcome TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`);
+      db.exec(`INSERT INTO payment_disputes_h3697
+        (dispute_id, order_id, user_id, payment_intent, charge_id, amount_ore, currency, status, outcome, created_at, updated_at)
+        SELECT d.dispute_id, d.order_id,
+          CASE WHEN d.user_id IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = d.user_id)
+            THEN d.user_id ELSE NULL END,
+          d.payment_intent, d.charge_id, d.amount_ore, d.currency, d.status, d.outcome, d.created_at, d.updated_at
+        FROM payment_disputes d`);
+      db.exec('DROP TABLE payment_disputes');
+      db.exec('ALTER TABLE payment_disputes_h3697 RENAME TO payment_disputes');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_payment_disputes_order ON payment_disputes(order_id)');
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+      throw error;
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+  return true;
+}
+
+rebuildPaymentDisputesForUserForeignKey();
+
 // Migrering: e-postverifiering och engångstoken för lösenordsåterställning.
 // Tillägget är additivt: inga befintliga rader ändras och äldre databaser
 // fungerar som förut.
@@ -1113,7 +1237,61 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, purpose);
+-- H3.6.97 (§10): städningen letar på expires_at och used_at. Utan index blev
+-- varje städning två fulla tabellsökningar.
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_expiry ON auth_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_used ON auth_tokens(used_at) WHERE used_at IS NOT NULL;
 `);
+
+// Engångstoken hade ingen kontroll av purpose. Tabellen har inga inkommande
+// foreign keys, så en ombyggnad är lågrisk. Finns det redan ett okänt värde
+// hoppas migreringen över med en varning i stället för att stoppa starten:
+// en okänd rad kan vara ett spår som någon vill behålla, och ett påtvingat
+// CHECK skulle då göra databasen ostartbar.
+function authTokenPurposeConstraintReady() {
+  const sql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auth_tokens'").get()?.sql ?? '');
+  return /CHECK\s*\(\s*purpose\b/i.test(sql);
+}
+
+function addAuthTokenPurposeConstraint() {
+  if (authTokenPurposeConstraintReady()) return false;
+  const unexpected = Number(db.prepare("SELECT COUNT(*) AS n FROM auth_tokens WHERE purpose NOT IN ('verify', 'reset')").get()?.n ?? 0);
+  if (unexpected > 0) {
+    console.warn(`auth_tokens: ${unexpected} rad(er) har ett okänt purpose – CHECK-villkoret läggs inte till automatiskt.`);
+    return false;
+  }
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE auth_tokens_h3697 (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        purpose TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      )`);
+      db.exec(`INSERT INTO auth_tokens_h3697 (id, user_id, purpose, token_hash, expires_at, used_at, created_at)
+        SELECT id, user_id, purpose, token_hash, expires_at, used_at, created_at FROM auth_tokens`);
+      db.exec('DROP TABLE auth_tokens');
+      db.exec('ALTER TABLE auth_tokens_h3697 RENAME TO auth_tokens');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, purpose)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_auth_tokens_expiry ON auth_tokens(expires_at)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_auth_tokens_used ON auth_tokens(used_at) WHERE used_at IS NOT NULL');
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+      throw error;
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+  return true;
+}
+
+addAuthTokenPurposeConstraint();
 
 // Migrering: sessionen kan vara knuten till en barnprofil (årskurs 1–6).
 const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
@@ -1165,7 +1343,7 @@ if (sessionsMigrated) {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     console.log('Gamla session-sidor städade efter migreringen.');
   } catch (error) {
-    console.error('Kunde inte städa efter sessionsmigreringen:', error.message);
+    console.error('Kunde inte städa efter sessionsmigreringen:', /** @type {{ message?: string }} */ (error)?.message);
   }
 }
 
@@ -1178,11 +1356,11 @@ if (sessionsMigrated) {
 const tableColumns = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 const hasColumn = (table, column) => tableColumns(table).includes(column);
 const primaryKeyOf = (table) => db.prepare(`PRAGMA table_info(${table})`).all()
-  .filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => c.name);
+  .filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map((c) => c.name);
 const uniqueKeysOf = (table) => db.prepare(`PRAGMA index_list(${table})`).all()
   .filter((index) => index.unique)
   .map((index) => db.prepare(`PRAGMA index_info(${index.name})`).all()
-    .sort((a, b) => a.seqno - b.seqno).map((c) => c.name));
+    .sort((a, b) => Number(a.seqno) - Number(b.seqno)).map((c) => c.name));
 
 // ---------------------------------------------------------------- indexvakt
 // Ett CREATE INDEX IF NOT EXISTS räcker inte som kontroll: namnet kan redan
@@ -1191,7 +1369,7 @@ const uniqueKeysOf = (table) => db.prepare(`PRAGMA index_list(${table})`).all()
 const indexOwner = (name) => db.prepare("SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ?")
   .get(name)?.tbl_name ?? null;
 const indexColumns = (name) => db.prepare(`PRAGMA index_info(${name})`).all()
-  .sort((a, b) => a.seqno - b.seqno).map((c) => c.name);
+  .sort((a, b) => Number(a.seqno) - Number(b.seqno)).map((c) => c.name);
 const parseColumnList = (sql) => String(sql)
   .replace(/^[\s(]*/, '').replace(/[\s)]*$/, '')
   .split(',').map((column) => column.trim()).filter(Boolean);
@@ -1447,13 +1625,13 @@ db.exec("UPDATE exam_attempts SET learner_id = owner_user_id WHERE learner_id IS
  * Vid minsta avvikelse rullas hela migreringen tillbaka.
  */
 function rebuildLearnerTable(table, spec) {
-  const before = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const before = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n ?? 0);
   try {
     db.exec('BEGIN');
     db.exec(`DROP TABLE IF EXISTS ${table}_learner`);
     db.exec(spec.createSql);
     db.exec(spec.copySql);
-    const copied = db.prepare(`SELECT COUNT(*) AS n FROM ${table}_learner`).get().n;
+    const copied = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}_learner`).get()?.n ?? 0);
     if (copied !== before) {
       throw new Error(`Migreringen av ${table} kopierade ${copied} av ${before} rader.`);
     }
@@ -1468,7 +1646,7 @@ function rebuildLearnerTable(table, spec) {
     try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
     throw error;
   }
-  const after = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const after = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n ?? 0);
   if (after !== before) {
     throw new Error(`Migreringen av ${table} tappade rader (${before} → ${after}).`);
   }
@@ -1591,8 +1769,9 @@ export function walCheckpoint(context = 'radering') {
     }
     return { ...result, ok: true, busy: false };
   } catch (error) {
-    console.error(`WAL-checkpoint efter ${context} misslyckades:`, error.message);
-    return { ok: false, busy: null, error: error.message };
+    const message = /** @type {{ message?: string }} */ (error)?.message;
+    console.error(`WAL-checkpoint efter ${context} misslyckades:`, message);
+    return { ok: false, busy: null, error: message };
   }
 }
 
@@ -1605,7 +1784,7 @@ const OFFERS = [
 ];
 
 const seedOffers = () => {
-  const count = db.prepare('SELECT COUNT(*) AS n FROM offers').get().n;
+  const count = Number(db.prepare('SELECT COUNT(*) AS n FROM offers').get()?.n ?? 0);
   if (count > 0) return;
   const insert = db.prepare(`INSERT INTO offers
     (id, company, title, description, terms, discount, points_cost, active, is_example, valid_until, created_at, updated_at)

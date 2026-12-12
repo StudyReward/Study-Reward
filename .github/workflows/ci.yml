@@ -1,9 +1,15 @@
 # CI för Study Reward.
 #
-# Jobben körs på IonRift-runners i stället för GitHubs ubuntu-latest. IonRift
-# registrerar en runner per jobb via sin GitHub App, så inga hemligheter eller
-# registervariabler behövs här – bara runner-etiketten. Etiketterna motsvarar
-# ubuntu-24.04 med 2 vCPU och 8 GB, vilket räcker för npm ci och testsviten.
+# Linux- och macOS-jobben körs på GitHubs hostade, efemära runner med fasta
+# etiketter (ubuntu-24.04, macos-14), inte "latest", så att imagen är
+# förutsägbar. Node-versionen är pinnad till en exakt version i stället för
+# bara huvudversionen: en ny 24.x som ändrar ett API eller en inbyggd modul ska
+# vara ett medvetet byte, inte något som glider in i en grön körning.
+#
+# Politiken är avsiktligt smal: jobben är test-only, har bara contents: read,
+# inga hemligheter och ingen åtkomst till produktionsdata. Self-hosted
+# IonRift-etiketter är fortfarande tillåtna som alternativ. Reglerna
+# upprätthålls av scripts/validate-workflows.mjs.
 name: CI
 
 on:
@@ -20,27 +26,60 @@ concurrency:
 jobs:
   check:
     name: Syntax och innehåll
-    runs-on: ionrift-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version: 24.22.1
           cache: npm
       - run: npm ci
       - run: npm run check
+      # H3.6.98: typkontrollen täcker nu hela serverkoden, innehållsträdet och
+      # backup-/restore-skripten. Den körs på Linux också, inte bara macOS.
+      - run: npm run typecheck
+      # H3.6.99 (LOW-12): sårbarheter i beroenden ska fällas här, inte bara
+      # upptäckas vid en manuell körning. Produktionsberoendena har ett eget
+      # steg, så att ett dev-verktyg inte kan dölja ett skarpt problem.
+      # H3.7.03: moderate räcker som tröskel. Ett moderate-fynd i ett
+      # produktionsberoende ska fälla CI, inte bara synas manuellt.
+      # validate-workflows.mjs godkänner exakt dessa kommandon.
+      - run: npm audit --audit-level=moderate
+      - run: npm audit --omit=dev --audit-level=moderate
 
   test:
     name: Testsvit
-    runs-on: ionrift-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     env:
       # README: testsviten kräver NODE_ENV=test.
       NODE_ENV: test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version: 24.22.1
           cache: npm
       - run: npm ci
       - run: npm test
+
+  # H3.6.97: macOS saknades helt. Filsystemet är skiftlägesokänsligt som på
+  # Windows men har POSIX-rättigheter, så datakatalogens skydd, SQLite-schemats
+  # ordning och typkontrollen måste prövas där också. Jobbet kör bara tester som
+  # inte kräver Linux-specifik /proc eller Windows-specifika junctions och inga
+  # externa tjänster. macos-14 är arm64; ingen plattformsflagga behövs eftersom
+  # testerna är plattformsoberoende.
+  macos:
+    name: macOS-filsystem och SQLite
+    runs-on: macos-14
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node tests/security/data-dir-guard.test.mjs
+      - run: node tests/security/schema-order.test.mjs

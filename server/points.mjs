@@ -34,7 +34,8 @@ export function award(userId, delta, reason, detail, dedupeKey) {
 }
 
 export function balance(userId) {
-  return db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM points_ledger WHERE user_id = ?').get(userId).total;
+  // SUM ger alltid ett tal; Number() beskriver det för typkontrollen.
+  return Number(db.prepare('SELECT COALESCE(SUM(delta), 0) AS total FROM points_ledger WHERE user_id = ?').get(userId)?.total ?? 0);
 }
 
 export function history(userId, limit = 50) {
@@ -64,7 +65,7 @@ export function awardedToday(userId, reasonPrefix) {
   const row = db.prepare(
     "SELECT COUNT(*) AS n FROM points_ledger WHERE user_id = ? AND reason LIKE ? AND created_at LIKE ?",
   ).get(userId, `${reasonPrefix}%`, `${day}%`);
-  return row.n;
+  return row?.n ?? 0;
 }
 
 /** Monday-based ISO week key, e.g. 2026-W45. */
@@ -73,7 +74,9 @@ export function isoWeekKey(date = new Date()) {
   const day = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - day);
   const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
+  // getTime() ger samma millisekundskillnad som Date-subtraktion, men utan att
+  // typen blir en Date i en aritmetisk operation.
+  const week = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
   return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
