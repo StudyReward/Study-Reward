@@ -267,6 +267,69 @@ try {
   check('in-flight-avslutningen ger exit 0', inflightExit.code === 0, JSON.stringify(inflightExit));
   await inflight.stop();
 
+  // ------------------- integration: väntande inloggningsfördröjning
+  // H3.7.13: LOGIN_DELAY_SCALE=0.5 ger 30 s väntan vid fem fel. En
+  // avstängning måste avbryta väntan direkt i stället för att vänta ut timern
+  // (och därmed tvinga fram en tidsgräns).
+  const delayed = await startServer({ label: 'shutdown-login-delay', env: { LOGIN_DELAY_SCALE: '0.5' } });
+  const delayedAccount = await delayed.register({ password: 'Password12345' });
+  check('kontot för fördröjningsprovet skapades', delayedAccount.result.status === 201,
+    delayedAccount.result.text);
+  for (let index = 0; index < 4; index += 1) {
+    await delayed.client().post('/api/auth/login', {
+      email: delayedAccount.payload.email, password: 'FelLosenord12345',
+    });
+  }
+  let delayedSettled = false;
+  const delayedLogin = delayed.client().post('/api/auth/login', {
+    email: delayedAccount.payload.email, password: 'FelLosenord12345',
+  }).finally(() => { delayedSettled = true; });
+  await sleep(1200);
+  check('det femte försöket väntar på fördröjningen när signalen kommer', delayedSettled === false);
+  const delayStart = Date.now();
+  delayed.sendSignal('SIGTERM');
+  const delayedResponse = await withTimeout(delayedLogin, 5000, 'fördröjningssvar');
+  check('väntande inloggningsfördröjning avbryts vid SIGTERM', delayedResponse.status === 401,
+    String(delayedResponse.status));
+  check('avbrottet sker utan att vänta ut timern', Date.now() - delayStart < 3000,
+    `${Date.now() - delayStart} ms`);
+  const delayedExit = await withTimeout(delayed.exited, 8000, 'fördröjnings-exit');
+  check('avbruten fördröjning ger exit 0', delayedExit.code === 0, JSON.stringify(delayedExit));
+  check('loggen visar avbrutna fördröjningar',
+    /avbröt \d+ väntande inloggningsfördröjningar/.test(delayed.log()), delayed.log().slice(-500));
+  await delayed.stop();
+
+  // ------- integration: SIGTERM medan lösenordsverifieringen pågår (H-1)
+  // H3.7.14: signalen kommer innan den femte väntan har startat. Verifieringen
+  // får köra klart, men den efterföljande väntan måste avvisas direkt av den
+  // stängda porten – annars väntar avslutningen ut tidsgränsen och ger exit 1.
+  const verifying = await startServer({ label: 'shutdown-login-verify', env: { LOGIN_DELAY_SCALE: '0.5' } });
+  const verifyingAccount = await verifying.register({ password: 'Password12345' });
+  check('kontot för verifieringsprovet skapades', verifyingAccount.result.status === 201,
+    verifyingAccount.result.text);
+  for (let index = 0; index < 4; index += 1) {
+    await verifying.client().post('/api/auth/login', {
+      email: verifyingAccount.payload.email, password: 'FelLosenord12345',
+    });
+  }
+  const verifyLogin = verifying.client().post('/api/auth/login', {
+    email: verifyingAccount.payload.email, password: 'FelLosenord12345',
+  });
+  await sleep(60);
+  const verifyStart = Date.now();
+  verifying.sendSignal('SIGTERM');
+  const verifyResponse = await withTimeout(verifyLogin, 5000, 'verifieringssvar');
+  check('en verifiering som pågår vid SIGTERM svarar 401', verifyResponse.status === 401,
+    String(verifyResponse.status));
+  check('ingen väntan startar efter avstängningen', Date.now() - verifyStart < 3000,
+    `${Date.now() - verifyStart} ms`);
+  const verifyExit = await withTimeout(verifying.exited, 8000, 'verifierings-exit');
+  check('avstängning under pågående verifiering ger exit 0', verifyExit.code === 0,
+    JSON.stringify(verifyExit));
+  check('loggen visar avbruten fördröjning efter stängd port',
+    /Inloggningsfördröjning avbruten/.test(verifying.log()), verifying.log().slice(-500));
+  await verifying.stop();
+
   // ----------------------------------- integration: ny förfrågan under avslut
   const late = await startServer({ label: 'shutdown-late' });
   late.sendSignal('SIGTERM');

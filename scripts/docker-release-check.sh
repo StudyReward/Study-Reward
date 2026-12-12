@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# StudyReward – Docker-publiceringsprov (H3.7.09)
+# StudyReward – Docker-publiceringsprov (H3.7.09, H3.7.12)
 #
 # Det här skriptet är den körbara formen av docs/docker-runtime-test.md avsnitt
 # 10. Det bevisar Docker-checklistan på en maskin som har Docker: compose
-# config, build, health, runtime-gränser, tmpfs/cgroup, SIGTERM, backup och
-# restore med 300 MB databas + 600 MB uppladdningar, kontrollerad OOM och
-# kontrollerad ENOSPC.
+# config, build, health/readiness, runtime-gränser, tmpfs/cgroup, SIGTERM,
+# betalningsspärr (PAYMENTS_ENABLED=0), e-postberedskap, backup och restore med
+# 300 MB databas + 600 MB uppladdningar, kontrollerad OOM och kontrollerad
+# ENOSPC.
+#
+# H3.7.12: två prober med olika syfte prövas separat. Docker-healthchecken
+# använder /api/ready (databasfråga) och Caddy använder /api/health (liveness).
+# Ett prov som använder fel endpoint ska bli FAIL, inte PASS.
 #
 # Användning:
 #   scripts/docker-release-check.sh            # DRY-RUN: bara miljökontroll
@@ -227,6 +232,60 @@ version_ge() {
   return 0
 }
 
+# ------------------------------------------------------------- statisk kontroll
+
+# Kontrollerar repots filer utan Docker. Det här är det enda som kan köras på en
+# maskin utan Docker; resultatet är PASS/FAIL och miljön blir sedan BLOCKED.
+static_checks() {
+  section "statiska kontroller (utan Docker)"
+
+  if grep -q 'api/ready' "$ROOT/Dockerfile"; then
+    pass "Dockerfile-healthcheck" "använder /api/ready"
+  else
+    fail "Dockerfile-healthcheck" "Dockerfile använder inte /api/ready"
+  fi
+
+  if grep -q 'api/ready' "$ROOT/docker-compose.yml"; then
+    pass "compose-healthcheck" "använder /api/ready"
+  else
+    fail "compose-healthcheck" "docker-compose.yml använder inte /api/ready"
+  fi
+
+  if grep -q 'health_uri /api/health' "$ROOT/deploy/Caddyfile" \
+      && ! grep -q 'health_uri /api/ready' "$ROOT/deploy/Caddyfile"; then
+    pass "Caddy-liveness" "health_uri /api/health"
+  else
+    fail "Caddy-liveness" "deploy/Caddyfile använder inte health_uri /api/health"
+  fi
+
+  if grep -q "'/api/ready'" "$ROOT/server/index.mjs" \
+      && grep -q "checks: { database: 'ok' }" "$ROOT/server/index.mjs"; then
+    pass "readiness-rutt" "/api/ready frågar databasen"
+  else
+    fail "readiness-rutt" "/api/ready saknas eller frågar inte databasen"
+  fi
+
+  if grep -q 'PAYMENTS_DISABLED' "$ROOT/server/index.mjs" \
+      && grep -q 'async checkout(ctx)' "$ROOT/server/index.mjs"; then
+    pass "betalningsspärr i koden" "checkout kontrollerar PAYMENTS_ENABLED"
+  else
+    fail "betalningsspärr i koden" "PAYMENTS_DISABLED hittades inte"
+  fi
+
+  if grep -q "'/api/auth/verify/resend'" "$ROOT/server/index.mjs"; then
+    pass "om-sändning av verifiering" "rutt finns"
+  else
+    fail "om-sändning av verifiering" "rutt saknas"
+  fi
+
+  if grep -q 'RESEND_API_KEY' "$ROOT/server/index.mjs" \
+      && grep -q 'REQUIRE_EMAIL_VERIFICATION' "$ROOT/server/index.mjs"; then
+    pass "produktionskrav på e-post" "RESEND_API_KEY och MAIL_FROM krävs"
+  else
+    fail "produktionskrav på e-post" "startkontrollen saknas"
+  fi
+}
+
 # --------------------------------------------------------------- miljökontroll
 
 # Fail-closed förkontroll. Returnerar 0 när miljön kan köra provet, annars
@@ -347,7 +406,10 @@ Steg 1  compose config          exit 0; read_only=true, cap_drop=ALL,
                                 tmpfs 1280 MiB; inga hemligheter i utdata
 Steg 2  image-build             exit 0; node -v = 24.x; ingen /app/data,
                                 ingen .env i imagen
-Steg 3  start + health          healthy inom 60 s; GET /api/health = 200
+Steg 3  start + health          healthy inom 60 s; healthcheck pekar på
+                                /api/ready; GET /api/ready = 200 med
+                                checks.database=ok; GET /api/health = 200 utan
+                                databasfråga (liveness för Caddy)
 Steg 4  runtime via inspect     ReadonlyRootfs=true, CapDrop=[ALL],
                                 SecurityOpt=[no-new-privileges:true],
                                 User=1000:1000, Memory=1 GiB, PidsLimit=256
@@ -367,7 +429,12 @@ Steg 14 OOM                     engångscontainer med 256m dödas (exit 137,
                                 OOMKilled=true); appen fortsätter svara 200
 Steg 15 ENOSPC                  tmpfs 16 MiB stoppar både backup och restore med
                                 FEL/exit != 0; datakatalogens hash oförändrad
-Steg 16 städning                compose down -v, tillfälliga kataloger borta
+Steg 16 betalningsspärr         PAYMENTS_ENABLED=0: checkout 503
+                                PAYMENTS_DISABLED, webhook 503 innan
+                                signaturen, premium ej aktivt
+Steg 17 e-postberedskap         om-sändning 429 efter 3 försök per adress;
+                                produktion utan RESEND_API_KEY startar inte
+Steg 18 städning                compose down -v, tillfälliga kataloger borta
 
 Förväntade felkoder i stegen:
   compose config/build/up        exit 0 annars FAIL
@@ -412,6 +479,9 @@ prepare_workspace() {
   grep -q -- "- ${ENV_FILE}" "$COMPOSE" \
     || die_usage "env_file kunde inte skrivas om i compose-kopian"
 
+  # PAYMENTS_ENABLED=0 är en del av provet: checkout och webhook ska svara 503
+  # oavsett om en Stripe-hemlighet ligger kvar. Den syntetiska hemligheten gör
+  # att ett 503 från betalningsspärren kan skiljas från ett 400 på signaturen.
   cat >"$ENV_FILE" <<EOF
 # Syntetiska testvärden. Inga riktiga nycklar, ingen riktig e-post.
 NODE_ENV=development
@@ -420,6 +490,9 @@ COOKIE_SECURE=0
 COOKIE_SAMESITE=lax
 RATE_LIMIT_STORE=sqlite
 TRUST_PROXY=0
+PAYMENTS_ENABLED=0
+STRIPE_WEBHOOK_SECRET=whsec_sr_check_dummy
+LOGIN_DELAY_SCALE=0
 EOF
   chmod 600 "$ENV_FILE"
 
@@ -431,6 +504,16 @@ services:
     ports: !override
       - "127.0.0.1:${PORT}:8080"
 EOF
+
+  # Sista skyddsräcket: allt provet skriver eller tar bort måste ligga under
+  # den egna arbetskatalogen. Ett fel här avbryter innan Docker startas.
+  local owned
+  for owned in "$DATA_DIR" "$BACKUP_DIR" "$COMPOSE" "$OVERRIDE" "$ENV_FILE"; do
+    case "$owned" in
+      "$WORK"/*) ;;
+      *) die_usage "provet pekar utanför arbetskatalogen: $owned" ;;
+    esac
+  done
 
   log "arbetskatalog: $WORK"
   log "testdata:      $DATA_DIR"
@@ -468,6 +551,23 @@ step_config() {
   expect_grep "tmpfs 1280 MiB" 'size=1342177280' "$out"
   expect_grep "stop_grace_period" 'stop_grace_period: ?30s' "$out"
   expect_grep "loopback-port" '127\.0\.0\.1:' "$out"
+  # H3.7.12: healthchecken måste fråga readiness, inte liveness. Ett gammalt
+  # värde (/api/health) gör att `docker ps` står healthy trots en trasig databas.
+  expect_grep "healthcheck använder /api/ready" 'api/ready' "$out"
+  if grep -q 'api/health' "$out"; then
+    fail "healthcheck använder inte /api/health" "config innehåller fortfarande api/health"
+  else
+    pass "healthcheck använder inte /api/health" "endast /api/ready i config"
+  fi
+
+  # Caddy ska använda liveness. Readiness där skulle ta bort en frisk app från
+  # trafiken vid en kortvarig databaslåsning.
+  if grep -q 'health_uri /api/health' "$ROOT/deploy/Caddyfile" \
+      && ! grep -q 'health_uri /api/ready' "$ROOT/deploy/Caddyfile"; then
+    pass "Caddy använder liveness" "health_uri /api/health"
+  else
+    fail "Caddy använder liveness" "deploy/Caddyfile använder inte health_uri /api/health"
+  fi
 
   if grep -qiE 'api_key|secret|password|token=' "$out"; then
     fail "inga hemligheter i config" "config innehåller ett hemlighetsliknande värde"
@@ -553,6 +653,31 @@ step_start() {
     pass "GET /api/health" "$(printf '%s' "$body" | head -c 120)"
   else
     fail "GET /api/health" "curl misslyckades (exit $code)"
+  fi
+  # Liveness ska inte köra en databasfråga.
+  if printf '%s' "$body" | grep -q '"checks"'; then
+    fail "liveness utan databasfråga" "/api/health innehöll checks"
+  else
+    pass "liveness utan databasfråga" "svaret har inget checks-fält"
+  fi
+
+  # H3.7.12: readiness ska köra en riktig SQLite-fråga.
+  local ready ready_code
+  ready="$(curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/api/ready" 2>/dev/null)"
+  ready_code=$?
+  if [ "$ready_code" -eq 0 ] && printf '%s' "$ready" | grep -q '"database":"ok"'; then
+    pass "GET /api/ready" "$(printf '%s' "$ready" | head -c 120)"
+  else
+    fail "GET /api/ready" "exit $ready_code: $(printf '%s' "$ready" | head -c 120)"
+  fi
+
+  # Healthchecken i den körande containern, inte bara compose-filen.
+  local health_test
+  health_test="$(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$APP_CONTAINER" 2>/dev/null)"
+  if printf '%s' "$health_test" | grep -q 'api/ready'; then
+    pass "healthcheck i containern" "använder /api/ready"
+  else
+    fail "healthcheck i containern" "använder inte /api/ready: ${health_test:-tomt}"
   fi
 
   local inspect
@@ -694,6 +819,109 @@ step_persistence() {
   fi
 }
 
+step_payments_disabled() {
+  section "steg 16: betalningsspärr (PAYMENTS_ENABLED=0)"
+
+  local overview
+  overview="$(curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/api/premium/overview" 2>/dev/null)"
+  if printf '%s' "$overview" | grep -q '"paymentsEnabled":false'; then
+    pass "paymentsEnabled=false" "den publika prislistan säger att betalningar är av"
+  else
+    fail "paymentsEnabled=false" "svaret saknar paymentsEnabled=false: $(printf '%s' "$overview" | head -c 160)"
+  fi
+
+  local email cookie="$WORK/pay-cookie.txt" code
+  email="sr-pay-$(date +%s)-$$@example.test"
+  code="$(curl -sS --max-time 10 -o "$WORK/pay-register.json" -w '%{http_code}' \
+    -c "$cookie" -H 'Content-Type: application/json' -H 'X-Requested-With: studyreward' \
+    -d "{\"email\":\"$email\",\"password\":\"TestLosenord12345\",\"name\":\"Betalprov\"}" \
+    "http://127.0.0.1:${PORT}/api/auth/register" 2>/dev/null)"
+  if [ "$code" = "201" ]; then
+    pass "konto för betalprov" "201"
+  else
+    fail "konto för betalprov" "HTTP $code"
+  fi
+
+  local checkout_code
+  checkout_code="$(curl -sS --max-time 10 -o "$WORK/checkout.json" -w '%{http_code}' \
+    -b "$cookie" -H 'Content-Type: application/json' -H 'X-Requested-With: studyreward' \
+    -d '{"planId":"1m","method":"invoice"}' \
+    "http://127.0.0.1:${PORT}/api/subscription/checkout" 2>/dev/null)"
+  if [ "$checkout_code" = "503" ] && grep -q 'PAYMENTS_DISABLED' "$WORK/checkout.json"; then
+    pass "checkout 503" "PAYMENTS_DISABLED före plan och order"
+  else
+    fail "checkout 503" "HTTP $checkout_code: $(head -c 200 "$WORK/checkout.json" 2>/dev/null | tr '\n' ' ')"
+  fi
+
+  # Webhook-hemligheten är satt i testmiljön. Svaret ska ändå vara 503 från
+  # spärren – inte 400 på signaturen. Det bevisar att kontrollen ligger först.
+  local webhook_code
+  webhook_code="$(curl -sS --max-time 10 -o "$WORK/webhook.json" -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H 'stripe-signature: t=1,v1=00' \
+    -d '{"id":"evt_sr_check","type":"checkout.session.completed","data":{"object":{}}}' \
+    "http://127.0.0.1:${PORT}/api/webhooks/stripe" 2>/dev/null)"
+  if [ "$webhook_code" = "503" ] && grep -q 'PAYMENTS_DISABLED' "$WORK/webhook.json"; then
+    pass "webhook 503" "spärren ligger före signaturen"
+  else
+    fail "webhook 503" "HTTP $webhook_code: $(head -c 200 "$WORK/webhook.json" 2>/dev/null | tr '\n' ' ')"
+  fi
+
+  local subscription
+  subscription="$(curl -fsS --max-time 5 -b "$cookie" "http://127.0.0.1:${PORT}/api/subscription" 2>/dev/null)"
+  if printf '%s' "$subscription" | grep -q '"premium":false' \
+      && printf '%s' "$subscription" | grep -q '"invoice":null'; then
+    pass "ingen premium och ingen faktura" "premium=false, invoice=null"
+  else
+    fail "ingen premium och ingen faktura" "$(printf '%s' "$subscription" | head -c 200)"
+  fi
+}
+
+step_email_readiness() {
+  section "steg 17: e-postberedskap"
+
+  # 3 per adress och 15 minuter. Det fjärde försöket ska spärras.
+  local email body code blocked=""
+  email="sr-resend-$(date +%s)-$$@example.test"
+  local i
+  for i in 1 2 3 4; do
+    code="$(curl -sS --max-time 10 -o "$WORK/resend-$i.json" -w '%{http_code}' \
+      -H 'Content-Type: application/json' -H 'X-Requested-With: studyreward' \
+      -d "{\"email\":\"$email\"}" \
+      "http://127.0.0.1:${PORT}/api/auth/verify/resend" 2>/dev/null)"
+    if [ "$code" = "429" ]; then blocked="$i"; break; fi
+  done
+  if [ -n "$blocked" ]; then
+    pass "om-sändning spärras" "försök $blocked gav 429"
+  else
+    fail "om-sändning spärras" "fyra försök gav ingen 429 (sista HTTP $code)"
+  fi
+
+  # Adressen får inte hamna i appens logg.
+  if docker logs "$APP_CONTAINER" 2>&1 | grep -qF "$email"; then
+    fail "adressen loggas inte" "loggen innehåller testadressen"
+  else
+    pass "adressen loggas inte" "ingen träff i containerloggen"
+  fi
+
+  # Produktion utan Resend-inställningar måste vägra starta. Containern får
+  # bara en tmpfs som datakatalog och inget nätverk.
+  timeout 60 docker run --rm --read-only --network none --user 1000:1000 \
+    --tmpfs /var/lib/studyreward:rw,size=64m \
+    -e NODE_ENV=production \
+    -e APP_ORIGIN=https://example.test \
+    -e COOKIE_SECURE=1 \
+    -e REQUIRE_EMAIL_VERIFICATION=1 \
+    -e RATE_LIMIT_STORE=sqlite \
+    "$IMAGE" node server/index.mjs \
+    >"$WORK/prod-mail.log" 2>&1
+  local prod_code=$?
+  if [ "$prod_code" -ne 0 ] && grep -q 'RESEND_API_KEY' "$WORK/prod-mail.log"; then
+    pass "produktion kräver Resend" "exit $prod_code och besked om RESEND_API_KEY"
+  else
+    fail "produktion kräver Resend" "exit $prod_code: $(tail -2 "$WORK/prod-mail.log" | tr '\n' ' ')"
+  fi
+}
+
 step_sigterm() {
   section "steg 7: SIGTERM och kontrollerad avslutning"
   local start end
@@ -785,6 +1013,14 @@ step_backup() {
   grep -q 'datakatalogen är skrivskyddad' "$WORK/backup.log" \
     && pass "skrivskyddad datakatalog" "loggrad finns" \
     || blocked "skrivskyddad datakatalog" "loggraden saknas"
+
+  # Bind-monteringen :ro ska neka skrivning, inte bara rapporteras i loggen.
+  if compose --profile ops run --rm --no-deps backup \
+      sh -c 'touch /var/lib/studyreward/sr-ska-faila' >/dev/null 2>&1; then
+    fail "datakatalogen är read-only i backupjobbet" "kunde skriva i /var/lib/studyreward"
+  else
+    pass "datakatalogen är read-only i backupjobbet" "skrivning nekades"
+  fi
 
   local newest
   newest="$(find "$BACKUP_DIR" -maxdepth 1 -type d -name 'clean-*' -printf '%f\n' 2>/dev/null | sort | tail -1)"
@@ -998,6 +1234,8 @@ run_all() {
   step_restore || true
   step_oom || true
   step_enospc || true
+  step_payments_disabled || true
+  step_email_readiness || true
 }
 
 summary() {
@@ -1054,6 +1292,13 @@ trap on_exit EXIT INT TERM
 log "StudyReward Docker-publiceringsprov"
 log "repo:   $ROOT"
 log "läge:   $([ "$RUN" -eq 1 ] && echo 'RUN (ändrar containrar och filer)' || echo 'DRY-RUN (bara kontroll)')"
+
+static_checks
+if [ "$FAIL_N" -gt 0 ]; then
+  summary
+  log "Ett statiskt prov blev FAIL. Rätta det innan Docker-provet körs."
+  exit "$EXIT_FAIL"
+fi
 
 if ! env_preflight; then
   print_plan

@@ -44,6 +44,34 @@ docker compose stop app     # grace period 30 s; zorla kesmeyin
 `restart: unless-stopped` sağlıksız container'ı otomatik yeniden başlatmaz;
 bu bilinçli bir karardır.
 
+## 1b. Kontrollerad avstängning (SIGTERM)
+
+Använd alltid `docker compose stop app` (30 s frist). Skicka aldrig en andra
+signal: den avslutar omedelbart med exit 1 och hoppar över WAL-checkpointen
+(`server/shutdown.mjs`). `docker kill` och `down -v` är förbjudna.
+
+Ordningen vid en kontrollerad avstängning:
+
+1. Nya auth-arbeten tas inte emot.
+2. Väntande login-fördröjningar avbryts (`cancelAll`); ingen timer håller kvar
+   processen.
+3. Redan accepterade requests får köra klart, även aktiva scrypt-arbeten.
+4. När kön är tömd avbryts scrypt-poster som fortfarande bara väntar.
+5. WAL checkpointas och processen avslutas med exit 0.
+
+Kontrollera resultatet:
+
+```bash
+docker inspect studyreward-app --format '{{.State.ExitCode}}'
+docker compose logs --since=10m app | grep -E 'vid avstängning|Avstängning klar'
+```
+
+Förväntat: `Scrypt-kö vid avstängning: aktiva=0, väntande=0`, samma nollrader
+för admission och body-budget, och `Avstängning klar.` med exit 0. Exit 1
+betyder att checkpoint, transaktion eller tömning rapporterade fel – läs loggen
+innan du startar igen. En avbruten väntan loggas som `cancelled`; det är normalt
+vid avstängning och inte ett fel.
+
 ## 2. Sağlık ve log
 
 ```bash
@@ -57,6 +85,112 @@ journalctl -u studyreward-backup -n 100 --no-pager
   (`free -m`, `docker stats --no-stream`) ve son deploy'a bakın.
 - Log satırlarında token, çerez veya e-posta **aramayın ve kopyalamayın**;
   gerekirse yalnız hata kodunu paylaşın.
+
+## 2b. Health och readiness
+
+Två endpoints med olika betydelse:
+
+| Endpoint | Fråga | Används av | Fel svarar |
+| --- | --- | --- | --- |
+| `GET /api/health` | Lever processen och event-loopen? Ingen DB-fråga. | Caddy (`health_uri`), extern probe | 200 så länge processen lever |
+| `GET /api/ready` | Kan SQLite läsa schemat? En `SELECT` mot `users`. | Docker-proben (30 s) | 503 `{ok:false,checks:{database:'error'}}` |
+
+Så tolkar du dem:
+
+- **Båda OK:** tjänsten är frisk.
+- **Health OK, readiness 503:** processen lever men databasen går inte att
+  läsa. Leta efter SQLite-lås, full disk eller en WAL som inte checkpointas.
+  Caddy fortsätter skicka trafik (avsiktligt); appen svarar kontrollerat fel.
+- **Health fel:** processen eller event-loopen svarar inte. Se CPU, RSS, OOM
+  och `docker inspect`. Caddy tar bort instansen från upstream.
+- **Båda fel:** behandla som S1-incident (`docs/incident-response.md`).
+
+Readiness-svaret namnger aldrig tabeller, sökvägar eller felmeddelanden. Fråga
+därför aldrig efter mer text i svaret; läs loggen i stället.
+
+## 2c. 429 och 503 – operatörsprocedur
+
+Båda är kontrollerade svar, inte krascher. `Retry-After` anger hur många
+sekunder klienten ska vänta.
+
+| Svar | Kod | Kommer från | Gör så här |
+| --- | --- | --- | --- |
+| 429 | `RATE_LIMITED` | Konto- eller IP-räknare | Kontrollera om många klienter delar en IP (proxy, NAT). Höj **inte** appens gränser. |
+| 503 | `SERVICE_BUSY` | Admission (18), body-budget (64) eller scrypt-kön (2+16) | Mät CPU/RSS. Kort burst är normalt; bestående takt är kapacitetsbrist eller attack. |
+| 503 | `PAYMENTS_DISABLED` | `PAYMENTS_ENABLED=0` | Förväntat vid lansering. Se 12b. |
+| 503 | `PAYMENTS_NOT_CONFIGURED` | Kortbetalning utan Stripe-nyckel | Förväntat när betalningar är på men Stripe saknas. |
+| 503 | readiness | Databasen kan inte läsas | Se 2b. |
+
+Procedur vid hög 429/503:
+
+1. Läs statuskoden och `Retry-After` i Caddys åtkomstlogg – inte i appens logg,
+   som bara skriver fel och livscykel.
+2. Kontrollera att klientadressen är riktig: `TRUST_PROXY=1` och
+   `TRUST_PROXY_HOPS` måste matcha topologin. Är de fel räknas alla klienter som
+   samma proxy-IP, och en angripare slår ut alla andras inloggning.
+3. Mät `nproc`, CPU, RSS och antal öppna filhandtag. Se `docs/monitoring.md`.
+4. Vid attack: blockera vid kanten (Cloudflare). Höj inte `AUTH_*`-gränserna och
+   sänk inte scrypt-kostnaden.
+5. Vid kapacitetsbrist: starta inte en andra app-instans mot samma SQLite-fil
+   som en lösning; se `docs/multi-instance-policy.md`.
+6. Skriv ned tid, frekvens, IP-nyckel (hashad) och åtgärd i incidentloggen.
+
+## 2d. Skol-NAT och IP-gränserna 50/200
+
+Alla enheter bakom en skolas NAT delar en publik IP och därmed samma räknare
+`login:ip:<hash>`.
+
+| Räknare | Gräns | Nollställs av | Fönster |
+| --- | --- | --- | --- |
+| `login:ip` (mjuk) | 50 misslyckade | En lyckad inloggning | 15 min |
+| `login:ip-hard` (hård) | 200 misslyckade | Endast tiden | 15 min |
+
+Konsekvenser:
+
+- Når den mjuka räknaren 50 får **alla** på samma IP 429 i upp till 15 minuter,
+  även med rätt lösenord: IP-kontrollen ligger före verifieringen. En lyckad
+  inloggning nollställer räknaren bara **innan** taket är nått.
+- Den hårda räknaren (200) nollställs aldrig av en lyckad inloggning och löper
+  alltid hela 15-minutersfönstret. Den är ett skydd mot maskinell gissning, inte
+  en normal gräns.
+- Bakom felaktig proxykonfiguration blir **alla** klienter en enda IP. Det är den
+  vanligaste orsaken till att en hel skola får 429 samtidigt. Kontrollera
+  `TRUST_PROXY_HOPS` först.
+
+Åtgärd: identifiera IP:n (hashen kan inte räknas tillbaka), verifiera
+proxykedjan och kontakta skolan. Höj inte den globala gränsen och lägg inte in
+en permanent IP-undantag utan skriftlig säkerhetsbedömning. Tillfällig
+edge-blockering används bara mot en faktisk attack.
+
+## 2e. När Resend inte fungerar
+
+Produktion kräver `REQUIRE_EMAIL_VERIFICATION=1` och därmed `RESEND_API_KEY` och
+`MAIL_FROM`; servern startar inte utan dem. Nya konton kan därför inte logga in
+förrän verifieringsmejlet har gått fram.
+
+Symtom och kontroll:
+
+- Registrering ger 201 men användaren får inget mejl.
+- Loggen visar ett fel utan e-postadress (adressen loggas aldrig).
+- Kontrollera i Resend-panelen: API-nyckelns status, domänens SPF, DKIM och
+  DMARC, samt att `MAIL_FROM` använder samma domän.
+- Kontrollera att `RESEND_API_BASE` inte är satt i produktion (den finns bara för
+  test).
+
+Procedur:
+
+1. **Sätt aldrig `REQUIRE_EMAIL_VERIFICATION=0` i produktion.** Servern vägrar
+   starta, och att kringgå kravet skulle lämna overifierade konton öppna.
+2. Rätta nyckeln eller domänen i Resend och starta om appen så att den nya
+   miljön läses.
+3. Låt användaren begära en ny verifieringslänk. Länken ligger i URL-fragmentet
+   och hamnar därför inte i åtkomstloggen.
+4. Redan verifierade konton kan logga in under tiden; gratisfunktionerna
+   påverkas inte.
+5. Skicka aldrig ett testmejl till en riktig användare från driftmiljön. Använd
+   sandbox och `docs/integrations-verification.md`.
+6. Om leveransen fortfarande failar: eskalera som S1 och skriv ned vilka konton
+   som väntar på verifiering (utan att kopiera adresser till loggen).
 
 ## 3. Yedek alma ve doğrulama
 
@@ -149,6 +283,34 @@ free -m
 - tmpfs kalıcı değildir; container durunca içeriği gider. Önemli dosya
   `/tmp`'ye yazılmaz.
 - RAM baskısında önce backup/restore job'larını durdurun, sonra app'i.
+
+### 6b. WAL- och diskväxt
+
+Databasen kör i WAL-läge. `-wal` och `-shm` är en del av databasen och får
+**aldrig** raderas medan appen kör.
+
+```bash
+stat -c '%n %s' /srv/studyreward-data/studyreward.db /srv/studyreward-data/studyreward.db-wal
+df -P /srv/studyreward-data /srv/studyreward-backups /tmp
+```
+
+| Mätning | Varning | Kritisk | Åtgärd |
+| --- | --- | --- | --- |
+| WAL-storlek | > 64 MiB | > 256 MiB | Kontrollera checkpoint, långa läsare och diskens svarstid |
+| Disk (data) | ≥ 80 % | ≥ 90 % | Friköp utrymme; stoppa uppladdningar först |
+| Disk (backup) | ≥ 80 % | ≥ 90 % | Minska `KEEP`; radera aldrig den nyaste yedekten |
+
+- `wal_autocheckpoint = 256` sidor (cirka 1 MiB) och
+  `journal_size_limit = 16 MiB` är satta i koden. En WAL som växer obegränsat
+  betyder att checkpoint inte hinner eller att en läsare håller kvar en
+  ögonblicksbild.
+- En kontrollerad omstart checkpointar WAL. Gör det bara inom ett
+  underhållsfönster och alltid med `docker compose stop app`.
+- Vid full disk: stoppa uppladdningar och backupjobb, frigör utrymme, och starta
+  sedan om appen. En halvskriven databas återställs från en verifierad yedek –
+  aldrig genom att handredigera `-wal`.
+- Uppladdningar: 15 MiB per fil, 100 filer och 200 MiB per konto. Mät
+  `du -sh /srv/studyreward-data/uploads` före en stor lansering.
 
 ## 7. Docker OOM ve ENOSPC
 
@@ -311,6 +473,88 @@ Kurallar:
 - Manuel "ödendi" işaretleme yalnız kanıt (banka dekontu) varsa ve admin
   tarafından yapılır; audit kaydı oluşur.
 
+## 12b. PAYMENTS_ENABLED=0 vid lansering (obligatoriskt)
+
+För webblanseringen 16 december 2026 är **`PAYMENTS_ENABLED=0` obligatoriskt** i
+`/etc/studyreward/env`. Värdet måste sättas uttryckligen:
+
+- **Tomt värde betyder påslaget.** Fakturaflödet är en riktig funktion och slås
+  därför inte av av misstag.
+- **Okänt värde** (t.ex. en felstavning) behandlas som avstängt och skriver
+  varningen `PAYMENTS_ENABLED har ett okänt värde` i loggen. Det är
+  fail-closed, men rätta värdet så att avsikten syns.
+
+Vad som stängs av:
+
+- `POST /api/subscription/checkout` svarar `503 PAYMENTS_DISABLED` **före**
+  planval, orderrad och Stripe-anrop. Ingen order och ingen faktura skapas.
+- Stripe-webhooken svarar `503 PAYMENTS_DISABLED`; inga betalningshändelser
+  behandlas.
+- `invoice` är `null` i prenumerationssvaret och Premium-knapparna visas inte.
+- Gratisfunktionerna (quiz, poäng, AI inom gratiskvoten, marketplace) påverkas
+  inte.
+
+Sätt värdet, verifiera och starta om:
+
+```bash
+grep -n '^PAYMENTS_ENABLED=' /etc/studyreward/env   # måste visa 0
+cd /opt/studyreward && docker compose up -d app
+docker compose logs --since=5m app | grep -i 'PAYMENTS_ENABLED' || echo 'ingen varning: värdet känns igen'
+```
+
+## 12c. Verifiera betalningsspärrarna efter deploy
+
+Kör kontrollerna mot den riktiga domänen. De skapar ingen betalning.
+
+1. **Planlistan:** `GET /api/plans` ska ha `paymentsEnabled: false` och
+   `invoice: null`.
+2. **Checkout utan session:** `POST /api/subscription/checkout` svarar 401
+   `UNAUTHORIZED` (kontrollen av inloggning kommer först).
+3. **Checkout med ett testkonto:** svaret ska vara `503 PAYMENTS_DISABLED`.
+   Antalet rader i `payment_orders` får inte öka:
+
+   ```bash
+docker compose exec app node -e "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync('/var/lib/studyreward/studyreward.db');console.log(d.prepare('SELECT COUNT(*) AS n FROM payment_orders').get().n)"
+   ```
+
+4. **Webhook:** ett POST till `/api/stripe/webhook` utan giltig signatur ska inte
+   skapa någon händelse. Med spärren på svarar den `503 PAYMENTS_DISABLED` före
+   signaturkontrollen; skicka aldrig en riktig Stripe-händelse.
+5. **Loggen:** ingen `PAYMENTS_ENABLED har ett okänt värde`.
+6. **Regression:** `tests/security/release-gates.test.mjs` prövar 503, att ingen
+   order skapas, att okänt värde stänger av och att gratisfunktionerna fungerar.
+
+Markera aldrig spärren som verifierad utan steg 1–3 mot den riktiga miljön. Ett
+grönt enhetstest är inte samma sak som en verifierad deploy.
+
+## 12d. Stänga registreringen tillfälligt (nödläge)
+
+Det finns **ingen** inbyggd miljövariabel som stänger registreringen. Det är
+avsiktligt: registrering är en kärnfunktion och ska inte kunna slås av av en
+felstavad variabel. Använd i den här ordningen, med skriftligt godkännande:
+
+1. **Kanten (rekommenderas):** en Cloudflare-regel som blockerar eller utmanar
+   `POST /api/auth/register`. Se `deploy/cloudflare-rate-limits.example.json`
+   och `docs/edge-rate-limiting.md`. Inloggning och befintliga konton påverkas
+   inte.
+2. **Caddy (tillfällig nödåtgärd):** lägg före `reverse_proxy` i site-blocket:
+
+   ```caddy
+   @register path /api/auth/register
+   respond @register 503
+   ```
+
+   Kör `caddy validate --config /etc/caddy/Caddyfile` och sedan
+   `systemctl reload caddy`. Syntaxen är inte prövad i den här miljön (ingen
+   `caddy`-binär); verifiera i staging först. Ta bort regeln när nödläget är
+   över.
+3. **Gör inte** `REQUIRE_EMAIL_VERIFICATION=0`: servern vägrar starta i
+   produktion, och overifierade konton skulle öppnas.
+
+Registrera beslutet i incidentloggen: tid, orsak, vem som godkände och när
+regeln togs bort. Övervaka 429/503 under tiden så att åtgärden inte slår mot
+inloggning.
+
 ## 13. Olay kaydı şablonu
 
 ```
@@ -331,5 +575,6 @@ Onaylayan:
 - `docs/backup-restore-drill.md` — tatbikat.
 - `docs/monitoring.md` — alarmlar.
 - `docs/integrations-verification.md` — Stripe/Resend/Svix sözleşmesi.
-- `docs/security-review-h3704.md` — bu turun bağımsız incelemesi.
+- `docs/security-review-h3704.md` — tidigare oberoende granskning.
+- `docs/security-review-h3714.md` — den här omgångens oberoende granskning.
 - `scripts/prune-history.mjs` — retention (önce kuru çalıştırma).

@@ -17,6 +17,7 @@ import {
   rehashAfterLogin, createUser, EmailTakenError, resetPasswordWithToken,
   createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified, verifyEmailWithToken,
   sessionTokenHash, scryptQueueStats, scryptQueueDiagnostics, cleanupExpiredAuthTokens,
+  cancelScryptWaiters,
 } from './auth.mjs';
 import { authAdmission } from './auth-admission.mjs'
 import { authBodyBudget } from './auth-body-budget.mjs'
@@ -27,6 +28,10 @@ import { checkAiIpQuota } from './ai-ip-quota.mjs';
 import { httpTimeoutsFromEnv } from './http-timeouts.mjs';
 import { createShutdownController, installShutdownHandlers, shutdownTimeoutMs } from './shutdown.mjs';
 import { attempt, checkLimit, recordFailure, resetLimit, clientIp, clientIpKey, rateLimitStoreMode, MAX_TRUST_PROXY_HOPS } from './rate-limit.mjs';
+import {
+  createLoginDelayGate, loginDelayScale, loginFailureDelayMs,
+} from './login-delay.mjs';
+import { createRawBodyReader } from './raw-body.mjs';
 import { sendMail, mailConfigured } from './mailer.mjs';
 import {
   POINTS, DAILY_CAPS, LEVELS, award, balance, history, levelProgress, isoWeekKey,
@@ -373,6 +378,10 @@ class HttpError extends Error {
 }
 
 const json = (res, status, data, headers = {}) => {
+  // H3.7.13: efter en tvingad avstängning (closeAllConnections) kan en handler
+  // som redan arbetat klart försöka svara på en förstörd socket. Svaret ska då
+  // hoppas över i stället för att ge "write after end" i loggen.
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -469,44 +478,11 @@ const WEBHOOK_BODY_TIMEOUT_MS = (() => {
   return Math.min(60_000, Math.max(100, Math.trunc(value)));
 })();
 
-const readRawBody = (req, limit, timeoutMs = 0) => new Promise((resolve, reject) => {
-  let size = 0;
-  let settled = false;
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let timer = null;
-  const chunks = [];
-  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
-  const fail = (error) => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-    reject(error);
-  };
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      req.pause();
-      fail(new HttpError(408, 'REQUEST_TIMEOUT', 'Förfrågan tog för lång tid.'));
-    }, timeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
-  }
-  req.on('data', (chunk) => {
-    if (settled) return;
-    size += chunk.length;
-    if (size > limit) {
-      req.pause();
-      fail(new HttpError(413, 'TOO_LARGE', 'Förfrågan är för stor.'));
-      return;
-    }
-    chunks.push(chunk);
-  });
-  req.on('end', () => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-    resolve(Buffer.concat(chunks));
-  });
-  req.on('error', (error) => fail(error));
-});
+// H3.7.15 (M-1): läsaren ligger i server/raw-body.mjs, så att den kan prövas
+// direkt med en falsk request. Den har ett enda slut och städar sina lyssnare.
+const readRawBody = createRawBodyReader(
+  (status, code, message) => new HttpError(status, code, message),
+);
 
 const AUTH_BODY_TIMEOUT_MS = (() => {
   const value = Number(process.env.AUTH_BODY_TIMEOUT_MS ?? 10_000);
@@ -737,6 +713,20 @@ const emailKey = (email) => crypto.createHash('sha256').update(String(email).toL
 // admission-kontrollens minne. Den skrivs aldrig till logg eller databas, och
 // kända/okända adresser behandlas lika. Användar-id:n från en verifierad
 // session är redan betrodda och HMAC:as av samma skäl.
+// H3.7.12 (M-1): räknaren för misslyckade inloggningar per konto. Fönstret är
+// långt (24 timmar) eftersom det bara styr svarstiden, aldrig åtkomst. Taket är
+// högt och används aldrig för att spärra: den gamla hårda 15-minuterslåsningen
+// per e-postadress är borttagen, så en angripare kan inte låsa ute kontot.
+const LOGIN_FAILURE_KEY_LIMIT = 1_000;
+const LOGIN_FAILURE_WINDOW_MS = 24 * 60 * 60_000;
+// H3.7.12: en hård källgräns som aldrig nollställs av en lyckad inloggning. Utan
+// den kunde en angripare med ett eget giltigt konto nollställa IP-räknaren och
+// fortsätta gissa utan tak. Mjuk gräns (50) finns kvar för skol-NAT: en lyckad
+// inloggning nollställer den, medan den hårda gränsen (200) bara löper ut.
+const LOGIN_IP_HARD_LIMIT = 200;
+const LOGIN_IP_HARD_WINDOW_MS = 15 * 60_000;
+const loginDelayGate = createLoginDelayGate();
+const loginFailureKey = (email) => `login:fail:${emailKey(email)}`;
 const AUTH_ACCOUNT_SECRET = crypto.randomBytes(32);
 const admissionAccountKey = (value) => crypto.createHmac('sha256', AUTH_ACCOUNT_SECRET)
   .update(String(value)).digest('hex').slice(0, 32);
@@ -1814,29 +1804,70 @@ const handlers = {
     const normalized = String(email ?? '').trim().toLowerCase();
     const ip = clientIp(ctx.req);
     const accountKey = `login:email:${emailKey(normalized)}`;
+    const failureKey = loginFailureKey(normalized);
     // H3.6.98: räknaren använder en /64-grupperad nyckel, så ett IPv6-/64 inte
     // ger en ny kvot per adress och ::ffff:x räknas som x.
     const ipKey = `login:ip:${clientIpKey(ip)}`;
-    guardLocked(ctx, accountKey, 'För många inloggningsförsök för den här e-postadressen. Vänta {seconds} sekunder och försök igen.');
+    const ipHardKey = `login:ip-hard:${clientIpKey(ip)}`;
+    // H3.7.12 (M-1): ingen hård spärr per e-postadress. En angripare som skickar
+    // fem fel från en annan adress får inte längre stänga ute kontot. IP-gränsen
+    // finns kvar och är den som stoppar själva gissningstakten per klient.
     guardLocked(ctx, ipKey, 'För många inloggningsförsök just nu. Vänta {seconds} sekunder och försök igen.');
+    guardLocked(ctx, ipHardKey, 'För många inloggningsförsök just nu. Vänta {seconds} sekunder och försök igen.');
     const user = getUserByEmail(normalized);
     // Jämför alltid mot ett hash, även när kontot saknas, så att svarstiden
     // inte avslöjar vilka e-postadresser som finns. Verifieringen är asynkron så
     // att en inloggning inte blockerar event-loopen för alla andra förfrågningar.
     const rawPassword = String(password ?? '');
+    // H3.7.13: fördröjningen avbryts om klienten kopplar ner. Annars kunde en
+    // angripare öppna en väntan och stänga anslutningen, och timern (upp till
+    // 30 minuter) skulle ligga kvar och fylla de 32 vänteplatserna.
+    const delayAbort = new AbortController();
+    const abortDelay = () => delayAbort.abort();
+    ctx.res.on('close', abortDelay);
     const valid = await verifyPasswordOrDummyAsync(rawPassword, user?.password_hash ?? null);
     if (!user || !valid) {
-      recordFailure(accountKey, { limit: 5, windowMs: 15 * 60_000 });
+      // H3.7.13: scrypt-arbetet är klart. Intagsplatsen lämnas tillbaka innan
+      // väntan, annars höll fyra väntande fel på ett konto kontots fyra platser
+      // (och 18 väntande svar hela det globala intaget) i upp till 30 minuter.
+      // Då fick rätt lösenord 503 och M-1-inlåsningen var tillbaka.
+      ctx.releaseAdmission?.();
+      // Räknaren ökar alltid, även för en adress som inte finns, så att svaret
+      // inte kan användas för att räkna upp konton. Fördröjningen gäller bara
+      // det här misslyckade svaret – ett lyckat försök svarar direkt.
+      const failures = recordFailure(failureKey, {
+        limit: LOGIN_FAILURE_KEY_LIMIT,
+        windowMs: LOGIN_FAILURE_WINDOW_MS,
+      });
       recordFailure(ipKey, { limit: 50, windowMs: 15 * 60_000 });
+      recordFailure(ipHardKey, { limit: LOGIN_IP_HARD_LIMIT, windowMs: LOGIN_IP_HARD_WINDOW_MS });
+      const delayMs = loginFailureDelayMs(failures.count, { scale: loginDelayScale() });
+      try {
+        if (delayMs > 0) {
+          const outcome = await loginDelayGate.wait(delayMs, { signal: delayAbort.signal });
+          // Ingen adress och inget kontoanteckning i loggen. Bara att kön var
+          // full eller att väntan avbröts, så att en oväntad anstormning syns i
+          // drift.
+          if (outcome.skipped) console.warn('Inloggningsfördröjning: kön är full; svaret skickades direkt.');
+          else if (outcome.cancelled) console.log('Inloggningsfördröjning avbruten: klienten kopplade ner eller servern stängs.');
+        }
+      } finally {
+        ctx.res.off('close', abortDelay);
+      }
       throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
     }
+    ctx.res.off('close', abortDelay);
     if (emailVerificationRequired() && !isEmailVerified(user.id)) {
       throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
     }
     resetLimit(accountKey);
-    // H3.7.02: en lyckad inloggning nollställer även adressräknaren. Annars
-    // kunde 50 gamla fel bakom en skol-NAT låsa alla i 15 minuter trots rätt
-    // lösenord. Kontoräknaren är fortfarande den som stoppar kontogissning.
+    // H3.7.12: rätt lösenord nollställer även den kontoanknutna felräknaren, så
+    // att en tidigare ägare av enheten inte lämnar kvar en fördröjning.
+    resetLimit(failureKey);
+    // H3.7.02: en lyckad inloggning nollställer även den mjuka adressräknaren.
+    // Annars kunde 50 gamla fel bakom en skol-NAT låsa alla i 15 minuter trots
+    // rätt lösenord. Den hårda räknaren (200/15 min) nollställs aldrig här, så
+    // ett eget konto kan inte användas för att få en ny gissningskvot.
     resetLimit(ipKey);
     // Äldre hashar och hashar med svagare parametrar uppgraderas tyst vid
     // lyckad inloggning. Ett fel här får inte kosta användaren inloggningen.
@@ -1939,7 +1970,10 @@ const handlers = {
     }
     // En lyckad återställning ska inte lämna kvar en inloggningsspärr.
     const account = getUserById(result.userId);
-    if (account?.email) resetLimit(`login:email:${emailKey(account.email)}`);
+    if (account?.email) {
+      resetLimit(`login:email:${emailKey(account.email)}`);
+      resetLimit(loginFailureKey(account.email));
+    }
     return { body: { ok: true } };
   },
 
@@ -6397,6 +6431,9 @@ async function handleRequest(req, res) {
       await handleStripeWebhook(req, res);
     } catch (caught) {
       const error = asThrown(caught);
+      // H3.7.13: en klient som kopplar ner mitt i webhookkroppen är inget
+      // webhookfel. Den ska inte ge en falsk 500-rad i driftloggen.
+      if (error?.code === 'REQUEST_ABORTED') return;
       console.error('Stripe webhook:', error?.message || error);
       if (!res.headersSent) {
         json(res, 500, { error: { code: 'WEBHOOK_ERROR', message: 'Kunde inte hantera händelsen.' } });
@@ -6484,6 +6521,12 @@ async function handleRequest(req, res) {
     const ctx = {
       req, res, body, params: route.params, query: url.searchParams,
       user: auth?.user ?? null, token: auth?.token ?? sessionTokenFromCookies(parseCookies(req.headers.cookie || '')),
+      // H3.7.13: en handler som är klar med sitt dyra arbete kan lämna tillbaka
+      // sin intagsplats innan den väntar (t.ex. inloggningsfördröjningen). Utan
+      // det höll fyra väntande fel på ett konto kontots alla fyra platser i upp
+      // till 30 minuter, och rätt lösenord fick 503 – samma inlåsning som M-1
+      // tog bort. Anropet är idempotent; finally släpper alltid resten.
+      releaseAdmission: () => {},
     };
     if (!route.opts?.public && !ctx.user) throw new HttpError(401, 'UNAUTHENTICATED', 'Du måste vara inloggad.');
     // Elevidentiteten löses upp en gång per request, innan någon handler körs.
@@ -6505,6 +6548,12 @@ async function handleRequest(req, res) {
       : null;
     /** @type {null | (() => void)} */
     let releaseAdmission = null;
+    const releaseAdmissionOnce = () => {
+      if (!releaseAdmission) return;
+      releaseAdmission();
+      releaseAdmission = null;
+    };
+    ctx.releaseAdmission = releaseAdmissionOnce;
     try {
       if (admissionClass) releaseAdmission = authAdmission.acquire(clientIpKey(clientIp(req)), admissionClass, admissionAccount);
       const result = await route.handler(ctx);
@@ -6523,7 +6572,7 @@ async function handleRequest(req, res) {
       const payload = result && typeof result === 'object' && 'body' in result ? result.body : result;
       json(res, result?.status ?? 200, payload, responseCookies.length ? { 'Set-Cookie': responseCookies } : {});
     } finally {
-      if (releaseAdmission) releaseAdmission();
+      releaseAdmissionOnce();
     }
   } catch (caught) {
     const error = asThrown(caught);
@@ -6708,8 +6757,23 @@ const shutdown = createShutdownController({
     shuttingDown = true;
     for (const timer of backgroundTimers) clearInterval(timer);
     backgroundTimers.length = 0;
+    // H3.7.13: väntande inloggningsfördröjningar avbryts direkt, så att
+    // tömningen inte behöver vänta ut en 30-minuterstimer. Scrypt-kön rörs
+    // inte här: redan accepterade förfrågningar får köras klart inom
+    // tidsgränsen, och först efter tömningen avbryts eventuella rester (se
+    // drainExtra).
+    const cancelledDelays = loginDelayGate.cancelAll();
+    console.log(`Avstängning: avbröt ${cancelledDelays} väntande inloggningsfördröjningar.`);
   },
   drainExtra: async () => {
+    // HTTP-trafiken är tömd. En post som fortfarande väntar i scrypt-kön har
+    // ingen klient kvar att svara (förfrågan är klar eller anslutningen är
+    // stängd), så den avbryts nu i stället för att hålla en timer till
+    // processens slut. Normalt är kön redan tom.
+    const cancelledScrypt = cancelScryptWaiters();
+    if (cancelledScrypt) {
+      console.log(`Avstängning: avbröt ${cancelledScrypt} kvarvarande väntande scrypt-arbeten efter tömningen.`);
+    }
     // Ett avslutande bakgrundsjobb kan i sin tur starta ett nytt (t.ex. en
     // mutabakatsomgång som köar outboxen). Loopen tömmer tills inget återstår;
     // kontrollerns tidsgräns sätter ett hårt tak.

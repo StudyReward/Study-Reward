@@ -10,7 +10,8 @@ import crypto from 'node:crypto';
 
 import { check, summary, startServer } from '../support/server-harness.mjs';
 import {
-  createScryptQueue, ScryptQueueFullError, ScryptQueueTimeoutError, DEFAULT_SCRYPT_QUEUE,
+  createScryptQueue, ScryptQueueFullError, ScryptQueueTimeoutError, ScryptQueueCancelledError,
+  DEFAULT_SCRYPT_QUEUE,
 } from '../../server/scrypt-queue.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -157,7 +158,9 @@ try {
     JSON.stringify(measuredQueue.stats()));
   const admitted = [];
   for (let i = 0; i < 16; i += 1) {
-    admitted.push(measuredQueue.run(() => Promise.resolve(i)).then(() => 'ok', (error) => error.code));
+    // Hög prioritet: bara högprioriterade arbeten avvisas i förtid.
+    admitted.push(measuredQueue.run(() => Promise.resolve(i), { priority: 'high' })
+      .then(() => 'ok', (error) => error.code));
   }
   await sleep(20);
   const earlyDiagnostics = measuredQueue.diagnostics();
@@ -188,7 +191,7 @@ try {
   const noEstimateRuns = noEstimateGates.map((gate) => noEstimate.run(() => gate.promise));
   await sleep(10);
   const queued = [];
-  for (let i = 0; i < 8; i += 1) queued.push(noEstimate.run(() => Promise.resolve(i)));
+  for (let i = 0; i < 8; i += 1) queued.push(noEstimate.run(() => Promise.resolve(i), { priority: 'high' }));
   await sleep(10);
   check('utan mätvärde köas posterna som förut (ingen tidig avvisning)',
     noEstimate.stats().waiting === 8 && noEstimate.diagnostics().earlyRejections === 0,
@@ -277,7 +280,9 @@ try {
       doomed.stats().active === 2 && doomed.stats().waiting === 0, JSON.stringify(doomed.stats()));
     const outcomes = [];
     for (let index = 0; index < 12; index += 1) {
-      outcomes.push(doomed.run(async () => { clock += 100; return index; })
+      // Hög prioritet: väntetidsavbrottet gäller högprioriterade poster.
+      // Lågprioriterade får alltid sin fulla väntetid (H3.7.13).
+      outcomes.push(doomed.run(async () => { clock += 100; return index; }, { priority: 'high' })
         .then(() => 'ok', (error) => error.code));
     }
     await sleep(5);
@@ -304,6 +309,98 @@ try {
       clock - 1_000_000 < 5000, `${clock - 1_000_000} ms`);
   } finally {
     Date.now = realNowAfterRecovery;
+  }
+
+  // --------------------- enhet: prioritet, rättvisa och avbrott (H3.7.13)
+  // Högprioriterade arbeten (inloggning) får gå före lågprioriterade
+  // (registrering/återställning), men ett tak garanterar att de
+  // lågprioriterade inte svälts ut. Avbrott vid avstängning frigör alla
+  // väntande platser och rensar deras timers.
+  {
+    const priorityQueue = createScryptQueue({ maxActive: 1, maxWaiting: 8, waitTimeoutMs: 5000 });
+    const blocker = deferred();
+    const activeRun = priorityQueue.run(() => blocker.promise);
+    await sleep(10);
+    const order = [];
+    const lowRuns = [1, 2, 3].map((index) => priorityQueue.run(async () => {
+      order.push(`low${index}`);
+      await sleep(1);
+      return index;
+    }, { priority: 'low' }));
+    await sleep(10);
+    const highRun = priorityQueue.run(async () => {
+      order.push('high');
+      await sleep(1);
+    }, { priority: 'high' });
+    await sleep(10);
+    const queued = priorityQueue.diagnostics();
+    check('högprioriterat arbete köas före lågprioriterade',
+      queued.highWaiting === 1 && queued.lowWaiting === 3, JSON.stringify(queued));
+    blocker.resolve();
+    await Promise.all([activeRun, highRun, ...lowRuns]);
+    check('högprioriterat arbete körs före de köade lågprioriterade', order[0] === 'high', order.join(','));
+    check('prioritetskön töms utan att taken ändras',
+      priorityQueue.stats().active === 0 && priorityQueue.stats().waiting === 0
+      && priorityQueue.stats().maxActive === 1 && priorityQueue.stats().maxWaiting === 8,
+      JSON.stringify(priorityQueue.stats()));
+  }
+
+  {
+    // Taket maxConsecutiveHigh=2: efter två högprioriterade starter i rad
+    // släpps ett lågprioriterat arbete fram. Utan taket skulle en login-burst
+    // kunna skjuta upp registreringar obegränsat.
+    const fairQueue = createScryptQueue({
+      maxActive: 1, maxWaiting: 16, waitTimeoutMs: 5000, maxConsecutiveHigh: 2,
+    });
+    const gate = deferred();
+    const firstRun = fairQueue.run(() => gate.promise);
+    await sleep(10);
+    const order = [];
+    for (let index = 0; index < 4; index += 1) {
+      fairQueue.run(async () => { order.push(`low${index}`); }, { priority: 'low' });
+    }
+    for (let index = 0; index < 4; index += 1) {
+      fairQueue.run(async () => { order.push(`high${index}`); }, { priority: 'high' });
+    }
+    await sleep(10);
+    gate.resolve();
+    await firstRun;
+    await sleep(100);
+    const firstLow = order.findIndex((entry) => entry.startsWith('low'));
+    const thirdHigh = order.findIndex((entry) => entry === 'high2');
+    check('ett lågprioriterat arbete släpps fram efter taket för högprioriterade',
+      firstLow !== -1 && (thirdHigh === -1 || firstLow < thirdHigh), order.join(','));
+    check('rättvis kön slutför alla arbeten', order.length === 8, order.join(','));
+  }
+
+  {
+    // Avbrott: kön töms och varje väntande får ett kontrollerat SCRYPT_BUSY.
+    // Tidsgränsen är 60 s; om timern inte rensades skulle testet hänga.
+    const cancelQueue = createScryptQueue({ maxActive: 1, maxWaiting: 4, waitTimeoutMs: 60_000 });
+    const blocker = deferred();
+    const activeRun = cancelQueue.run(() => blocker.promise);
+    await sleep(10);
+    const waitingHigh = cancelQueue.run(async () => 'high');
+    const waitingLow = cancelQueue.run(async () => 'low', { priority: 'low' });
+    await sleep(10);
+    check('två väntande poster finns före avbrottet', cancelQueue.stats().waiting === 2,
+      JSON.stringify(cancelQueue.stats()));
+    const cancelled = cancelQueue.cancelWaiting();
+    check('avbrottet frigör alla väntande platser', cancelled === 2
+      && cancelQueue.stats().waiting === 0 && cancelQueue.stats().active === 1,
+      JSON.stringify(cancelQueue.stats()));
+    const outcomes = await Promise.allSettled([waitingHigh, waitingLow]);
+    check('avbrutna poster får SCRYPT_BUSY med Retry-After', outcomes.every((entry) => entry.status === 'rejected'
+      && entry.reason instanceof ScryptQueueCancelledError
+      && entry.reason.code === 'SCRYPT_BUSY' && entry.reason.retryAfter === 2),
+      outcomes.map((entry) => String(entry.reason?.name)).join(','));
+    check('avbrottet räknas i diagnostiken', cancelQueue.diagnostics().cancelledWaiters === 2,
+      JSON.stringify(cancelQueue.diagnostics()));
+    blocker.resolve();
+    await activeRun;
+    check('det aktiva arbetet avslutas normalt efter avbrottet',
+      cancelQueue.stats().active === 0 && (await cancelQueue.run(async () => 'efter')) === 'efter',
+      JSON.stringify(cancelQueue.stats()));
   }
 
   // ------------------------------------------------- integration: servern

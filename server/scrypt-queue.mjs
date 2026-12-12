@@ -22,10 +22,25 @@
 //
 // Uppskattningen är avsiktligt konservativ. Den kan bara leda till att färre
 // arbeten släpps in, aldrig till att fler släpps in än de hårda taken.
+//
+// H3.7.13 (köad rättvisa): kön är inte längre strikt FIFO. Ett arbete med hög
+// prioritet (inloggning och andra lösenordsverifieringar) får gå före arbeten
+// med låg prioritet (registrering och lösenordsåterställning) som redan väntar.
+// Därmed behöver en inloggning inte vänta på tolv köade registreringar, vilket
+// tidigare gav flera sekunders väntan och risk för 503. Ordningen inom samma
+// prioritet är fortfarande FIFO, och ett tak (`maxConsecutiveHigh`) garanterar
+// att lågprioriterade arbeten inte svälts ut: när ett lågprioriterat arbete
+// väntar får det varannan plats. Taken för aktiva och väntande arbeten är
+// oförändrade, så minnesanvändningen är densamma.
 export const DEFAULT_SCRYPT_QUEUE = Object.freeze({
   maxActive: 2,
   maxWaiting: 16,
   waitTimeoutMs: 5_000,
+  // Högst en högprioriterad start i rad när ett lågprioriterat arbete väntar:
+  // platserna delas varannan gång. Då kan en login-burst inte svälta ut
+  // registrering/återställning, och en registreringsburst kan inte fördröja
+  // login mer än ett arbete. Värdet påverkar bara ordningen, aldrig taken.
+  maxConsecutiveHigh: 1,
 });
 
 /** Startvärde för mätningen när kön används av den riktiga servern. */
@@ -50,6 +65,21 @@ export class ScryptQueueFullError extends Error {
   }
 }
 
+/**
+ * Kastas när kön avbryts, t.ex. när servern stängs. Väntande arbeten får
+ * samma kontrollerade 503-svar som en full kö; aktiva arbeten kan inte avbrytas
+ * (de kör redan i libuvs trådpool) och får avslutas inom avstängningens tak.
+ */
+export class ScryptQueueCancelledError extends Error {
+  constructor() {
+    super('Lösenordsberäkningarna avbröts eftersom servern stängs.');
+    this.name = 'ScryptQueueCancelledError';
+    this.code = 'SCRYPT_BUSY';
+    this.retryAfter = 2;
+    this.cancelled = true;
+  }
+}
+
 /** Kastas när en väntande post inte fick en plats inom tidsgränsen. */
 export class ScryptQueueTimeoutError extends Error {
   constructor() {
@@ -70,7 +100,8 @@ export class ScryptQueueTimeoutError extends Error {
  */
 /**
  * @param {{ maxActive?: number, maxWaiting?: number, waitTimeoutMs?: number,
- *   estimateInitialMs?: number|null, setTimer?: typeof setTimeout,
+ *   estimateInitialMs?: number|null, maxConsecutiveHigh?: number,
+ *   setTimer?: typeof setTimeout,
  *   clearTimer?: typeof clearTimeout }} [options]
  */
 export function createScryptQueue({
@@ -78,12 +109,14 @@ export function createScryptQueue({
   maxWaiting = DEFAULT_SCRYPT_QUEUE.maxWaiting,
   waitTimeoutMs = DEFAULT_SCRYPT_QUEUE.waitTimeoutMs,
   estimateInitialMs = null,
+  maxConsecutiveHigh = DEFAULT_SCRYPT_QUEUE.maxConsecutiveHigh,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 } = {}) {
   if (!Number.isInteger(maxActive) || maxActive < 1) throw new TypeError('maxActive måste vara ett positivt heltal.');
   if (!Number.isInteger(maxWaiting) || maxWaiting < 0) throw new TypeError('maxWaiting måste vara ett icke-negativt heltal.');
   if (!Number.isInteger(waitTimeoutMs) || waitTimeoutMs < 0) throw new TypeError('waitTimeoutMs måste vara ett icke-negativt heltal.');
+  if (!Number.isInteger(maxConsecutiveHigh) || maxConsecutiveHigh < 1) throw new TypeError('maxConsecutiveHigh måste vara ett positivt heltal.');
   if (estimateInitialMs !== null
     && (!Number.isFinite(estimateInitialMs) || estimateInitialMs <= 0)) {
     throw new TypeError('estimateInitialMs måste vara ett positivt tal eller null.');
@@ -96,6 +129,9 @@ export function createScryptQueue({
   let measuredMs = estimateInitialMs === null ? 0 : estimateInitialMs;
   let earlyRejections = 0;
   let timedOutWaiters = 0;
+  // H3.7.13: antal högprioriterade starter i rad och antal avbrutna väntande.
+  let highStreak = 0;
+  let cancelledWaiters = 0;
   // Långsammaste körtiden sedan kön senast var tom. Ett medelvärde kan bli
   // för optimistiskt när jobben i en full kö tar längre tid än en ensam
   // mätning; det här värdet används därför som golv i uppskattningen.
@@ -127,18 +163,25 @@ export function createScryptQueue({
    * jobb.
    */
   function perJobEstimateMs() {
-    return Math.max(measuredMs, slowestMs);
+    if (!measuredMs) return slowestMs;
+    // H3.7.13: ett enstaka extremt långsamt arbete fick tidigare styra hela
+    // uppskattningen så länge kön aldrig blev tom. Då avvisades helt normala
+    // registreringar i förtid. Det långsammaste värdet får därför bara höja
+    // uppskattningen med 50 % över medelvärdet.
+    return Math.max(measuredMs, Math.min(slowestMs, measuredMs * 1.5));
   }
 
   /**
    * Förväntad tid från det att en ny post läggs sist i kön till dess att den
    * är klar: körundor före den plus en egen körning.
    */
-  function projectedFinishMs() {
+  function projectedFinishMs(position = waiting.length) {
     const perJob = perJobEstimateMs();
     if (!perJob) return 0;
     // Posten själv ingår i den sista rundan, så ingen extra körtid adderas.
-    const rounds = Math.ceil((waiting.length + 1) / maxActive) * perJob;
+    // Positionen är platsen i kön: för ett högprioriterat arbete räknas bara de
+    // poster som faktiskt ligger före det, inte de lågprioriterade efter.
+    const rounds = Math.ceil((position + 1) / maxActive) * perJob;
     return Math.round(rounds * WAIT_SAFETY_FACTOR);
   }
 
@@ -162,7 +205,10 @@ export function createScryptQueue({
     const now = Date.now();
     for (let index = waiting.length - 1; index >= 0; index -= 1) {
       const waiter = waiting[index];
-      if (waiter.settled) continue;
+      // Lågprioriterade poster får alltid sin fulla väntetid. Uppskattningen
+      // kan vara pessimistisk efter en långsam period, och en registrering som
+      // annars hade hunnit klart ska inte avvisas på en gissning.
+      if (waiter.settled || waiter.priority !== 'high') continue;
       const elapsed = Math.max(0, now - waiter.enqueuedAt);
       const roundsLeft = Math.ceil((index + 1) / maxActive);
       const remaining = roundsLeft * perJob * WAIT_SAFETY_FACTOR;
@@ -174,14 +220,32 @@ export function createScryptQueue({
     }
   }
 
+  /**
+   * Platsen som ska släppas fram härnäst. Hög prioritet först, men efter
+   * `maxConsecutiveHigh` högprioriterade starter i rad släpps ett
+   * lågprioriterat arbete fram. Därmed kan varken en login-burst svälta ut
+   * registreringar eller en registreringsburst fördröja login i minuter.
+   */
+  function nextIndex() {
+    if (!waiting.length) return -1;
+    if (highStreak >= maxConsecutiveHigh) {
+      const low = waiting.findIndex((entry) => entry.priority !== 'high');
+      if (low !== -1) return low;
+    }
+    return 0;
+  }
+
   function release() {
     // Poster som bevisligen inte hinner klara sig får sitt 503 nu i stället
     // för efter hela tidsgränsen.
     expireDoomedWaiters();
     // En väntande post tar över platsen direkt: active är oförändrat.
     while (waiting.length) {
-      const next = waiting.shift();
-      if (next.settled) continue;
+      const index = nextIndex();
+      const [next] = waiting.splice(index, 1);
+      if (!next || next.settled) continue;
+      if (next.priority === 'high') highStreak += 1;
+      else highStreak = 0;
       settleWaiter(next);
       next.resolve?.();
       return;
@@ -189,21 +253,57 @@ export function createScryptQueue({
     active -= 1;
   }
 
-  async function run(task) {
+  /**
+   * Avbryter alla väntande arbeten. Används vid kontrollerad avstängning, så
+   * att inga Promise eller timers håller kvar arbete när databasen stängs.
+   * Aktiva arbeten rörs inte: de kör redan och får avslutas inom taket.
+   * Returnerar antalet avbrutna poster.
+   */
+  function cancelWaiting(reason = new ScryptQueueCancelledError()) {
+    let cancelled = 0;
+    for (const entry of waiting.splice(0)) {
+      if (entry.settled) continue;
+      settleWaiter(entry);
+      cancelled += 1;
+      cancelledWaiters += 1;
+      entry.reject?.(reason);
+    }
+    return cancelled;
+  }
+
+  // H3.7.13: standardprioriteten är 'low'. En ny anropare som glömmer att
+  // ange prioritet ska inte av misstag få inloggningsprioritet; verifieringar
+  // anger 'high' uttryckligen.
+  async function run(task, { priority = 'low' } = {}) {
     if (typeof task !== 'function') throw new TypeError('run kräver en funktion.');
+    const level = priority === 'high' ? 'high' : 'low';
     /** @type {{ settled: boolean, resolve: ((value?: unknown) => void)|null, reject: ((reason?: unknown) => void)|null, timer: ReturnType<typeof setTimeout>|null, enqueuedAt: number } | null} */
     let waiter = null;
     if (active >= maxActive) {
       if (waiting.length >= maxWaiting) throw new ScryptQueueFullError();
+      // Ett högprioriterat arbete går före alla lågprioriterade poster.
+      let insertAt = waiting.length;
+      if (level === 'high') {
+        // Högprioriterade poster ligger alltid först, så insättningspunkten är
+        // efter den sista högprioriterade posten.
+        insertAt = 0;
+        while (insertAt < waiting.length && waiting[insertAt].priority === 'high') insertAt += 1;
+      }
       // Tidig avvisning: hellre ett direkt 503 än fem sekunders väntan som
-      // slutar i samma 503. Bara när en uppskattning finns.
-      if (measuredMs && waitTimeoutMs > 0 && projectedFinishMs() > waitTimeoutMs) {
+      // slutar i samma 503. Bara när en uppskattning finns, och bara för
+      // högprioriterade arbeten. Ett lågprioriterat arbete (registrering,
+      // återställning) får alltid sin fulla väntetid: det är inte
+      // latenskritiskt, och en pessimistisk uppskattning ska inte kosta en
+      // registrering som hade hunnit klart. Taket i perJobEstimateMs håller
+      // uppskattningen rimlig.
+      if (level === 'high' && measuredMs && waitTimeoutMs > 0
+        && projectedFinishMs(insertAt) > waitTimeoutMs) {
         earlyRejections += 1;
         throw new ScryptQueueTimeoutError();
       }
-      /** @type {{ settled: boolean, resolve: ((value?: unknown) => void)|null, reject: ((reason?: unknown) => void)|null, timer: ReturnType<typeof setTimeout>|null, enqueuedAt: number }} */
+      /** @type {{ settled: boolean, resolve: ((value?: unknown) => void)|null, reject: ((reason?: unknown) => void)|null, timer: ReturnType<typeof setTimeout>|null, enqueuedAt: number, priority: string }} */
       const entry = {
-        settled: false, resolve: null, reject: null, timer: null, enqueuedAt: Date.now(),
+        settled: false, resolve: null, reject: null, timer: null, enqueuedAt: Date.now(), priority: level,
       };
       waiter = entry;
       const granted = new Promise((resolve, reject) => {
@@ -220,7 +320,7 @@ export function createScryptQueue({
           entry.reject?.(new ScryptQueueTimeoutError());
         }, waitTimeoutMs);
       }
-      waiting.push(entry);
+      waiting.splice(insertAt, 0, entry);
       await granted;
     } else {
       active += 1;
@@ -236,6 +336,7 @@ export function createScryptQueue({
 
   return {
     run,
+    cancelWaiting,
     stats: () => ({ active, waiting: waiting.length, maxActive, maxWaiting }),
     diagnostics: () => ({
       active,
@@ -248,6 +349,11 @@ export function createScryptQueue({
       earlyRejections,
       timedOutWaiters,
       waitTimeoutMs,
+      highWaiting: waiting.filter((entry) => entry.priority === 'high').length,
+      lowWaiting: waiting.filter((entry) => entry.priority !== 'high').length,
+      highStreak,
+      maxConsecutiveHigh,
+      cancelledWaiters,
     }),
   };
 }

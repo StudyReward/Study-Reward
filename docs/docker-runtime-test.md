@@ -176,11 +176,14 @@ for i in $(seq 1 60); do
 done
 echo "health=$status"
 docker compose -f docker-compose.yml -f /tmp/docker-compose.test.yml ps
+curl -fsS http://127.0.0.1:18080/api/ready
 curl -fsS http://127.0.0.1:18080/api/health
 ```
 
-Förväntat: `healthy` och JSON från `/api/health`. Loggen ska visa att servern
-lyssnar på `0.0.0.0:8080`:
+Förväntat: `healthy`, JSON från `/api/ready` med `checks.database: "ok"` och
+JSON från `/api/health` utan `checks` (liveness). Healthchecken i Dockerfile och
+compose frågar `/api/ready`; Caddy frågar `/api/health`. Loggen ska visa att
+servern lyssnar på `0.0.0.0:8080`:
 
 ```bash
 docker compose -f docker-compose.yml -f /tmp/docker-compose.test.yml logs --tail=30 app
@@ -259,6 +262,11 @@ docker compose -f docker-compose.yml -f /tmp/docker-compose.test.yml logs --tail
 
 Förväntat: `exit=0`, stopptiden är kortare än `stop_grace_period` (30 s) och
 loggen visar att kön tömdes och WAL checkpointades. Ingen `SIGKILL` (exit 137).
+H3.7.13: raden `Avstängning: avbröt N väntande inloggningsfördröjningar.` ska
+finnas. N får vara 0 i en tom testkörning; poängen är att ingen 30-minuters-
+timer håller kvar processen. Redan accepterade scrypt-arbeten får köras klart;
+först efter tömningen avbryts eventuella rester, med raden `Avstängning: avbröt
+M kvarvarande väntande scrypt-arbeten efter tömningen.`.
 
 ## 9. Backup och restore i containern
 
@@ -320,7 +328,7 @@ Kontrollera namnet innan du kör kommandot på en delad maskin.
 | `cap_drop: ALL` | PASS (statiskt) | båda tjänsterna |
 | `no-new-privileges` | PASS (statiskt) | båda tjänsterna |
 | Loopback-port | PASS (statiskt) | `127.0.0.1:8080:8080` |
-| Healthcheck `/api/health` | PASS (statiskt) | route är `public: true`; compose + Dockerfile |
+| Healthcheck `/api/ready` | PASS (statiskt) | route är `public: true`; compose + Dockerfile; Caddy använder `/api/health` (liveness) |
 | Persistent volym | PASS (statiskt) | bind mount för DATA_DIR och backups |
 | SIGTERM/exec-form | PASS (statiskt) | `CMD ["node", ...]`, `stop_grace_period: 30s` |
 | Inga hemligheter i imagen | PASS (statiskt) | `.dockerignore` `.env*`, `env_file` bara i compose |

@@ -82,6 +82,7 @@ function memoryAttempt(key, limit, windowMs) {
   entry.count += 1;
   return {
     blocked: entry.count > limit,
+    count: entry.count,
     remaining: Math.max(0, limit - entry.count),
     retryAfter: retryAfterOf(entry.resetAt, now),
   };
@@ -93,6 +94,7 @@ function memoryRecordFailure(key, limit, windowMs) {
   entry.count += 1;
   return {
     blocked: entry.count >= limit,
+    count: entry.count,
     remaining: Math.max(0, limit - entry.count),
     retryAfter: retryAfterOf(entry.resetAt, now),
   };
@@ -100,14 +102,15 @@ function memoryRecordFailure(key, limit, windowMs) {
 
 function memoryCheck(key) {
   const entry = buckets.get(key);
-  if (!entry) return { blocked: false, remaining: Infinity, retryAfter: 0 };
+  if (!entry) return { blocked: false, count: 0, remaining: Infinity, retryAfter: 0 };
   const now = Date.now();
   if (entry.resetAt <= now) {
     buckets.delete(key);
-    return { blocked: false, remaining: Infinity, retryAfter: 0 };
+    return { blocked: false, count: 0, remaining: Infinity, retryAfter: 0 };
   }
   return {
     blocked: entry.count >= entry.limit,
+    count: entry.count,
     remaining: Math.max(0, entry.limit - entry.count),
     retryAfter: retryAfterOf(entry.resetAt, now),
   };
@@ -148,17 +151,18 @@ function sqliteBump(key, limit, windowMs) {
 
 function sqliteCheck(key) {
   const row = db.prepare('SELECT count, limit_value, reset_at FROM rate_limits WHERE key = ?').get(key);
-  if (!row) return { blocked: false, remaining: Infinity, retryAfter: 0 };
+  if (!row) return { blocked: false, count: 0, remaining: Infinity, retryAfter: 0 };
   const now = Date.now();
   const resetAt = Number(row.reset_at) || 0;
   if (resetAt <= now) {
     db.prepare('DELETE FROM rate_limits WHERE key = ? AND reset_at <= ?').run(key, now);
-    return { blocked: false, remaining: Infinity, retryAfter: 0 };
+    return { blocked: false, count: 0, remaining: Infinity, retryAfter: 0 };
   }
   const count = Number(row.count) || 0;
   const limit = Number(row.limit_value) || 0;
   return {
     blocked: count >= limit,
+    count,
     remaining: Math.max(0, limit - count),
     retryAfter: retryAfterOf(resetAt, now),
   };
@@ -170,12 +174,13 @@ function sqliteCheck(key) {
  * Räknar ett försök. Tillåter `limit` försök per fönster; nästa blockeras.
  */
 export function attempt(key, { limit, windowMs }) {
-  if (rateLimitsDisabled()) return { blocked: false, remaining: limit, retryAfter: 0 };
+  if (rateLimitsDisabled()) return { blocked: false, count: 0, remaining: limit, retryAfter: 0 };
   if (activeStore() === 'sqlite') {
     try {
       const { count, limit: storedLimit, resetAt, now } = sqliteBump(key, limit, windowMs);
       return {
         blocked: count > storedLimit,
+        count,
         remaining: Math.max(0, storedLimit - count),
         retryAfter: retryAfterOf(resetAt, now),
       };
@@ -188,12 +193,13 @@ export function attempt(key, { limit, windowMs }) {
 
 /** Räknar ett misslyckat försök. `limit` misslyckanden blockerar nästa försök. */
 export function recordFailure(key, { limit, windowMs }) {
-  if (rateLimitsDisabled()) return { blocked: false, remaining: limit, retryAfter: 0 };
+  if (rateLimitsDisabled()) return { blocked: false, count: 0, remaining: limit, retryAfter: 0 };
   if (activeStore() === 'sqlite') {
     try {
       const { count, limit: storedLimit, resetAt, now } = sqliteBump(key, limit, windowMs);
       return {
         blocked: count >= storedLimit,
+        count,
         remaining: Math.max(0, storedLimit - count),
         retryAfter: retryAfterOf(resetAt, now),
       };
@@ -206,7 +212,7 @@ export function recordFailure(key, { limit, windowMs }) {
 
 /** Läser status utan att räkna upp. */
 export function checkLimit(key) {
-  if (rateLimitsDisabled()) return { blocked: false, remaining: Infinity, retryAfter: 0 };
+  if (rateLimitsDisabled()) return { blocked: false, count: 0, remaining: Infinity, retryAfter: 0 };
   if (activeStore() === 'sqlite') {
     try {
       return sqliteCheck(key);

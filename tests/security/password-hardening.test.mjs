@@ -340,11 +340,10 @@ try {
       handle.close();
     };
     // H3.6.98: samma interfolierade mätning över HTTP. De tre adresserna
-    // anropas i samma runda, så en lasttopp träffar alla tre. Kontot har ett
-    // försöksstak på fem misslyckade inloggningar per 15 minuter, så antalet
-    // rundor är fem – precis som förut – och en separat adress används för
-    // uppvärmning så att staket inte räknas ned i förtid. Varje nytt försök
-    // använder nya konton, eftersom staket annars redan är förbrukat.
+    // anropas i samma runda, så en lasttopp träffar alla tre. H3.7.12 (M-1)
+    // har ingen hård kontospärr längre, så alla fem rundorna får 401; bara
+    // svarstiden ökar. Testsviten kör med LOGIN_DELAY_SCALE=0, så mätningen
+    // påverkas inte av väntetiden. En separat adress används för uppvärmning.
     const measureHttpOnce = async () => {
       const httpCurrent = await server.register({ password: PASSWORD });
       const httpLegacy = await server.register({ password: PASSWORD });

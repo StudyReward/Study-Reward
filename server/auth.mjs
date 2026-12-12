@@ -135,6 +135,12 @@ const scryptQueue = createScryptQueue({
 export const scryptQueueStats = scryptQueue.stats;
 /** Diagnostik för avstängningsloggen: uppmätt körtid och tidiga avvisningar. */
 export const scryptQueueDiagnostics = scryptQueue.diagnostics;
+/**
+ * H3.7.13: avbryter alla väntande lösenordsberäkningar. Anropas vid
+ * kontrollerad avstängning, så att ingen väntande post kan hålla kvar arbete
+ * eller en timer när databasen stängs. Aktiva beräkningar får avslutas.
+ */
+export const cancelScryptWaiters = scryptQueue.cancelWaiting;
 
 /** True när parametrarna ryms i den konfigurerade maxmem-gränsen. */
 function scryptFits({ N, r }) {
@@ -187,12 +193,15 @@ export function hashPassword(password) {
   return `scrypt$${SCRYPT_TARGET.N}$${SCRYPT_TARGET.r}$${SCRYPT_TARGET.p}$${salt}$${scryptKey(password, salt, SCRYPT_TARGET)}`;
 }
 
-export async function hashPasswordAsync(password) {
+// H3.7.13: hashning för registrering och lösenordsåterställning är
+// lågprioriterad i kön, så att en burst av dem aldrig fördröjer en inloggning.
+// Den egna rehashningen efter en lyckad inloggning anger hög prioritet.
+export async function hashPasswordAsync(password, { priority = 'low' } = {}) {
   const salt = randomBytes(16).toString('hex');
   return scryptQueue.run(async () => {
     const key = await scryptKeyAsync(password, salt, SCRYPT_TARGET);
     return `scrypt$${SCRYPT_TARGET.N}$${SCRYPT_TARGET.r}$${SCRYPT_TARGET.p}$${salt}$${key}`;
-  });
+  }, { priority });
 }
 
 function sameHash(candidateHex, expectedHex) {
@@ -242,6 +251,8 @@ export async function verifyPasswordAsync(password, stored) {
   const parsed = parsePasswordHash(stored);
   // Ett okänt konto använder DUMMY_HASH, som redan har målkostnad.
   if (!parsed) return false;
+  // H3.7.13: inloggning och andra verifieringar har hög prioritet i kön, så en
+  // registrerings- eller återställningsburst kan inte fördröja dem.
   return scryptQueue.run(async () => {
     const started = process.hrtime.bigint();
     let valid = false;
@@ -259,7 +270,7 @@ export async function verifyPasswordAsync(password, stored) {
     const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
     if (elapsed < VERIFY_FLOOR_MS) await sleepMs(VERIFY_FLOOR_MS - elapsed);
     return valid;
-  });
+  }, { priority: 'high' });
 }
 
 // Ett hash att jämföra mot när kontot inte finns, så att svarstiden blir
@@ -315,7 +326,8 @@ export async function setPassword(userId, password) {
  * Returnerar 'updated' eller 'changed'.
  */
 export async function rehashPasswordIfUnchanged(userId, password, expectedHash) {
-  const next = await hashPasswordAsync(password);
+  // Hög prioritet: rehashningen sker inne i en pågående inloggning.
+  const next = await hashPasswordAsync(password, { priority: 'high' });
   const result = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
     .run(next, userId, expectedHash);
   return result.changes === 1 ? 'updated' : 'changed';

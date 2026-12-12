@@ -67,11 +67,34 @@ Räknarna ligger i SQLite-tabellen `rate_limits` (`RATE_LIMIT_STORE=sqlite`,
 standard), så de överlever omstart och delas av processer som använder samma
 databasfil. `RATE_LIMIT_DISABLED=1` fungerar bara utanför produktion.
 
+H3.7.12 (M-1): den hårda 15-minutersspärren per e-postadress är borta. Fyra fel
+på rad ger ingen fördröjning. Från och med det femte misslyckade försöket väntar
+**bara det misslyckade svaret** i 60 sekunder; åtta fel ger 5 minuter och tolv fel
+30 minuter. Ett lyckat försök svarar direkt och nollställer räknaren, så en
+angripare kan aldrig låsa ute den som kan sitt lösenord. Högst 32 svar väntar
+samtidigt; är kön full skickas 401 direkt. Väntan använder `setTimeout` och
+blockerar inte event-loopen. `LOGIN_DELAY_SCALE` läses bara utanför produktion.
+
+H3.7.13: en väntande inloggning lämnar tillbaka sin intagsplats innan väntan
+börjar. Fyra väntande fel på ett konto kan därför inte längre ge rätt lösenord
+`503`, och 18 väntande svar kan inte stänga hela intaget i 30 minuter. En klient
+som kopplar ner avbryter sin egen väntan, och vid kontrollerad avstängning
+avbryts alla väntande svar (`cancelAll`), så ingen timer håller kvar processen.
+Scrypt-kön ger verifieringar hög prioritet, men ett väntande registrerings-
+eller återställningsarbete får varannan plats, så ingen klass svälts ut.
+
+IP-kontrollen ligger **före** verifieringen. Når den mjuka räknaren 50 får
+därför alla klienter bakom samma IP 429 i upp till 15 minuter, även med rätt
+lösenord. En lyckad inloggning nollställer räknaren bara innan taket är nått.
+Den hårda räknaren (200) löper alltid hela fönstret. Det spelar stor roll bakom
+skol-NAT, där många elever delar en publik adress.
+
 | Väg | Nyckel | Gräns | Fönster | Svar | Kod |
 |---|---|---|---|---|---|
-| `POST /api/auth/login` | `login:email:<sha256>` | 5 misslyckade | 15 min | 429 + `Retry-After` | `index.mjs:1599` |
-| `POST /api/auth/login` | `login:ip:<ip>` | 50 misslyckade | 15 min | 429 | `index.mjs:1600` |
-| `POST /api/auth/login` (förkontroll) | samma nycklar | spärren kontrolleras före verifiering | — | 429 | `guardLocked()` |
+| `POST /api/auth/login` | `login:fail:<sha256>` | kontoanknuten trappstegsfördröjning, ingen spärr (5→60 s, 8→5 min, 12→30 min) | 24 h | 401 efter fördröjningen | `server/login-delay.mjs` |
+| `POST /api/auth/login` | `login:ip:<ip>` | 50 misslyckade (mjuk; nollställs av en lyckad inloggning **endast innan taket är nått**) | 15 min | 429 + `Retry-After` | `index.mjs` |
+| `POST /api/auth/login` | `login:ip-hard:<ip>` | 200 misslyckade (hård; nollställs aldrig av en inloggning) | 15 min | 429 + `Retry-After` | `index.mjs` |
+| `POST /api/auth/login` (förkontroll) | `login:ip:<ip>` | IP-spärren kontrolleras före verifiering | — | 429 | `guardLocked()` |
 | `POST /api/auth/register` | `register:ip:<ip>` | 10 | 10 min | 429 | `index.mjs:1535` |
 | `POST /api/auth/forgot` | `forgot:ip:<ip>` | 20 | 60 min | 429 | `index.mjs:1663` |
 | `POST /api/auth/forgot` | `forgot:email:<sha256>` | 3 | 15 min | 429 | `index.mjs:1668` |

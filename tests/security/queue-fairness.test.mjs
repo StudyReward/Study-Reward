@@ -144,8 +144,18 @@ try {
       { email: one.email, password: PASSWORD }, '198.51.100.60');
     const signupResults = await Promise.all(signupBurst);
     const signupCounts = countStatuses(signupResults);
-    check('signup-bursten släpper 12 och avvisar 6 vid low-taket',
-      signupCounts[201] === 12 && signupCounts[503] === 6, JSON.stringify(signupCounts));
+    // H3.7.13: garantin är low-taket – högst 12 lågprioriterade arbeten släpps
+    // in samtidigt, så minst 6 platser finns alltid kvar för login. Exakt hur
+    // många av de 12 som hinner klart beror på scrypt-köns uppmätta körtid: på
+    // en långsam 2 vCPU-maskin kan en post som beräknas ta strax över 5 s
+    // avvisas i förtid med 503. Testet prövar därför garantin (högst 12
+    // insläppta, minst 6 avvisade, inga andra svar), inte ett exakt antal.
+    check('signup-bursten släpper högst 12 och avvisar minst 6 vid low-taket',
+      (signupCounts[201] ?? 0) >= 6 && (signupCounts[201] ?? 0) <= 12
+      && (signupCounts[503] ?? 0) >= 6
+      && (signupCounts[201] ?? 0) + (signupCounts[503] ?? 0) === 18
+      && Object.keys(signupCounts).every((code) => code === '201' || code === '503'),
+      JSON.stringify(signupCounts));
     console.log(`     signup-burst: login ${loginDuringSignup.status} efter ${loginDuringSignup.ms} ms`);
     check('login blockeras inte av en signup-burst',
       loginDuringSignup.status === 200 && loginDuringSignup.ms < 5000,
@@ -174,8 +184,14 @@ try {
       { email: two.email, password: PASSWORD }, '198.51.100.80');
     const resetResults = await Promise.all(resetBurst);
     const resetCounts = countStatuses(resetResults);
-    check('reset-bursten har exakt en lyckad reset och 6 avvisade',
-      resetCounts[200] === 1 && resetCounts[400] === 11 && resetCounts[503] === 6,
+    // Samma garanti som för signup: minst 6 avvisade (low-taket), exakt en
+    // lyckad reset (bara en token är giltig) och inga andra svar. Antalet 400
+    // respektive 503 beror på hur många som hinner köras inom tidsgränsen.
+    check('reset-bursten har exakt en lyckad reset och minst 6 avvisade',
+      (resetCounts[200] ?? 0) === 1
+      && (resetCounts[503] ?? 0) >= 6
+      && (resetCounts[400] ?? 0) + (resetCounts[503] ?? 0) === 17
+      && Object.keys(resetCounts).every((code) => ['200', '400', '503'].includes(code)),
       JSON.stringify(resetCounts));
     console.log(`     reset-burst: login ${loginDuringReset.status} efter ${loginDuringReset.ms} ms`);
     check('login blockeras inte av en reset-burst',
@@ -268,12 +284,23 @@ try {
       counterBurst.filter((entry) => entry.status === 401).length === 4
       && counterBurst.filter((entry) => entry.status === 503).length === 2,
       JSON.stringify(countStatuses(counterBurst)));
+    // Räknaren kan bara öka för ett försök som verkligen verifierades (401).
+    // Ett 503 från en full kö räknas aldrig, även om servern är långsam.
+    const burstRejected = counterBurst.filter((entry) => entry.status === 401).length;
     const fifth = await request(trusted, '/api/auth/login',
       { email: counterEmail, password: 'FelLösenord456' }, '198.51.103.1');
     const sixth = await request(trusted, '/api/auth/login',
       { email: counterEmail, password: 'FelLösenord789' }, '198.51.103.1');
-    check('503 höjde inte kontoräknaren: femte är 401 och sjätte 429',
-      fifth.status === 401 && sixth.status === 429, `${fifth.status}/${sixth.status}`);
+    // H3.7.12 (M-1): den hårda 15-minutersspärren per e-postadress är borta.
+    // Ett felaktigt försök ger 401 även efter fem fel; bara svarstiden ökar.
+    check('503 höjde inte kontoräknaren: femte och sjätte är 401, ingen spärr',
+      fifth.status === 401 && sixth.status === 401, `${fifth.status}/${sixth.status}`);
+    const counterDb = trusted.openDb();
+    const counterCount = counterDb.prepare('SELECT count FROM rate_limits WHERE key = ?')
+      .get(`login:fail:${crypto.createHash('sha256').update(counterEmail.toLowerCase()).digest('hex').slice(0, 32)}`)?.count;
+    counterDb.close();
+    check('felräknaren stämmer med antalet verifierade fel',
+      Number(counterCount) === burstRejected + 2, `räknare ${counterCount}, 401 i burst ${burstRejected}`);
 
     const integrityDb = trusted.openDb();
     check('databasen är hel efter fairness-testerna',
