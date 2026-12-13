@@ -295,6 +295,15 @@ function validateProductionConfig(env = process.env) {
     && !String(env.STRIPE_SECRET_KEY ?? '').trim()) {
     throw new Error('Ogiltig produktionskonfiguration: PAYMENTS_ENABLED=1 kräver STRIPE_SECRET_KEY, annars kan ingen betalning tas emot. Använd PAYMENTS_ENABLED=0 eller sätt nyckeln. Servern startar inte.');
   }
+  // H3.8 (P3-3 i H3.7.27): en påslagen betalning utan webhookhemlighet är en
+  // halv konfiguration. Kortköpet kan slutföras men återbetalning och tvist kan
+  // aldrig signeras in, så Premium kan bli kvar eller utebli utan spår. Kräv
+  // hemligheten innan servern startar i stället för att upptäcka det vid första
+  // händelsen. Saknas den svarar webhooken dessutom 503 (fail-closed).
+  if (['1', 'true', 'on', 'yes', 'ja'].includes(paymentsFlag)
+    && !String(env.STRIPE_WEBHOOK_SECRET ?? '').trim()) {
+    throw new Error('Ogiltig produktionskonfiguration: PAYMENTS_ENABLED=1 kräver STRIPE_WEBHOOK_SECRET, annars kan återbetalningar och tvister inte signeras in. Använd PAYMENTS_ENABLED=0 eller sätt hemligheten. Servern startar inte.');
+  }
 
   // M-09: en felskrivning får inte tyst stänga av mutabakatet när betalningar
   // är påslagna.

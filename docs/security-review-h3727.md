@@ -99,7 +99,13 @@ behörighet och att ingen klartext eller fullständig hash lämnar servern.
 - **Förslag:** Filter och sidindelning, plus export av hash-id, plan, skapad,
   inlöst och anteckning (aldrig klartext).
 
-### P3-3: Stripe-webhookens hemlighet krävs inte när betalningar är på
+### P3-3: Stripe-webhookens hemlighet krävs inte när betalningar är på — ÅTGÄRDAD i H3.8
+
+**Status:** `validateProductionConfig` stoppar nu starten när
+`PAYMENTS_ENABLED=1` saknar `STRIPE_WEBHOOK_SECRET`, och webhooken svarar
+fortfarande `503 WEBHOOK_NOT_CONFIGURED` om hemligheten skulle saknas.
+Testet `tests/payments/payments-disabled-access.test.mjs` prövar både den
+halva konfigurationen och den kompletta. Se även runbooken 12b.
 
 - **Plats:** `server/index.mjs:288-296` (produktionsvalidering) jämfört med
   `server/index.mjs:5497-5499` (webhook 503 utan hemlighet).

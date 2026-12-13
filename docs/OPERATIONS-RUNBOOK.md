@@ -580,8 +580,9 @@ Produktionsmiljön ska ha **`PAYMENTS_ENABLED=0` uttryckligen** i
 | --- | --- |
 | Saknas, tomt eller bara blanksteg | **Av** (ingen varning, avsiktligt) |
 | `0`, `off`, `nej` | **Av** |
-| `1`, `on`, `ja` **med** `STRIPE_SECRET_KEY` | På |
+| `1`, `on`, `ja` **med** `STRIPE_SECRET_KEY` och `STRIPE_WEBHOOK_SECRET` | På |
 | `1` **utan** `STRIPE_SECRET_KEY` | Servern **startar inte** (konfigurationsfel) |
+| `1` med `STRIPE_SECRET_KEY` men **utan** `STRIPE_WEBHOOK_SECRET` | Servern **startar inte** (konfigurationsfel, H3.8) |
 | Okänt värde, t.ex. `kanske` | Servern **startar inte** (konfigurationsfel) |
 
 I `development` och `test` behåller tomt värde det gamla beteendet (på),
@@ -617,9 +618,9 @@ docker compose logs --since=5m app | grep -i 'PAYMENTS_ENABLED' || echo 'ingen v
 ```
 
 Om appen inte startar: läs den första `Ogiltig produktionskonfiguration`-raden.
-Rätta värdet till `0` eller sätt en riktig `STRIPE_SECRET_KEY`. Använd aldrig ett
-okänt värde och slå aldrig på betalningar "tillfälligt" för att komma förbi
-felet.
+Rätta värdet till `0` eller sätt en riktig `STRIPE_SECRET_KEY` **och**
+`STRIPE_WEBHOOK_SECRET`. Använd aldrig ett okänt värde och slå aldrig på
+betalningar "tillfälligt" för att komma förbi felet.
 
 ## 12c. Verifiera betalningsspärrarna efter deploy
 

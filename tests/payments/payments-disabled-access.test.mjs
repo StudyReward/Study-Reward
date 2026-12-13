@@ -219,7 +219,9 @@ check('produktion med 0: paymentsEnabled=false',
   zero.plans?.paymentsEnabled === false, JSON.stringify(zero.plans?.paymentsEnabled));
 
 const enabled = await prodPlans('prod-ett', {
-  PAYMENTS_ENABLED: '1', STRIPE_SECRET_KEY: 'sk_live_h3726_lokal',
+  PAYMENTS_ENABLED: '1',
+  STRIPE_SECRET_KEY: 'sk_live_h3726_lokal',
+  STRIPE_WEBHOOK_SECRET: 'whsec_h3726_lokal',
 });
 check('produktion med 1 och Stripe-nyckel startar', enabled.plans !== null, enabled.log.slice(-300));
 check('produktion med 1 och Stripe-nyckel: paymentsEnabled=true',
@@ -234,6 +236,17 @@ check('produktion med 1 utan Stripe-nyckel startar inte',
   onWithoutKey.status !== 0, JSON.stringify(onWithoutKey.status));
 check('saknad nyckel förklaras i loggen',
   onWithoutKey.stderr.includes('PAYMENTS_ENABLED=1'), onWithoutKey.stderr.slice(-300));
+
+// H3.8: en påslagen betalning kräver också webhookhemligheten. Utan den kan
+// återbetalning och tvist aldrig signeras in, så konfigurationen är halv.
+const onWithoutWebhookSecret = prodRefused('prod-ett-utan-webhook', {
+  PAYMENTS_ENABLED: '1', STRIPE_SECRET_KEY: 'sk_live_h3726_lokal',
+});
+check('produktion med 1 och Stripe-nyckel men utan webhookhemlighet startar inte',
+  onWithoutWebhookSecret.status !== 0, JSON.stringify(onWithoutWebhookSecret.status));
+check('saknad webhookhemlighet förklaras i loggen',
+  onWithoutWebhookSecret.stderr.includes('STRIPE_WEBHOOK_SECRET'),
+  onWithoutWebhookSecret.stderr.slice(-300));
 
 fs.rmSync(tmp, { recursive: true, force: true });
 
