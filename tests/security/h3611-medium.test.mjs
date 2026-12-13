@@ -27,6 +27,12 @@ async function boot(options) {
   servers.push(server);
   return server;
 }
+// H3.7.29: registreringssvaret är generiskt. Testerna hämtar kontots id från
+// den isolerade testdatabasen i stället för från HTTP-svaret.
+const userIdByEmail = (app, email) => {
+  const db = app.openDb();
+  try { return db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id ?? null; } finally { db.close(); }
+};
 
 try {
   // ---------------------------------------------------------------- M-08
@@ -182,10 +188,11 @@ try {
 
     // M-03: filkvot (100 filer) prövas även när takten inte är nådd.
     const quotaApi = app.client();
+    const quotaEmail = uniqueEmail('m03q');
     const quotaUser = await quotaApi.post('/api/auth/register', {
-      email: uniqueEmail('m03q'), password: PASSWORD, name: 'Kvot',
+      email: quotaEmail, password: PASSWORD, name: 'Kvot',
     });
-    const quotaId = quotaUser.body?.user?.id;
+    const quotaId = userIdByEmail(app, quotaEmail);
     check('konto för kvottest skapas', Boolean(quotaId), quotaUser.text);
     {
       const db = app.openDb();
@@ -207,10 +214,11 @@ try {
 
     // M-03: bytekvoten (200 MB).
     const byteApi = app.client();
+    const byteEmail = uniqueEmail('m03b');
     const byteUser = await byteApi.post('/api/auth/register', {
-      email: uniqueEmail('m03b'), password: PASSWORD, name: 'Byte',
+      email: byteEmail, password: PASSWORD, name: 'Byte',
     });
-    const byteId = byteUser.body?.user?.id;
+    const byteId = userIdByEmail(app, byteEmail);
     {
       const db = app.openDb();
       try {
@@ -229,10 +237,11 @@ try {
 
     // M-04: AI-kvoten gäller även frågor från uppladdat material.
     const aiApi = app.client();
+    const aiEmail = uniqueEmail('m04');
     const aiUser = await aiApi.post('/api/auth/register', {
-      email: uniqueEmail('m04'), password: PASSWORD, name: 'AI',
+      email: aiEmail, password: PASSWORD, name: 'AI',
     });
-    const aiId = aiUser.body?.user?.id;
+    const aiId = userIdByEmail(app, aiEmail);
     let uploadId = null;
     {
       const db = app.openDb();
@@ -277,7 +286,7 @@ try {
     try {
       const email = uniqueEmail('m06');
       const registered = await a.client().post('/api/auth/register', { email, password: PASSWORD, name: 'Token' });
-      const userId = registered.body?.user?.id;
+      const userId = userIdByEmail(a, email);
       check('konto för tokentest skapas', Boolean(userId), registered.text);
 
       const token = crypto.randomBytes(32).toString('hex');

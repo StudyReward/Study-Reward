@@ -131,8 +131,13 @@ try {
       server.client().post('/api/auth/register', { email: raceSignupEmail, password: PASSWORD, name: 'API Race 1' }),
       server.client().post('/api/auth/register', { email: raceSignupEmail, password: PASSWORD, name: 'API Race 2' }),
     ]);
-    check('samtidig signup via API ger en 201 och en 409',
-      [first.status, second.status].sort().join(',') === '201,409', `${first.status},${second.status}`);
+    // H3.7.29: båda samtidiga registreringar får samma generiska 201-svar.
+    // Den andra skapar inget konto och får aldrig den förstas uppgifter.
+    check('samtidig signup via API ger två generiska 201-svar',
+      first.status === 201 && second.status === 201
+      && first.text === second.text
+      && first.body?.user === undefined && second.body?.user === undefined,
+      `${first.status}/${second.status} ${first.text} ${second.text}`);
     const raceDb = server.openDb();
     check('API-dubbletten lämnar en användare och en profil',
       raceDb.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get(raceSignupEmail).n === 1

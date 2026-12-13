@@ -14,6 +14,7 @@ import {
   deleteAccount, parseCookies, sessionTokenFromCookies, clearedSessionCookies,
   sessionCookieUpgrade, HOST_SESSION_COOKIE,
   passwordProblem, verifyUserPassword, verifyPasswordOrDummyAsync, verifyPasswordAsync,
+  hashPasswordAsync,
   rehashAfterLogin, createUser, EmailTakenError, resetPasswordWithToken,
   createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified, verifyEmailWithToken,
   sessionTokenHash, scryptQueueStats, scryptQueueDiagnostics, cleanupExpiredAuthTokens,
@@ -1422,6 +1423,79 @@ function requireAdmin(ctx) {
 }
 
 /**
+ * H3.7.29: läser ett positivt heltal ur en query-parameter. Tomt eller trasigt
+ * värde ger standardvärdet, och ett för stort värde kapas. Därmed kan en
+ * klient varken få ett negativt LIMIT/OFFSET eller en oändligt stor sidlista.
+ */
+function boundedIntegerParam(raw, fallback, max) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) return fallback;
+  return Math.min(value, max);
+}
+
+/**
+ * H3.7.29: strikt datumgräns (ÅÅÅÅ-MM-DD) för kodlistans intervall. Ett
+ * ogiltigt datum avvisas i stället för att tyst ignoreras, så att ett filter
+ * aldrig ser ut att gälla när det inte gör det. `end` ger slutet på dagen.
+ */
+function premiumCodeDateBound(raw, end) {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HttpError(400, 'BAD_DATE', 'Ange datum som ÅÅÅÅ-MM-DD.');
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+    throw new HttpError(400, 'BAD_DATE', 'Ange ett giltigt datum som ÅÅÅÅ-MM-DD.');
+  }
+  return end ? `${value}T23:59:59.999Z` : `${value}T00:00:00.000Z`;
+}
+
+/**
+ * H3.7.29: registreringssvaret är medvetet generiskt. Det säger varken om
+ * adressen fanns eller vilket konto som skapades, så svaret kan inte användas
+ * för att räkna upp konton. Klienten hämtar kontot via /api/auth/me.
+ */
+function signupAccepted(delivery) {
+  return {
+    ok: true,
+    emailVerification: {
+      required: emailVerificationRequired(),
+      delivery,
+      retryable: delivery === 'failed',
+    },
+  };
+}
+
+/**
+ * H3.7.29: när en registrering gäller en adress som redan har ett konto skickas
+ * ett neutralt meddelande till kontots ägare – aldrig en inloggning, aldrig en
+ * verifieringslänk och aldrig uppgifter om kontot. Avsändaren får samma svar
+ * som vid en ny registrering. Returvärdet har samma form som
+ * sendVerificationEmail, så svaren blir identiska även när utskicket misslyckas.
+ */
+async function sendExistingAccountNotice(email) {
+  if (!mailConfigured()) return 'unconfigured';
+  if (!publicBaseUrl()) {
+    console.error('Registreringsmeddelande kunde inte skickas: APP_ORIGIN saknas eller är ogiltig.');
+    return 'unconfigured';
+  }
+  const result = await sendMail({
+    to: email,
+    subject: 'Registreringsförsök på Study Reward',
+    text: 'Hej!\n\nNågon försökte skapa ett konto på Study Reward med din e-postadress. '
+      + 'Om det var du kan du logga in med dina vanliga uppgifter eller återställa lösenordet. '
+      + 'Om det inte var du kan du ignorera det här mejlet.\n',
+  });
+  if (!result.sent) {
+    console.error(`Registreringsmeddelande kunde inte skickas (${result.reason ?? 'UNKNOWN'}).`);
+    return 'failed';
+  }
+  return 'email';
+}
+
+/**
  * Ordern som hör till en avstämningspost, i den form adminvyn behöver. Ingen
  * e-postadress, Stripe-session eller betalningsreferens ingår – bara orderns
  * mänskliga referens och de uppgifter som behövs för att bedöma ärendet.
@@ -1682,16 +1756,25 @@ const handlers = {
       : track === 'gym'
         ? (ctx.body.program ? resolveGymSelection(ctx.body) : resolveGymYearSelection(ctx.body.year))
         : resolveSelection(track, scope);
-    if (getUserByEmail(normalized)) throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
+    // H3.7.29: en adress som redan har ett konto får samma generiska svar som
+    // en ny registrering. Inget konto skapas, ingen session utfärdas och inga
+    // kontouppgifter lämnas ut. Lösenordshashen räknas ändå, så att svarstiden
+    // inte avslöjar om adressen fanns.
+    if (getUserByEmail(normalized)) {
+      await hashPasswordAsync(password);
+      return { status: 201, body: signupAccepted(await sendExistingAccountNotice(normalized)) };
+    }
     let user;
     try {
       user = await createUser(normalized, password, typeof name === 'string' ? name.slice(0, 60) : null);
     } catch (caught) {
       const error = asThrown(caught);
       // Två samtidiga registreringar av samma adress: den andra når
-      // UNIQUE-villkoret. Svaret ska vara 409, inte ett 500 från databasen.
+      // UNIQUE-villkoret. Den får samma generiska svar som en ny registrering
+      // och aldrig den förstas konto.
       if (error instanceof EmailTakenError) {
-        throw new HttpError(409, 'EMAIL_TAKEN', 'Det finns redan ett konto med den e-postadressen.');
+        await hashPasswordAsync(password);
+        return { status: 201, body: signupAccepted(await sendExistingAccountNotice(normalized)) };
       }
       throw error;
     }
@@ -1710,19 +1793,12 @@ const handlers = {
     emitWebhookEvent(user.id, 'user.registered', {
       user: { id: user.id },
     }, { key: `user-${user.id}` });
+    // H3.7.29: svaret innehåller ingen kontodata. Det ser likadant ut oavsett
+    // om adressen var ny, så registreringen kan inte användas för att räkna upp
+    // konton. Klienten hämtar kontot via /api/auth/me efter inloggning.
     return {
       status: 201,
-      body: {
-        user: publicUser(user),
-        profile: getProfile(user.id),
-        emailVerification: {
-          required: verificationRequired,
-          delivery: verification.delivery,
-          // H3.7.11: säger till klienten att utskicket misslyckades, så att
-          // den kan erbjuda ett nytt försök i stället för "kontrollera mejlen".
-          retryable: verification.delivery === 'failed',
-        },
-      },
+      body: signupAccepted(verification.delivery),
       ...(session
         ? { cookies: [sessionCookie(session.token, { secure: requestIsHttps(ctx.req) })] }
         : {}),

@@ -69,7 +69,10 @@ const register = async (label) => {
   const email = `${label}-${crypto.randomBytes(4).toString('hex')}@example.test`;
   const result = await api.post('/api/auth/register', { email, password: PASSWORD, name: label });
   check(`konto ${label} skapades`, result.status === 201, result.text.slice(0, 300));
-  return { api, email, userId: result.body?.user?.id };
+  // H3.7.29: registreringssvaret är generiskt. Testet hämtar id:t från den
+  // isolerade testdatabasen i stället.
+  const userId = db.prepare('SELECT id FROM users WHERE email = ?').get(email)?.id ?? null;
+  return { api, email, userId };
 };
 const allowanceOf = async (api) => (await api.get('/api/auth/me')).body?.aiAllowance;
 const reservationCount = (userId) => db.prepare(

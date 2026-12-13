@@ -280,6 +280,32 @@ export async function startServer({
         name: options.name ?? 'Test Elev',
       };
       const result = await api.post('/api/auth/register', payload);
+      // H3.7.29: API-svaret är medvetet generiskt och innehåller ingen
+      // kontodata, så att en registrering inte kan användas för att räkna upp
+      // konton. Testharneset lägger därför till det skapade kontot från
+      // testdatabasen, så att tester kan adressera det (t.ex. göra det till
+      // admin). Detta är aldrig en del av HTTP-svaret.
+      if (result.status === 201) {
+        try {
+          const db = openDb();
+          try {
+            const row = db.prepare('SELECT id, email, display_name, role, created_at, email_verified_at FROM users WHERE email = ?')
+              .get(payload.email);
+            if (row && result.body && typeof result.body === 'object' && !result.body.user) {
+              result.body.user = {
+                id: row.id,
+                email: row.email,
+                name: row.display_name,
+                role: row.role,
+                createdAt: row.created_at,
+                emailVerified: Boolean(row.email_verified_at),
+              };
+            }
+          } finally {
+            db.close();
+          }
+        } catch { /* databasen kan redan vara stängd */ }
+      }
       return { api, payload, result };
     };
 

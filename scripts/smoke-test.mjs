@@ -121,7 +121,13 @@ check('servern använder samma tillfälliga DATA_DIR som rökprovet', Boolean(st
 check('serverns databas ligger under TMPDIR', realData.startsWith(realTmp), realData);
 
 const duplicate = await req('/api/auth/register', { method: 'POST', body: { email, password: PASSWORD } });
-check('dubbel registrering nekas', duplicate.status === 409, duplicate.text);
+// H3.7.29: en befintlig adress får samma generiska 201-svar som en ny och
+// avslöjar därför inte att kontot finns. Inget andra konto skapas.
+check('dubbel registrering ger samma generiska svar',
+  duplicate.status === 201 && duplicate.data?.ok === true && duplicate.data?.user === undefined,
+  duplicate.text);
+check('dubbel registrering skapar inget andra konto',
+  db.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get(email)?.n === 1);
 
 const login = await req('/api/auth/login', { method: 'POST', body: { email, password: PASSWORD } });
 check('inloggning lyckas och förnyar cookien', login.status === 200 && Boolean(cookie), login.text);

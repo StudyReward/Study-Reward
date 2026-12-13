@@ -266,14 +266,14 @@ export function authView(ctx, onAuthed) {
         confirmInput.value = '';
         const delivery = result.emailVerification.delivery;
         if (delivery === 'failed') {
-          // Kontot finns, men mejlet gick inte iväg. Säg det rakt ut och erbjud
-          // ett nytt försök – aldrig "kontrollera inkorgen".
-          showError('Kontot är skapat, men verifieringsmejlet kunde inte skickas just nu. Begär ett nytt mejl nedan.');
+          // Servern säger att inget mejl kunde skickas. Säg det rakt ut och
+          // erbjud ett nytt försök – aldrig "kontrollera inkorgen".
+          showError('Vi kunde inte skicka något mejl just nu. Försök igen om en stund.');
           offerResend(email);
         } else {
           showSuccess(delivery === 'unconfigured'
-            ? 'Kontot är skapat, men e-postutskick är inte aktiverat i den här installationen. Kontakta administratören för att verifiera adressen.'
-            : 'Kontot är skapat. Öppna verifieringslänken i mejlet innan du loggar in – kontrollera även skräpposten.');
+            ? 'E-postutskick är inte aktiverat i den här installationen. Kontakta administratören om du behöver verifiera adressen.'
+            : 'Tack! Kontrollera din e-post. Om adressen behöver verifieras finns en verifieringslänk i mejlet. Du kan sedan logga in – kontrollera även skräpposten.');
         }
         submit.disabled = false;
         submit.textContent = MODE_TEXT.register.submit;
