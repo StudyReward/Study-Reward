@@ -281,6 +281,19 @@ function validateProductionConfig(env = process.env) {
     throw new Error('Ogiltig produktionskonfiguration: RATE_LIMIT_STORE=memory ger en gräns per process som nollställs vid omstart. Använd sqlite (standard). Servern startar inte.');
   }
 
+  // M-09: en felskrivning får inte tyst slå på betalningar i produktion.
+  // H3.7.26: produktionen är fail-closed – ett okänt värde stoppar starten i
+  // stället för att bara varna, och ett uttryckligt 1 utan Stripe-nyckel är
+  // ingen fungerande betalningskonfiguration.
+  if (paymentsEnabledValueUnknown(env)) {
+    throw new Error('Ogiltig produktionskonfiguration: PAYMENTS_ENABLED har ett okänt värde. Använd 0 eller 1. Servern startar inte.');
+  }
+  const paymentsFlag = String(env.PAYMENTS_ENABLED ?? '').trim().toLowerCase();
+  if (['1', 'true', 'on', 'yes', 'ja'].includes(paymentsFlag)
+    && !String(env.STRIPE_SECRET_KEY ?? '').trim()) {
+    throw new Error('Ogiltig produktionskonfiguration: PAYMENTS_ENABLED=1 kräver STRIPE_SECRET_KEY, annars kan ingen betalning tas emot. Använd PAYMENTS_ENABLED=0 eller sätt nyckeln. Servern startar inte.');
+  }
+
   // M-09: en felskrivning får inte tyst stänga av mutabakatet när betalningar
   // är påslagna.
   const reconciliation = String(env.PAYMENT_RECONCILIATION ?? 'on').trim().toLowerCase();
@@ -3373,7 +3386,16 @@ const handlers = {
     const user = requireUser(ctx);
     // Utgångna ordrar visas som utgångna i stället för att ligga kvar som väntande.
     expireStaleOrders(user.id);
-    return { body: { orders: userOrders(user.id), invoice: invoiceInstructions(), paymentsConfigured: paymentsConfigured() } };
+    return {
+      body: {
+        orders: userOrders(user.id),
+        // H3.7.25: samma regel som i /api/subscription – med betalningarna
+        // avstängda lämnas inga betalningsuppgifter ut, inte heller här.
+        invoice: paymentsEnabled() ? invoiceInstructions() : null,
+        paymentsEnabled: paymentsEnabled(),
+        paymentsConfigured: paymentsConfigured(),
+      },
+    };
   },
 
   cancelOrder(ctx) {
@@ -3392,6 +3414,16 @@ const handlers = {
       windowMs: 10 * 60_000,
       message: 'För många bekräftelser. Vänta {seconds} sekunder och försök igen.',
     });
+    // H3.7.26: en gammal Stripe-session får inte aktivera Premium när
+    // betalningarna är avstängda. Kontrollen ligger före Stripe-anropet och
+    // före nyckelkontrollen, så en kvarlämnad nyckel hjälper inte.
+    if (!paymentsEnabled()) {
+      throw new HttpError(
+        503,
+        'PAYMENTS_DISABLED',
+        'Betalningar är avstängda. Ingen betalning kan bekräftas och ingen Premium aktiveras.',
+      );
+    }
     if (!paymentsConfigured()) throw new HttpError(503, 'PAYMENTS_NOT_CONFIGURED', 'Betalningar är inte aktiverade ännu.');
     try {
       const result = await stripeConfirm(user.id, String(ctx.body.sessionId ?? ''), {
@@ -4196,6 +4228,17 @@ const handlers = {
 
   markOrderPaidHandler(ctx) {
     const admin = requireAdmin(ctx);
+    // H3.7.26: admin får inte registrera en betalning manuellt när
+    // betalningarna är avstängda. Annars vore den vägen en bakväg till Premium
+    // som kringgår checkout, webhook och confirm. Behörigheten prövas först, så
+    // en obehörig får fortfarande 401/403.
+    if (!paymentsEnabled()) {
+      throw new HttpError(
+        503,
+        'PAYMENTS_DISABLED',
+        'Betalningar är avstängda. Ingen betalning kan registreras och ingen Premium aktiveras.',
+      );
+    }
     // H3.6.8 (A2): samma skyddsnivå som de andra adminåtgärderna på ordrar.
     // Gränsen är generös och påverkar inte en normal arbetsdag.
     enforceAttempt(ctx, `admin:order-paid:${admin.id}`, {

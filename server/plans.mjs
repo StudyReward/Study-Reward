@@ -41,28 +41,48 @@ export const priceList = () => PLANS.map(planSummary);
 /** Betalningsleverantören är valfri: utan nyckel visas ett tydligt meddelande. */
 export const paymentsConfigured = () => Boolean(process.env.STRIPE_SECRET_KEY);
 
+const PAYMENTS_ON_VALUES = ['1', 'true', 'on', 'yes', 'ja'];
+const PAYMENTS_OFF_VALUES = ['0', 'false', 'off', 'no', 'nej'];
+
 /**
- * H3.7.11: styr om ett köp får startas alls. PAYMENTS_ENABLED=0 stänger av
- * hela köpflödet: ingen order, ingen faktura, ingen Stripe-session.
+ * H3.7.11 + H3.7.26: den enda politiken för om betalningar får användas.
  *
- * Ett okänt värde (t.ex. en felstavning) behandlas som avstängt, så att en
- * trasig konfiguration aldrig kan slå på betalningar av misstag. Tomt värde
- * betyder oförändrat beteende, eftersom fakturaflödet är en riktig funktion
- * för skolor som betalar manuellt.
+ * I produktion är betalningar AVSTÄNGDA som standard. De slås bara på med ett
+ * uttryckligt PAYMENTS_ENABLED=1, och då måste STRIPE_SECRET_KEY också finnas –
+ * annars kan ingen betalning tas emot och konfigurationen är trasig.
+ *
+ * Saknat, tomt eller okänt värde är alltid avstängt i produktion, så en tom
+ * miljöfil eller en felstavning kan aldrig öppna köpflödet av misstag.
+ *
+ * I development och test behålls det gamla beteendet: tomt värde betyder på,
+ * eftersom fakturaflödet är en riktig funktion för skolor som betalar manuellt
+ * och testsviten bygger på det. Ett uttryckligt av-värde stänger av även där.
  */
 export function paymentsEnabled(env = process.env) {
   const raw = String(env.PAYMENTS_ENABLED ?? '').trim().toLowerCase();
-  if (!raw) return true;
-  if (['0', 'false', 'off', 'no', 'nej'].includes(raw)) return false;
-  if (['1', 'true', 'on', 'yes', 'ja'].includes(raw)) return true;
-  return false;
+  if (PAYMENTS_OFF_VALUES.includes(raw)) return false;
+  if (PAYMENTS_ON_VALUES.includes(raw)) {
+    if (String(env.NODE_ENV ?? '').trim() === 'production') {
+      return Boolean(String(env.STRIPE_SECRET_KEY ?? '').trim());
+    }
+    return true;
+  }
+  if (raw) return false;
+  return String(env.NODE_ENV ?? '').trim() !== 'production';
 }
 
 /** Sant när PAYMENTS_ENABLED har ett värde som inte känns igen. */
 export function paymentsEnabledValueUnknown(env = process.env) {
   const raw = String(env.PAYMENTS_ENABLED ?? '').trim().toLowerCase();
   if (!raw) return false;
-  return !['0', 'false', 'off', 'no', 'nej', '1', 'true', 'on', 'yes', 'ja'].includes(raw);
+  return ![...PAYMENTS_OFF_VALUES, ...PAYMENTS_ON_VALUES].includes(raw);
+}
+
+/** Fel med stabil kod när en betalväg anropas trots att betalningar är av. */
+function paymentsDisabledError() {
+  const error = /** @type {Error & { code?: string }} */ (new Error('PAYMENTS_DISABLED'));
+  error.code = 'PAYMENTS_DISABLED';
+  return error;
 }
 
 export function subscriptionRow(userId) {
@@ -1536,6 +1556,10 @@ export async function expireCheckoutSession(sessionId) {
  * servern och kunden kan inte ändra det i webbläsaren.
  */
 export async function createCheckout(userId, planId, origin, customerEmail = null, orderId = null) {
+  // H3.7.26: samma centrala politik som HTTP-lagret. Ingen Stripe-session får
+  // skapas när betalningarna är avstängda, även om en annan anropare glömmer
+  // att kontrollera det först.
+  if (!paymentsEnabled()) throw paymentsDisabledError();
   const plan = planById(planId);
   if (!plan) throw new Error('PLAN_NOT_FOUND');
   const session = await stripeRequest('/checkout/sessions', {
@@ -1574,6 +1598,10 @@ export async function createCheckout(userId, planId, origin, customerEmail = nul
  * @param {{ beforeLocalWrite?: () => void }} [options]
  */
 export async function confirmCheckout(userId, sessionId, { beforeLocalWrite } = {}) {
+  // H3.7.26: en gammal checkout-session får aldrig aktivera Premium när
+  // betalningarna är avstängda. Kontrollen ligger före Stripe-anropet, så en
+  // kvarlämnad nyckel eller session kan inte användas som bakväg.
+  if (!paymentsEnabled()) throw paymentsDisabledError();
   if (!sessionId || !/^cs_[A-Za-z0-9_]+$/.test(sessionId)) throw new Error('BAD_SESSION');
   const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}`, null);
   if (session.client_reference_id && session.client_reference_id !== userId) throw new Error('WRONG_USER');

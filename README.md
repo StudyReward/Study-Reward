@@ -16,6 +16,19 @@ npm run lint       # npm run check + changelint
 npm run typecheck  # typkontroll (changelint-konfig + utvalda servermoduler)
 ```
 
+### Demo (lokal och isolerad)
+
+```bash
+npm run demo                     # http://127.0.0.1:3000/app.html
+node scripts/demo.mjs --port 4100
+```
+
+Demon startar servern mot en ny, tillfällig datakatalog under systemets
+tempkatalog. Betalningar (`PAYMENTS_ENABLED=0`), e-post, AI och utgående
+webhooks är avstängda, inga hemligheter följer med och `data/` används aldrig.
+Skapa ett konto i demon – allt är tillfälligt. Stäng med Ctrl+C, då tas
+katalogen bort. Fungerar på Windows, macOS och Linux.
+
 `npm run lint` kör även `changelint`, som granskar ändringen före commit. Verktyget
 kräver `CHANGELINT_API_KEY` i `.env.local` (git ignoreras); se `.env.example`.
 
