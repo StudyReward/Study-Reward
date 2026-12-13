@@ -1,4 +1,4 @@
-# Operasyon Kılavuzu (H3.7.03)
+# Operasyon Kılavuzu (H3.7.03, uppdaterad H3.7.27)
 
 Bu kılavuz StudyReward sunucusunu işleten kişi içindir. Komutlar Debian 12,
 Docker Compose ve `/opt/studyreward` kurulumu içindir. **Burada hiçbir gizli
@@ -23,6 +23,103 @@ komutlar otomatik çalışmaz; önce ne yaptıkları yazılıdır.
 
 Karar gerektiren her işlem için tarih, kişi ve gerekçe bir olay kaydına
 yazılır. Komut çıktısını saklayın (`tee`).
+
+## 0b. Lanseringens läge (H3.7.27)
+
+Tabloda **READY** betyder att beteendet är prövat i den här arbetsmiljön med
+riktig kod och egna tester. **NOT VERIFIED** betyder att det inte finns bevis
+från en riktig server, domän eller extern tjänst. **BLOCKED** betyder att
+förutsättningen (konto, maskin, nyckel) saknas.
+
+| Område | Status | Bevis eller vad som saknas |
+| --- | --- | --- |
+| Lokal demo (isolerad) | **READY** | `npm run demo`; webbläsar-E2E 22 PASS 2026-12-13; egen `DATA_DIR`, loopback, betalningar/e-post/AI av |
+| Betalningsspärr (`PAYMENTS_ENABLED=0`) | **READY** | H3.7.26: produktion är av som standard; checkout, webhook, confirm och admin mark-paid svarar 503; egna tester |
+| Publik produktion | **NOT VERIFIED** | Ingen server, domän eller deploy har gjorts |
+| Docker/container-runtime | **NOT VERIFIED** | Docker finns inte i arbetsmiljön; körplan i `docs/docker-runtime-test.md` |
+| Domän, DNS och TLS | **NOT VERIFIED** | Ingen domänkontroll; Caddyfilen är läst, inte validerad med `caddy validate` |
+| Resend, SPF/DKIM/DMARC och riktig e-post | **NOT VERIFIED** | Ingen Resend-sandbox; endast lokal attrapp i tester |
+| Offsite-backup (krypterad) | **NOT VERIFIED** i drift | Skripten är granskade; ingen riktig mottagare har använts |
+| Backup-verifiering och isolerad restore | **READY** lokalt | Genomförd övning 2026-12-08: verifiering, restore, login, 38 rökprovskontroller |
+| Monitoring och larm | **NOT VERIFIED** live | Skript och trösklar finns; ingen riktig disk-/cert-/backupalarm har utlösts |
+| Kapacitet 4 vCPU, OOM och diskfull | **BLOCKED** | Maskinen har 2 vCPU; health-gaten föll på 2 vCPU. Se `docs/capacity-report.md` |
+| Kontrollerad omstart (SIGTERM) | **READY** lokalt | `tests/security/shutdown.test.mjs`; containerstop **NOT VERIFIED** |
+| Staging med egen domän | **BLOCKED** | Ingen staging-server; se `docs/staging.md` |
+
+Slutsats: demon och betalningsspärren får kallas READY. Publik produktion får
+**inte** kallas READY förrän varje NOT VERIFIED-rad ovan har bevis.
+
+## 0c. Produktionsordning – elva steg
+
+Detaljerna finns i `docs/hosting-setup.md` (samma numrering ungefär),
+`docs/restore-runbook.md`, `docs/monitoring.md` och `docs/docker-runtime-test.md`.
+Tabellen är körordningen och tidsbudgeten. Kör inte steg 2–10 innan steg 1 är
+bevisat.
+
+Tiderna är aktiv operatörstid respektive väntan på en extern part (DNS, ACME,
+Resend, leverantör). De är uppskattningar, inte garantier.
+
+| # | Steg | Förutsättning | Gör | Verifiera | Förväntat | Stopp/rollback | Aktiv tid | Extern väntan |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Hosting och container | Konto, betalning, SSH-nyckel, Debian 12 | `deploy/host-setup.sh --yes`; `docker build`; `docker compose config --quiet` | `docker compose version`, `docker info`, `docker build` exit 0 | Image byggs och `config` är tyst | Avbryt före `docker compose up`; radera servern | 30–45 min | 5–15 min |
+| 2 | Domän, DNS, HTTPS, Caddy | DNS-åtkomst, A-post till servern | A-post (DNS only), `deploy/Caddyfile`, `caddy validate` | `dig +short`, `curl -sI https://<domän>`, certutfärdande i loggen | 200/301 över HTTPS, giltigt cert | Ta bort A-posten eller stoppa Caddy; appen på 8080 är orörd | 20–30 min | 15 min–24 h |
+| 3 | Miljö och hemligheter | `/etc/studyreward/env` 0600, riktiga nycklar | Fyll i enligt mallen; `PAYMENTS_ENABLED=0`; ingen `ALLOW_STRIPE_TEST_KEY` | `docker compose config --quiet`; start; `GET /api/plans` | Servern startar; `paymentsEnabled:false` | Sätt tillbaka föregående env-fil; starta om | 20–30 min | 0 |
+| 4 | Resend, SPF, DKIM, DMARC | Domän hos Resend, DNS-åtkomst | Verifiera domänen; sätt `MAIL_FROM` på samma domän | Skicka ett testmejl till en adress du äger; kontrollera `Authentication-Results` | SPF/DKIM/DMARC pass; mejlet kommer fram | Stäng av registrering tillfälligt (12d); byt inte till `REQUIRE_EMAIL_VERIFICATION=0` | 30–45 min | 0–48 h |
+| 5 | SQLite, volym, omstart | Volymägd av uid 1000, 0700 | Starta appen, skapa ett testkonto, `docker compose stop app` | `docker inspect …ExitCode`, `Avstängning klar.`, `-wal`/`-shm` checkpointade | Exit 0; data kvar efter start | Behåll volymen; starta om; återställ endast från verifierad backup | 15 min | 0 |
+| 6 | Krypterad offsite-backup | Mottagare (age/GPG), mål (SSH/S3/rclone) | Konfigurera `/etc/studyreward/backup.env`; kör `deploy/backup.sh` | `OK:` i loggen; offsite-filen finns med förväntat datum | Exit 0, både lokal och offsite kopia | Stoppa timern; ändra inte den enda kopian | 30–45 min | 0–30 min |
+| 7 | Backup-verifiering och isolerad restore | Steg 6 klar, ledigt utrymme | `--verify` på backupen; restore till en **tom** katalog med appen stoppad | `PASS: backupen är komplett…`; `integrity_check` ok; login mot återställd DB | Data och filer identiska | Avbryt; den riktiga datan är orörd (restore går till tom katalog) | 30–45 min | 0 |
+| 8 | Monitoring, logg och larm | Steg 1–6 klara | Installera healthcheck/cron; testa ett larm | `journalctl` visar mätningen; framkalla ett ofarligt larm | Larm når mottagaren | Ta bort testlarmet; behåll övervakningen | 20–30 min | 0–15 min |
+| 9 | Kapacitet, disk, OOM | 4 vCPU/4–8 GB | Kör `tests/security/sustained-load.test.mjs` och `scripts/capacity-4vcpu.mjs` | `fourVcpu:true`, `healthMaxMs < 2000`, `allPass:true`, `df -h` | Alla gates PASS | Sänk inte trösklarna; skala upp eller stoppa lanseringen | 15–30 min | 0 |
+| 10 | Produktionsrökprov | Steg 2–9 klara | `scripts/smoke-test.mjs` kan inte köras mot produktion; kör HTTP-kontrollerna i 12c och ett riktigt testkonto | Health, readiness, login, quiz, betalningsspärr | Alla svar som väntat; inga nya `payment_orders` | Stoppa trafiken i Caddy; rulla tillbaka koden | 20–30 min | 0 |
+| 11 | Rollback och incident | Känd förra commit, verifierad backup | Öva `git checkout <förra> && docker compose build && up -d` och en restore | Health 200, login, data kvar | Tillbaka till känd version | Restore från backup om data påverkats | 15 min (övning) | 0 |
+
+Total aktiv tid är cirka 4–5 timmar plus väntan. Lägg in en paus efter steg 4
+och steg 7: där upptäcks de fel som annars syns först när riktiga användare
+kommer in.
+
+## 0d. Publiceringsgrindar
+
+Tre olika grindar. Klara inte av en grind med bevis från en annan.
+
+### Lokal demo – READY
+
+- `npm run demo` startar på `127.0.0.1` med en ny katalog under `TMPDIR`.
+- Inga riktiga nycklar, ingen e-post, inga betalningar, ingen AI.
+- Webbläsar-E2E: landningssida, registrering, premiumvy, quiz och mobilvy
+  passerar; inga JavaScript-fel och inga externa anrop.
+
+### Staging – kriterier (i dag BLOCKED)
+
+- Egen server, egen domän och eget certifikat; ingen produktionsvolym
+  monterad.
+- `NODE_ENV=production` startar med egen `DATA_DIR` och egna hemligheter.
+- Resend sandbox levererar verifieringsmejl; SPF/DKIM/DMARC är verifierade.
+- Proxykedjan är mätt (`TRUST_PROXY_HOPS`), och en spoofad
+  `X-Forwarded-For` ger ingen ny räknare.
+- Backup → verifiering → isolerad restore är kärd mot stagingvolymer.
+- Alla kontroller i `docs/staging.md` §4 är sparade.
+
+### Publik produktion – kriterier (i dag NOT VERIFIED)
+
+Alla P0-punkter måste vara stängda och bevisade:
+
+1. Hosting och container-runtime bevisade (build, compose, healthcheck,
+   SIGTERM, OOM/ENOSPC).
+2. Domän, DNS och HTTPS med giltigt certifikat från en riktig CA.
+3. Produktionsmiljö med riktiga hemligheter, `PAYMENTS_ENABLED=0` explicit och
+   grön `validateProductionConfig`. `ALLOW_STRIPE_TEST_KEY` är **inte** satt;
+   den finns bara för staging med `NODE_ENV=production`.
+4. Resend-domänen verifierad; ett riktigt verifieringsmejl levererat.
+5. Persistent volym som överlever omstart; data kvar efter `stop`/`start`.
+6. Krypterad offsite-backup och en isolerad restore som är verifierad.
+7. Monitoring med minst ett larm som har nått mottagaren.
+8. Kapacitetsgates på 4 vCPU (health, p95, max, minne, återhämtning).
+9. Produktionsrökprov enligt 12c, inklusive betalningsspärren.
+10. Rollback övad och en verifierad backup finns före första riktiga trafiken.
+
+Stripe live (kortbetalning) är **inte** en del av den första lanseringen och
+kräver ett eget skriftligt godkännande, egna live-nycklar och en egen
+riskbedömning. Se 12b.
 
 ## 1. Başlatma ve durdurma
 
@@ -470,61 +567,97 @@ Kurallar:
 - Outbox `last_error` yalnız hata kodudur; müşteri verisi içermez.
 - **Gerçek ödeme veya webhook denemesi yapmayın.** Test için sandbox ve
   `docs/integrations-verification.md` kullanılır.
-- Manuel "ödendi" işaretleme yalnız kanıt (banka dekontu) varsa ve admin
-  tarafından yapılır; audit kaydı oluşur.
+- Manuel "ödendi" işaretleme yalnız kanıt (banka dekontu) varsa och admin
+  tarafından yapılır; audit kaydı oluşur. Med `PAYMENTS_ENABLED=0` avvisas
+  åtgärden med `503 PAYMENTS_DISABLED`; ingen Premium aktiveras (12b).
 
-## 12b. PAYMENTS_ENABLED=0 vid lansering (obligatoriskt)
+## 12b. Betalningsspärr vid lansering (obligatorisk)
 
-För webblanseringen 16 december 2026 är **`PAYMENTS_ENABLED=0` obligatoriskt** i
-`/etc/studyreward/env`. Värdet måste sättas uttryckligen:
+Produktionsmiljön ska ha **`PAYMENTS_ENABLED=0` uttryckligen** i
+`/etc/studyreward/env`. Sedan H3.7.26 är produktionen fail-closed:
 
-- **Tomt värde betyder påslaget.** Fakturaflödet är en riktig funktion och slås
-  därför inte av av misstag.
-- **Okänt värde** (t.ex. en felstavning) behandlas som avstängt och skriver
-  varningen `PAYMENTS_ENABLED har ett okänt värde` i loggen. Det är
-  fail-closed, men rätta värdet så att avsikten syns.
+| Värde i produktion | Resultat |
+| --- | --- |
+| Saknas, tomt eller bara blanksteg | **Av** (ingen varning, avsiktligt) |
+| `0`, `off`, `nej` | **Av** |
+| `1`, `on`, `ja` **med** `STRIPE_SECRET_KEY` | På |
+| `1` **utan** `STRIPE_SECRET_KEY` | Servern **startar inte** (konfigurationsfel) |
+| Okänt värde, t.ex. `kanske` | Servern **startar inte** (konfigurationsfel) |
 
-Vad som stängs av:
+I `development` och `test` behåller tomt värde det gamla beteendet (på),
+eftersom fakturaflödet och testsviten bygger på det. Ett uttryckligt av-värde
+stänger av även där. Det är därför **tomt värde aldrig får lämnas i drift** –
+avsikten ska synas.
+
+Vad som stängs av när värdet är av:
 
 - `POST /api/subscription/checkout` svarar `503 PAYMENTS_DISABLED` **före**
   planval, orderrad och Stripe-anrop. Ingen order och ingen faktura skapas.
-- Stripe-webhooken svarar `503 PAYMENTS_DISABLED`; inga betalningshändelser
-  behandlas.
-- `invoice` är `null` i prenumerationssvaret och Premium-knapparna visas inte.
+- Stripe-webhooken `POST /api/webhooks/stripe` svarar `503 PAYMENTS_DISABLED`
+  före signaturkontrollen; inga betalningshändelser behandlas.
+- `POST /api/subscription/confirm` svarar `503 PAYMENTS_DISABLED` före
+  Stripe-anropet. En gammal checkout-session kan därför inte aktivera Premium.
+- `POST /api/admin/orders/:id/paid` svarar `503 PAYMENTS_DISABLED` efter
+  behörighetskontrollen. Admin kan inte registrera en betalning manuellt.
+- `invoice` är `null` i prenumerations- och ordersvaren; Premium-knapparna
+  visas inte.
 - Gratisfunktionerna (quiz, poäng, AI inom gratiskvoten, marketplace) påverkas
-  inte.
+  inte. En Premium-period som redan finns i databasen gäller som förut.
+
+**Premiumkoder är inte en betalning.** `POST /api/subscription/redeem` fungerar
+även med betalningarna avstängda. Det är en medveten manuell väg för skolor.
+Se avsnitt 12e.
 
 Sätt värdet, verifiera och starta om:
 
 ```bash
-grep -n '^PAYMENTS_ENABLED=' /etc/studyreward/env   # måste visa 0
+grep -n '^PAYMENTS_ENABLED=' /etc/studyreward/env   # måste visa exakt 0
 cd /opt/studyreward && docker compose up -d app
-docker compose logs --since=5m app | grep -i 'PAYMENTS_ENABLED' || echo 'ingen varning: värdet känns igen'
+docker compose logs --since=5m app | grep -i 'PAYMENTS_ENABLED' || echo 'ingen varning'
 ```
+
+Om appen inte startar: läs den första `Ogiltig produktionskonfiguration`-raden.
+Rätta värdet till `0` eller sätt en riktig `STRIPE_SECRET_KEY`. Använd aldrig ett
+okänt värde och slå aldrig på betalningar "tillfälligt" för att komma förbi
+felet.
 
 ## 12c. Verifiera betalningsspärrarna efter deploy
 
-Kör kontrollerna mot den riktiga domänen. De skapar ingen betalning.
+Kör kontrollerna mot den riktiga domänen. De skapar ingen betalning och ingen
+order. Steg 3–6 kräver ett påhittat testkonto och en admininloggning som du äger.
 
-1. **Planlistan:** `GET /api/plans` ska ha `paymentsEnabled: false` och
-   `invoice: null`.
-2. **Checkout utan session:** `POST /api/subscription/checkout` svarar 401
-   `UNAUTHORIZED` (kontrollen av inloggning kommer först).
-3. **Checkout med ett testkonto:** svaret ska vara `503 PAYMENTS_DISABLED`.
-   Antalet rader i `payment_orders` får inte öka:
+1. **Planlistan:** `GET /api/plans` ska ha `paymentsEnabled: false`.
+   `invoice` finns inte i det svaret; det kontrolleras i steg 2.
+2. **Prenumerationen:** `GET /api/subscription` med testkontot ska ha
+   `paymentsEnabled: false`, `invoice: null` och inga bankgiro-/Swish-uppgifter.
+   Samma gäller `GET /api/subscription/orders`.
+3. **Checkout:** `POST /api/subscription/checkout` utan inloggning svarar 401.
+   Med testkontot svarar den `503 PAYMENTS_DISABLED`. Antalet rader i
+   `payment_orders` får inte öka:
 
    ```bash
 docker compose exec app node -e "const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync('/var/lib/studyreward/studyreward.db');console.log(d.prepare('SELECT COUNT(*) AS n FROM payment_orders').get().n)"
    ```
 
-4. **Webhook:** ett POST till `/api/stripe/webhook` utan giltig signatur ska inte
-   skapa någon händelse. Med spärren på svarar den `503 PAYMENTS_DISABLED` före
-   signaturkontrollen; skicka aldrig en riktig Stripe-händelse.
-5. **Loggen:** ingen `PAYMENTS_ENABLED har ett okänt värde`.
-6. **Regression:** `tests/security/release-gates.test.mjs` prövar 503, att ingen
-   order skapas, att okänt värde stänger av och att gratisfunktionerna fungerar.
+4. **Confirm:** `POST /api/subscription/confirm` med ett påhittat men giltigt
+   format, t.ex. `{"sessionId":"cs_test_lansering"}`, svarar
+   `503 PAYMENTS_DISABLED`. Ingen prenumeration skapas. Använd aldrig ett riktigt
+   session-id från Stripe.
+5. **Webhook:** ett POST till `/api/webhooks/stripe` utan signatur svarar
+   `503 PAYMENTS_DISABLED` före signaturkontrollen. Skicka aldrig en riktig
+   Stripe-händelse.
+6. **Admin mark-paid:** med en admininloggning svarar
+   `POST /api/admin/orders/:id/paid` `503 PAYMENTS_DISABLED`. Använd en order som
+   redan finns i testmiljön; skapa ingen ny. En vanlig användare ska fortfarande
+   få 403, och en anonym anropare 401.
+7. **Loggen:** ingen `Ogiltig produktionskonfiguration` och ingen
+   `PAYMENTS_ENABLED har ett okänt värde`.
+8. **Regression:** `npm run test:payments-off` prövar checkout, webhook, confirm,
+   admin mark-paid, gamla sessioner och produktionsdefaulten utan riktiga
+   nycklar. `tests/security/release-gates.test.mjs` prövar dessutom att
+   gratisfunktionerna fungerar.
 
-Markera aldrig spärren som verifierad utan steg 1–3 mot den riktiga miljön. Ett
+Markera aldrig spärren som verifierad utan steg 1–6 mot den riktiga miljön. Ett
 grönt enhetstest är inte samma sak som en verifierad deploy.
 
 ## 12d. Stänga registreringen tillfälligt (nödläge)
@@ -555,6 +688,30 @@ Registrera beslutet i incidentloggen: tid, orsak, vem som godkände och när
 regeln togs bort. Övervaka 429/503 under tiden så att åtgärden inte slår mot
 inloggning.
 
+## 12e. Premiumkoder – manuell åtkomst, inte betalning
+
+Premiumkoder skapas av en administratör och löses in av ett konto. De fungerar
+oavsett `PAYMENTS_ENABLED`, eftersom de inte är en betalning.
+
+| Åtgärd | Vem | Skydd i koden |
+| --- | --- | --- |
+| Skapa koder | Endast `admin`, i föräldraläge | Max 10 per anrop, 30 anrop per 15 min; koden visas **en gång** |
+| Lista koder | Endast `admin` | Endast hash-id, plan, anteckning och tider – aldrig klartext |
+| Lösa in | Inloggat konto | 80 bitars slump, 10 försök per konto/15 min och ett IP-tak; engångskod |
+| Återkalla/ogiltigförklara | **Saknas** | Ingen endpoint; en läckt men oanvänd kod kan inte spärras |
+
+Regler för distribution:
+
+- Behandla en kod som ett lösenord. Skicka den inte i e-postloggar, chattar
+  eller ärenden. Klartexten finns inte i databasen och kan inte visas igen.
+- Skriv i kodens anteckning vilken skola/order den hör till, aldrig elevens
+  namn eller e-post.
+- En inlöst kod kan inte återanvändas. Premium kan därefter bara ändras via
+  adminåtgärderna på ordern eller incidenten, som kräver orsak och loggas.
+- **Saknad återkallelse är en känd lucka (P2).** Tills den finns: skapa koder i
+  små batcher, lämna ut dem först vid behov och spara vilka som skickats till
+  vem utanför appen.
+
 ## 13. Olay kaydı şablonu
 
 ```
@@ -570,11 +727,15 @@ Onaylayan:
 
 ## 14. İlgili belgeler
 
+- `docs/hosting-setup.md` — den exakta körordningen för steg 1–9 i 0c.
 - `docs/docker-runtime-test.md` — Docker yayın testleri (bölüm 10).
+- `docs/capacity-report.md` — 2 vCPU-mätning, 4 vCPU BLOCKED.
 - `docs/restore-runbook.md` — restore ayrıntıları.
 - `docs/backup-restore-drill.md` — tatbikat.
 - `docs/monitoring.md` — alarmlar.
 - `docs/integrations-verification.md` — Stripe/Resend/Svix sözleşmesi.
 - `docs/security-review-h3704.md` — tidigare oberoende granskning.
-- `docs/security-review-h3714.md` — den här omgångens oberoende granskning.
+- `docs/security-review-h3727.md` — oberoende granskning av H3.7.26-koden; 0 P0, 0 P1, 2 P2, 3 P3.
+- `docs/security-review-h3717.md` — senaste oberoende granskningen före H3.7.26.
+- `docs/security-review-h3714.md` — tidigare oberoende granskning.
 - `scripts/prune-history.mjs` — retention (önce kuru çalıştırma).
