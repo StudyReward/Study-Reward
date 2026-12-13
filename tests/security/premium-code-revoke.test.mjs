@@ -79,7 +79,7 @@ try {
   const auditBefore = all(app, 'SELECT * FROM premium_code_admin_actions').length;
   const codeAId = codeIdOf(app, 'batch-A');
   check('koden syns i listan som oanvänd och giltig',
-    (await admin.api.get('/api/admin/premium-codes')).body?.codes
+    (await admin.api.get('/api/admin/premium-codes')).body?.items
       ?.some((row) => row.codeId === codeAId && row.usedAt === null && row.revokedAt === null));
 
   // ------------------------------------------------------------ behörighet
@@ -159,6 +159,20 @@ try {
   check('inget av försöken skrev en granskningsrad',
     all(app, "SELECT * FROM premium_code_admin_actions WHERE result != 'created' AND result != 'revoked'").length === 0);
 
+  // Två rader med samma tolvteckenprefix får aldrig spärras på en gissning.
+  const prefix = 'abcdef123456';
+  write(app, 'INSERT INTO premium_codes (code_hash, plan_id, note, created_at) VALUES (?, ?, ?, ?)',
+    `${prefix}${'a'.repeat(52)}`, '1m', 'ambiguous-a', new Date().toISOString());
+  write(app, 'INSERT INTO premium_codes (code_hash, plan_id, note, created_at) VALUES (?, ?, ?, ?)',
+    `${prefix}${'b'.repeat(52)}`, '1m', 'ambiguous-b', new Date().toISOString());
+  const ambiguous = await revoke(admin.api, prefix);
+  check('två matchande koder ger 409 CODE_AMBIGUOUS',
+    ambiguous.status === 409 && ambiguous.body?.error?.code === 'CODE_AMBIGUOUS', ambiguous.text);
+  check('den tvetydiga begäran spärrade ingen av koderna',
+    one(app, 'SELECT COUNT(*) AS n FROM premium_codes WHERE note IN (?, ?) AND revoked_at IS NOT NULL',
+      'ambiguous-a', 'ambiguous-b')?.n === 0);
+
+
   // -------------------------------------------------- samtidig inlösen/spärr
   const [codeC] = await createCodes(admin, { planId: '1m', count: 1, note: 'batch-C' });
   const codeCId = codeIdOf(app, 'batch-C');
@@ -176,6 +190,18 @@ try {
   check('en kod kan inte spärras före inlösen och ändå skapa Premium',
     !(raceRow?.revoked_at && raceRow?.used_at && String(raceRow.revoked_at) < String(raceRow.used_at)),
     JSON.stringify(raceRow));
+
+  // Taket per administratör gäller även spärrförsök som inte hittar en kod.
+  // Detta ligger sist, eftersom taket därefter är nått för testkontot.
+  let sawNotFound = 0;
+  let lastRateStatus = 0;
+  for (let i = 0; i < 30; i += 1) {
+    const attempt = await revoke(admin.api, `deadbeef${String(i).padStart(4, '0')}`);
+    if (attempt.status === 404) sawNotFound += 1;
+    lastRateStatus = attempt.status;
+  }
+  check('spärrförsök har ett tak per administratör', sawNotFound >= 1 && lastRateStatus === 429,
+    `404: ${sawNotFound}, sista: ${lastRateStatus}`);
 
   // ------------------------------------------------------------ migration
   legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-codemigration-'));

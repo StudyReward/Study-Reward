@@ -105,6 +105,7 @@ import {
   paymentsEnabledValueUnknown, subscriptionFor, isPremium, activate,
   createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, expireCheckoutSession,
   createPremiumCodeBatch, redeemPremiumCode, premiumCodeList, revokePremiumCode, aiAllowance,
+  PREMIUM_CODE_PAGE_SIZE, PREMIUM_CODE_PAGE_MAX,
   createOrder, orderById, orderPayloadById, userOrders, pendingOrders, allOrders, markOrderPaid, cancelOrder, invoiceInstructions,
   expireOrder, failOrder, expireStaleOrders, noteOrder, appendOrderNote, ORDER_CURRENCY,
   stripeEventSeen, recordStripeEvent, noteStripeIncident, resolveStripeIncident,
@@ -5010,12 +5011,33 @@ const handlers = {
 
   adminPremiumCodes(ctx) {
     requireAdmin(ctx);
+    // H3.7.29: sidindelning och filter. Ett trasigt eller för stort värde ger
+    // ett säkert standardvärde; ett okänt filtervärde avvisas. Allt binds som
+    // parametrar i SQL, så ingen query-text kan styras av klienten.
+    const page = boundedIntegerParam(ctx.query.get('page'), 1, 10_000);
+    const limit = boundedIntegerParam(ctx.query.get('limit'), PREMIUM_CODE_PAGE_SIZE, PREMIUM_CODE_PAGE_MAX);
+    const planId = String(ctx.query.get('plan') ?? '').trim() || null;
+    if (planId && !planById(planId)) {
+      throw new HttpError(400, 'BAD_PLAN_FILTER', 'Välj 1, 3 eller 6 månader, eller alla perioder.');
+    }
+    const usage = /** @type {'all'|'used'|'unused'} */ (String(ctx.query.get('usage') ?? 'all').trim().toLowerCase());
+    if (!['all', 'used', 'unused'].includes(usage)) {
+      throw new HttpError(400, 'BAD_USAGE_FILTER', 'Välj alla, använda eller oanvända koder.');
+    }
+    const state = /** @type {'all'|'active'|'revoked'} */ (String(ctx.query.get('state') ?? 'all').trim().toLowerCase());
+    if (!['all', 'active', 'revoked'].includes(state)) {
+      throw new HttpError(400, 'BAD_STATE_FILTER', 'Välj alla, aktiva eller spärrade koder.');
+    }
+    const from = premiumCodeDateBound(ctx.query.get('from'), false);
+    const to = premiumCodeDateBound(ctx.query.get('to'), true);
+    if (from && to && from > to) {
+      throw new HttpError(400, 'BAD_DATE_RANGE', 'Från-datumet måste vara före eller samma dag som till-datumet.');
+    }
+    // H3.6.98: klartexten finns inte längre i databasen och returneras aldrig
+    // här. codeId är en kort del av hashen, bara för att skilja raderna åt.
     return {
       body: {
-        // H3.6.98: klartexten finns inte längre i databasen och returneras
-        // aldrig här. codeId är en kort del av hashen, bara för att skilja
-        // raderna åt i listan.
-        codes: premiumCodeList(50),
+        ...premiumCodeList({ page, limit, planId, usage, state, from, to }),
         paymentsConfigured: paymentsConfigured(),
       },
     };

@@ -1727,23 +1727,65 @@ export function createPremiumCode(planId, note = null) {
   return code;
 }
 
+export const PREMIUM_CODE_PAGE_SIZE = 50;
+export const PREMIUM_CODE_PAGE_MAX = 100;
+
 /**
  * Lista för adminvyn. Klartexten finns inte i databasen och returneras därför
  * aldrig här. `codeId` är en kort, icke-hemlig del av hashen så att två koder
  * kan skiljas åt i listan. En kod som inte sparades vid skapandet kan inte
  * visas igen – den måste då ersättas med en ny.
+ *
+ * H3.7.29: listan sidindelas och filtreras i SQL. Alla värden binds som
+ * parametrar, och de enda värden som kan påverka SQL-texten är de fasta
+ * strängarna nedan. Inga rader läses in i minnet för att delas upp efteråt.
+ * Sorteringen är deterministisk även när två koder skapades i samma
+ * millisekund: code_hash är primärnyckel och skiljer dem åt.
+ *
+ * @param {{ page?: number, limit?: number, planId?: string|null, usage?: 'all'|'used'|'unused', state?: 'all'|'active'|'revoked', from?: string|null, to?: string|null }} [options]
  */
-export function premiumCodeList(limit = 50) {
+export function premiumCodeList({
+  page = 1, limit = PREMIUM_CODE_PAGE_SIZE, planId = null,
+  usage = 'all', state = 'all', from = null, to = null,
+} = {}) {
+  const conditions = [];
+  const params = [];
+  if (planId) {
+    conditions.push('plan_id = ?');
+    params.push(planId);
+  }
+  if (usage === 'used') conditions.push('used_at IS NOT NULL');
+  else if (usage === 'unused') conditions.push('used_at IS NULL');
+  if (state === 'revoked') conditions.push('revoked_at IS NOT NULL');
+  else if (state === 'active') conditions.push('revoked_at IS NULL');
+  // created_at sparas som ISO 8601 i UTC, så strängjämförelse är samma sak
+  // som tidsjämförelse. Gränserna kommer från strikt validerade datum.
+  if (from) {
+    conditions.push('created_at >= ?');
+    params.push(from);
+  }
+  if (to) {
+    conditions.push('created_at <= ?');
+    params.push(to);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM premium_codes ${where}`).get(...params)?.n ?? 0);
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+  const offset = (page - 1) * limit;
   const rows = db.prepare(`SELECT code_hash, plan_id, note, created_at, used_at, revoked_at
-    FROM premium_codes ORDER BY created_at DESC LIMIT ?`).all(limit);
-  return rows.map((row) => ({
+    FROM premium_codes ${where}
+    ORDER BY created_at DESC, code_hash ASC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+  const items = rows.map((row) => ({
     codeId: row.code_hash ? String(row.code_hash).slice(0, 12) : null,
     planId: row.plan_id,
     note: row.note,
     createdAt: row.created_at,
     usedAt: row.used_at,
     revokedAt: row.revoked_at,
+    used: Boolean(row.used_at),
+    revoked: Boolean(row.revoked_at),
   }));
+  return { items, page, limit, total, totalPages };
 }
 
 /**

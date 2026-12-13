@@ -149,12 +149,14 @@ export async function premiumView(ctx, query) {
       });
       el.querySelector('#new-codes').innerHTML = result.codes.map((code) => `<div class="code-box">${esc(code)}</div>`).join('');
       toast(`${result.codes.length} kod(er) skapade.`, 'success');
+      await loadAdminCodes(el, ctx, { page: 1 });
     } catch (error) {
       toast(error.message, 'error');
     }
   });
 
   if (premium) bindBank(el, ctx, profileData);
+  if (ctx.state.user?.role === 'admin') bindAdminCodeFilters(el, ctx);
   if (ctx.state.user?.role === 'admin') loadAdminOrders(el, ctx);
   return el;
 }
@@ -355,7 +357,7 @@ function bankSection(profileData) {
 
 function adminCodes() {
   return `
-    <section class="card" style="margin-top:20px">
+    <section class="card" style="margin-top:20px" id="admin-codes-section">
       <h2>Administration: aktiveringskoder</h2>
       <p class="muted small">Koder används för att aktivera Premium utan betalning, till exempel i skolklasser eller vid test. Varje kod kan användas en gång.</p>
       <form class="row" id="admin-codes" style="align-items:flex-end">
@@ -367,7 +369,230 @@ function adminCodes() {
         <button class="btn btn-secondary" type="submit">Skapa koder</button>
       </form>
       <div class="row" id="new-codes" style="margin-top:12px"></div>
+
+      <div style="margin-top:22px" id="admin-code-list">
+        <div class="between" style="margin-bottom:8px">
+          <h3 style="margin:0">Skapade koder</h3>
+          <span class="badge gray" id="code-total">–</span>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:10px">
+          <label class="field" style="margin:0"><span>Period</span>
+            <select id="code-filter-plan">
+              <option value="">Alla</option>
+              <option value="1m">1 månad</option>
+              <option value="3m">3 månader</option>
+              <option value="6m">6 månader</option>
+            </select>
+          </label>
+          <label class="field" style="margin:0"><span>Användning</span>
+            <select id="code-filter-usage">
+              <option value="all">Alla</option>
+              <option value="unused">Oanvända</option>
+              <option value="used">Använda</option>
+            </select>
+          </label>
+          <label class="field" style="margin:0"><span>Status</span>
+            <select id="code-filter-state">
+              <option value="all">Alla</option>
+              <option value="active">Aktiva</option>
+              <option value="revoked">Spärrade</option>
+            </select>
+          </label>
+          <label class="field" style="margin:0"><span>Från</span><input type="date" id="code-filter-from"></label>
+          <label class="field" style="margin:0"><span>Till</span><input type="date" id="code-filter-to"></label>
+          <button class="btn btn-secondary btn-sm" type="button" id="code-filter-apply">Filtrera</button>
+        </div>
+        <div id="code-list-error"></div>
+        <div id="code-list-body"><p class="muted small">Laddar koder …</p></div>
+        <div class="between" id="code-pager" style="margin-top:10px"></div>
+      </div>
     </section>`;
+}
+
+const CODE_PLANS = { '1m': '1 månad', '3m': '3 månader', '6m': '6 månader' };
+const codeDate = (value) => (value ? new Date(value).toLocaleString('sv-SE') : '');
+
+/**
+ * H3.7.29: adminlistan. Sidan och filtren skickas till servern, som gör
+ * filtreringen i SQL. Knappen Spärra visas bara för koder som är aktiva och
+ * inte redan spärrade. Att dölja knappen är bara en hjälp för ögat – servern
+ * kontrollerar adminrollen och spärren på nytt vid varje anrop.
+ */
+function loadAdminCodes(el, ctx, state = { page: 1 }) {
+  const body = el.querySelector('#code-list-body');
+  if (!body) return Promise.resolve();
+  const errorBox = el.querySelector('#code-list-error');
+  if (errorBox) errorBox.innerHTML = '';
+  body.innerHTML = '<p class="muted small">Laddar koder …</p>';
+  const params = new URLSearchParams();
+  params.set('page', String(state.page));
+  params.set('limit', '50');
+  const plan = el.querySelector('#code-filter-plan')?.value || '';
+  const usage = el.querySelector('#code-filter-usage')?.value || 'all';
+  const filterState = el.querySelector('#code-filter-state')?.value || 'all';
+  const from = el.querySelector('#code-filter-from')?.value || '';
+  const to = el.querySelector('#code-filter-to')?.value || '';
+  if (plan) params.set('plan', plan);
+  if (usage !== 'all') params.set('usage', usage);
+  if (filterState !== 'all') params.set('state', filterState);
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+
+  return ctx.api.get(`/api/admin/premium-codes?${params.toString()}`).then((data) => {
+    state.page = data.page;
+    state.limit = data.limit;
+    state.total = data.total;
+    state.totalPages = data.totalPages;
+    renderAdminCodes(el, ctx, data, state);
+  }).catch((error) => {
+    body.innerHTML = '';
+    if (errorBox) {
+      errorBox.innerHTML = `<div class="banner error"><div><b>Kodlistan kunde inte hämtas.</b> ${esc(error.message)}</div>
+        <button class="btn btn-ghost btn-sm" type="button" id="code-list-retry">Försök igen</button></div>`;
+      errorBox.querySelector('#code-list-retry')?.addEventListener('click', () => loadAdminCodes(el, ctx, state));
+    }
+  });
+}
+
+function codeAction(item, busy) {
+  if (item.revoked) return '<span class="badge gray">Spärrad</span>';
+  return `<button class="btn btn-ghost btn-sm" type="button" data-revoke-code="${esc(item.codeId)}"${busy ? ' disabled' : ''}>Spärra</button>`;
+}
+
+function codeConfirmRow(item, busy) {
+  const disabled = busy ? ' disabled' : '';
+  return `
+    <tr data-confirm-row="${esc(item.codeId)}">
+      <td colspan="6">
+        <div class="banner info" role="group" aria-label="Bekräfta spärr av kod ${esc(item.codeId)}" data-confirm-box="${esc(item.codeId)}">
+          <div><b>Spärra koden ${esc(item.codeId)}?</b> Koden kan inte användas efteråt, och åtgärden kan inte ångras. Om koden redan har använts behåller eleven sin aktiva Premiumperiod – den tas inte bort.</div>
+          <div class="row" style="gap:8px;margin-top:8px">
+            <button class="btn btn-primary btn-sm" type="button" data-confirm-revoke="${esc(item.codeId)}"${disabled}>${busy ? 'Spärrar …' : 'Ja, spärra koden'}</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-cancel-revoke="${esc(item.codeId)}"${disabled}>Avbryt</button>
+          </div>
+        </div>
+      </td>
+    </tr>`;
+}
+
+function renderAdminCodes(el, ctx, data, state) {
+  const body = el.querySelector('#code-list-body');
+  const pager = el.querySelector('#code-pager');
+  const totalEl = el.querySelector('#code-total');
+  if (totalEl) totalEl.textContent = `${data.total} koder`;
+  if (!data.items.length) {
+    body.innerHTML = '<p class="muted small">Inga koder matchar filtret.</p>';
+  } else {
+    body.innerHTML = `
+      <div class="table-wrap" style="overflow-x:auto">
+        <table class="table">
+          <thead><tr><th>Kod-ID</th><th>Period</th><th>Skapad</th><th>Användning</th><th>Status</th><th>Åtgärd</th></tr></thead>
+          <tbody>
+            ${data.items.map((item) => {
+              const busy = state.busy?.has(item.codeId);
+              return `<tr data-code-row="${esc(item.codeId)}">
+                <td><b>${esc(item.codeId || '–')}</b>${item.note ? `<div class="muted tiny">${esc(item.note)}</div>` : ''}</td>
+                <td>${esc(CODE_PLANS[item.planId] || item.planId)}</td>
+                <td>${esc(codeDate(item.createdAt))}</td>
+                <td>${item.used ? `Använd <span class="muted tiny">${esc(codeDate(item.usedAt))}</span>` : '<span class="muted">Oanvänd</span>'}</td>
+                <td>${item.revoked ? '<span class="badge gray">Spärrad</span>' : '<span class="badge green">Aktiv</span>'}</td>
+                <td>${codeAction(item, busy)}</td>
+              </tr>
+              ${state.confirm === item.codeId ? codeConfirmRow(item, busy) : ''}`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+  if (pager) {
+    const pages = data.totalPages || 1;
+    pager.innerHTML = `
+      <span class="muted small">Sida ${data.page} av ${pages} · ${data.total} koder</span>
+      <span class="row" style="gap:6px">
+        <button class="btn btn-ghost btn-sm" type="button" id="code-prev"${data.page <= 1 ? ' disabled' : ''}>← Föregående</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="code-next"${data.page >= pages ? ' disabled' : ''}>Nästa →</button>
+      </span>`;
+    pager.querySelector('#code-prev')?.addEventListener('click', () => {
+      state.confirm = null;
+      loadAdminCodes(el, ctx, { ...state, page: Math.max(1, data.page - 1) });
+    });
+    pager.querySelector('#code-next')?.addEventListener('click', () => {
+      state.confirm = null;
+      loadAdminCodes(el, ctx, { ...state, page: data.page + 1 });
+    });
+  }
+
+  const focusConfirm = () => el.querySelector(`[data-confirm-revoke="${state.confirm}"]`)?.focus();
+  if (state.confirm) focusConfirm();
+
+  body.querySelectorAll('[data-revoke-code]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.busy = state.busy || new Set();
+      state.confirm = button.dataset.revokeCode;
+      renderAdminCodes(el, ctx, data, state);
+      focusConfirm();
+    });
+  });
+  body.querySelectorAll('[data-cancel-revoke]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.confirm = null;
+      renderAdminCodes(el, ctx, data, state);
+    });
+  });
+  body.querySelectorAll('[data-confirm-revoke]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const codeId = button.dataset.confirmRevoke;
+      state.busy = state.busy || new Set();
+      // Dubbelklick och två flikar ska inte ge två anrop; servern är dessutom
+      // idempotent, men knappen ska inte kunna skicka igen medan den väntar.
+      if (state.busy.has(codeId)) return;
+      state.busy.add(codeId);
+      renderAdminCodes(el, ctx, data, state);
+      focusConfirm();
+      try {
+        await ctx.api.post(`/api/admin/premium-codes/${encodeURIComponent(codeId)}/revoke`, {});
+        toast('Koden är spärrad och kan inte längre lösas in.', 'success');
+        state.confirm = null;
+        await loadAdminCodes(el, ctx, { page: data.page });
+      } catch (error) {
+        state.busy.delete(codeId);
+        state.confirm = null;
+        renderAdminCodes(el, ctx, data, state);
+        const errorBox = el.querySelector('#code-list-error');
+        if (errorBox) {
+          errorBox.innerHTML = `<div class="banner error"><div><b>Koden spärrades inte.</b> ${esc(error.message)}</div></div>`;
+        }
+      }
+    });
+  });
+}
+
+function bindAdminCodeFilters(el, ctx) {
+  const section = el.querySelector('#admin-codes-section');
+  if (!section) return;
+  const state = { page: 1 };
+  const apply = () => {
+    state.page = 1;
+    state.confirm = null;
+    loadAdminCodes(el, ctx, state);
+  };
+  el.querySelector('#code-filter-apply')?.addEventListener('click', apply);
+  ['code-filter-plan', 'code-filter-usage', 'code-filter-state', 'code-filter-from', 'code-filter-to']
+    .forEach((id) => el.querySelector(`#${id}`)?.addEventListener('change', apply));
+  // Escape stänger bekräftelsen utan att spärra något.
+  section.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const box = section.querySelector('[data-confirm-box]');
+    if (!box) return;
+    event.preventDefault();
+    state.confirm = null;
+    const codeId = box.dataset.confirmBox;
+    const row = section.querySelector(`[data-code-row="${codeId}"] [data-revoke-code]`);
+    loadAdminCodes(el, ctx, state).then(() => {
+      section.querySelector(`[data-code-row="${codeId}"] [data-revoke-code]`)?.focus() || row?.focus();
+    });
+  });
+  loadAdminCodes(el, ctx, state);
 }
 
 function bindBank(el, ctx, profileData) {

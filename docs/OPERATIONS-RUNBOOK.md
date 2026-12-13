@@ -696,7 +696,7 @@ oavsett `PAYMENTS_ENABLED`, eftersom de inte är en betalning.
 | Åtgärd | Vem | Skydd i koden |
 | --- | --- | --- |
 | Skapa koder | Endast `admin`, i föräldraläge | Max 10 per anrop, 30 anrop per 15 min; koden visas **en gång**; skapandet auditloggas |
-| Lista koder | Endast `admin` | Endast hash-id, plan, anteckning, skapad, inlöst och spärrad – aldrig klartext |
+| Lista koder | Endast `admin` | `GET /api/admin/premium-codes`; 50 per sida (högst 100), filter på plan, användning, spärrstatus och datum. Endast hash-id, plan, anteckning, skapad, inlöst och spärrad – aldrig klartext |
 | Lösa in | Inloggat konto | 80 bitars slump, 10 försök per konto/15 min och ett IP-tak; engångskod |
 | Spärra oanvänd kod | Endast `admin`, i föräldraläge | `POST /api/admin/premium-codes/:id/revoke`; idempotent; auditloggas |
 
@@ -717,14 +717,27 @@ Regler för distribution:
   status och utgångsdatum. Spärren stänger bara framtida inlösen; den raderar
   aldrig Premium automatiskt. Ska en redan inlöst kod dras tillbaka krävs en
   separat adminåtgärd på ordern eller incidenten, med orsak.
+- **Listan i adminvyn:** de 50 senaste koderna visas först. Sidfoten går till
+  nästa sida, och filtren plan, användning (oanvänd/använd), status
+  (aktiv/spärrad) och skapad mellan två datum kan kombineras. Ett filterbyte går
+  alltid tillbaka till sida 1. Sorteringen är `created_at` fallande med
+  `code_hash` som andra nyckel, så två koder från samma millisekund får en fast
+  ordning. API:t tar `page` och `limit` (standard 50, högst 100); ett trasigt
+  värde ger standardvärdet och ett okänt filtervärde avvisas med `400`.
+- **Spärra i adminvyn:** knappen **Spärra** finns bara på aktiva koder. Den
+  öppnar en bekräftelse som säger att åtgärden inte kan ångras och att en redan
+  inlöst kod behåller sin Premiumperiod. Först efter ett lyckat svar laddas
+  listan om och statusen blir **Spärrad**. Ett fel visas som ett fel – aldrig som
+  en lyckad spärr. Frontend-knappen är bara en hjälp; servern kräver alltid
+  adminroll, föräldraläge och CSRF-header.
 - **Audit:** tabellen `premium_code_admin_actions` är append-only. Varje
   skapande (aktör, plan, antal, tid) och varje spärr (aktör, `code_id`, plan,
   tid, resultat) får en rad. Klartextkoden skrivs aldrig dit.
 
 ### Vid läckt kod
 
-1. Hämta `code_id` i adminlistan (matcha på plan, tid och anteckning). Listan
-   visar de 50 senaste koderna; för en äldre kod hämtas prefixet ur
+1. Hämta `code_id` i adminlistan (matcha på plan, tid och anteckning). Använd
+   datumfiltret eller sidnumreringen för en äldre kod; annars hämtas prefixet ur
    `premium_codes` (endast `substr(code_hash, 1, 12)`, aldrig klartext).
 2. Spärra direkt med revoke-endpointen. Kontrollera att svaret har
    `alreadyRevoked: false`.

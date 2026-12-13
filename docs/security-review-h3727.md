@@ -16,7 +16,7 @@ ingen produktionsdatabas öppnades. Tester kördes med tillfällig `DATA_DIR`.
 | P0 | 0 | Inget stoppar en publik lansering med betalningar av |
 | P1 | 0 | Inget måste åtgärdas före lansering med betalningar av |
 | P2 | 2 | **Båda åtgärdade i H3.7.28** |
-| P3 | 3 | Förbättringar |
+| P3 | 1 | P3-1 och P3-2 är åtgärdade i H3.7.29; P3-3 kvar |
 
 Betalningsspärren, autentisering, sessioner, CSRF, uppladdningar och AI-kvoter
 höll vid genomläsning och i den befintliga testsviten. De två P2-punkterna gällde
@@ -65,7 +65,16 @@ finns aldrig i auditraden.
 
 ## P3
 
-### P3-1: Registreringen avslöjar om en e-postadress finns
+### P3-1: Registreringen avslöjar om en e-postadress finns — ÅTGÄRDAD i H3.7.29
+
+**Status:** registreringen svarar nu `201` med samma generiska kropp
+(`ok` och `emailVerification`) oavsett om adressen var ny. Inget konto skapas,
+ingen session utfärdas och ingen kontodata returneras för en befintlig adress.
+Ett neutralt "någon försökte registrera sig"-mejl skickas till kontots ägare i
+stället för `409 EMAIL_TAKEN`. Lösenordshashen räknas även på dubblettvägen, så
+svarstiden följer med. Testet `tests/security/signup-enumeration.test.mjs`
+jämför status, kropp, cookies och tid, och prövar verifiering, rate limit och
+trasig e-posttjänst.
 
 - **Plats:** `server/index.mjs:1685` och `:1694` (`409 EMAIL_TAKEN`), jämfört med
   login `:1840` (`401 BAD_LOGIN`) och lösenordsåterställning som svarar generiskt.
@@ -74,7 +83,15 @@ finns aldrig i auditraden.
 - **Förslag:** Svara generiskt och skicka ett mejl (\"adressen är redan
   registrerad\") i stället för 409, eller dokumentera avvägningen.
 
-### P3-2: Kodlistan saknar sidindelning och filter
+### P3-2: Kodlistan saknar sidindelning och filter — ÅTGÄRDAD i H3.7.29
+
+**Status:** `GET /api/admin/premium-codes` tar `page`, `limit` (standard 50,
+högst 100), `plan`, `usage`, `state`, `from` och `to`. Filtreringen sker i SQL
+med bundna parametrar och en fast sortering (`created_at` fallande,
+`code_hash` som andra nyckel). Svaret har `items`, `page`, `limit`, `total` och
+`totalPages`. Adminvyn har filter, sidfot och en bekräftad spärrknapp. Testet
+`tests/security/premium-code-list.test.mjs` täcker gränser, filter, ordning,
+behörighet och att ingen klartext eller fullständig hash lämnar servern.
 
 - **Plats:** `server/plans.mjs:1736-1745`, `server/index.mjs:4932-4941`.
 - **Effekt:** Endast de 50 senaste koderna syns, utan filter på plan, datum eller
