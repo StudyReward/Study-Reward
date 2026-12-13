@@ -1734,7 +1734,7 @@ export function createPremiumCode(planId, note = null) {
  * visas igen – den måste då ersättas med en ny.
  */
 export function premiumCodeList(limit = 50) {
-  const rows = db.prepare(`SELECT code_hash, plan_id, note, created_at, used_at
+  const rows = db.prepare(`SELECT code_hash, plan_id, note, created_at, used_at, revoked_at
     FROM premium_codes ORDER BY created_at DESC LIMIT ?`).all(limit);
   return rows.map((row) => ({
     codeId: row.code_hash ? String(row.code_hash).slice(0, 12) : null,
@@ -1742,7 +1742,72 @@ export function premiumCodeList(limit = 50) {
     note: row.note,
     createdAt: row.created_at,
     usedAt: row.used_at,
+    revokedAt: row.revoked_at,
   }));
+}
+
+/**
+ * H3.7.28: skriver en granskningsrad för en kodåtgärd. Anropas i samma
+ * transaktion som åtgärden. Klartextkoden får aldrig skickas hit.
+ * @param {{ action: 'create'|'revoke', codeId?: string|null, planId: string|null, amount: number, result: string, actorUserId: string }} entry
+ */
+export function recordPremiumCodeAction({ action, codeId = null, planId, amount, result, actorUserId }) {
+  db.prepare(`INSERT INTO premium_code_admin_actions
+    (id, action, code_id, plan_id, amount, result, actor_user_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(newId(), action, codeId, planId, amount, result, actorUserId, nowIso());
+}
+
+/**
+ * Skapar en batch och skriver granskningsraden i samma transaktion, så att en
+ * krasch aldrig lämnar koder utan spår. `actorUserId` är den inloggade admin.
+ * @param {string} planId @param {string|null} note @param {number} count @param {string} actorUserId
+ */
+export function createPremiumCodeBatch(planId, note, count, actorUserId) {
+  if (!planById(planId)) throw new Error('PLAN_NOT_FOUND');
+  const amount = Math.min(10, Math.max(1, Number(count) || 1));
+  return withTransaction(() => {
+    const codes = [];
+    for (let i = 0; i < amount; i++) codes.push(createPremiumCode(planId, note));
+    recordPremiumCodeAction({ action: 'create', planId, amount, result: 'created', actorUserId });
+    return codes;
+  });
+}
+
+/**
+ * Spärrar en ännu oanvänd kod via dess publika code_id (12 tecken av hashen).
+ * Använd eller prenumeration rörs aldrig: en redan inlöst kod behåller sin
+ * period. Anropas bara efter adminkontroll i HTTP-lagret.
+ * @param {string} rawCodeId @param {string} actorUserId
+ */
+export function revokePremiumCode(rawCodeId, actorUserId) {
+  const codeId = String(rawCodeId ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(codeId)) return { ok: false, reason: 'NOT_FOUND' };
+  return withTransaction(() => {
+    // Prefixet kan i teorin matcha två rader. Då avbryts åtgärden i stället för
+    // att gissa, så fel kod aldrig spärras.
+    const rows = db.prepare('SELECT code_hash, plan_id, used_at, revoked_at FROM premium_codes WHERE code_hash LIKE ? LIMIT 2')
+      .all(`${codeId}%`);
+    if (!rows.length) return { ok: false, reason: 'NOT_FOUND' };
+    if (rows.length > 1) return { ok: false, reason: 'AMBIGUOUS' };
+    const row = rows[0];
+    const planId = String(row.plan_id);
+    const usedAt = row.used_at == null ? null : String(row.used_at);
+    if (row.revoked_at) {
+      return {
+        ok: true, alreadyRevoked: true, codeId, planId,
+        revokedAt: String(row.revoked_at), usedAt,
+      };
+    }
+    const revokedAt = nowIso();
+    const updated = db.prepare('UPDATE premium_codes SET revoked_at = ? WHERE code_hash = ? AND revoked_at IS NULL')
+      .run(revokedAt, row.code_hash);
+    if (!updated.changes) throw new Error('PREMIUM_CODE_REVOKE_RACE');
+    recordPremiumCodeAction({
+      action: 'revoke', codeId, planId, amount: 1, result: 'revoked', actorUserId,
+    });
+    return { ok: true, alreadyRevoked: false, codeId, planId, revokedAt, usedAt };
+  });
 }
 
 export function redeemPremiumCode(userId, rawCode) {
@@ -1781,6 +1846,10 @@ export function redeemPremiumCode(userId, rawCode) {
       }
     }
     if (!row) return { ok: false, reason: 'NOT_FOUND' };
+    // H3.7.28: en spärrad kod får aldrig aktivera Premium. Kontrollen ligger i
+    // samma transaktion som markeringen nedan, så en samtidig återkallelse och
+    // inlösen kan inte båda lyckas.
+    if (row.revoked_at) return { ok: false, reason: 'REVOKED' };
     // used_at kontrolleras också: när ett konto raderas blir used_by NULL genom
     // foreign key-regeln, och koden får inte bli användbar igen av den orsaken.
     if (row.used_by || row.used_at) return { ok: false, reason: 'USED' };

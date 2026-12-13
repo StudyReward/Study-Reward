@@ -103,7 +103,7 @@ import {
   PLANS, priceList, planById, planSummary, paymentsConfigured, paymentsEnabled,
   paymentsEnabledValueUnknown, subscriptionFor, isPremium, activate,
   createCheckout as stripeCheckout, confirmCheckout as stripeConfirm, expireCheckoutSession,
-  createPremiumCode, redeemPremiumCode, premiumCodeList, aiAllowance,
+  createPremiumCodeBatch, redeemPremiumCode, premiumCodeList, revokePremiumCode, aiAllowance,
   createOrder, orderById, orderPayloadById, userOrders, pendingOrders, allOrders, markOrderPaid, cancelOrder, invoiceInstructions,
   expireOrder, failOrder, expireStaleOrders, noteOrder, appendOrderNote, ORDER_CURRENCY,
   stripeEventSeen, recordStripeEvent, noteStripeIncident, resolveStripeIncident,
@@ -3468,6 +3468,9 @@ const handlers = {
     const result = redeemPremiumCode(user.id, ctx.body.code);
     if (result.ok) drainOutbox();
     if (!result.ok) {
+      if (result.reason === 'REVOKED') {
+        throw new HttpError(400, 'CODE_REVOKED', 'Den koden är inte giltig.');
+      }
       throw new HttpError(
         400,
         result.reason === 'USED' ? 'CODE_USED' : 'CODE_NOT_FOUND',
@@ -4953,9 +4956,39 @@ const handlers = {
     const plan = planById(String(ctx.body.planId ?? '1m'));
     if (!plan) throw new HttpError(400, 'BAD_PLAN', 'Välj 1, 3 eller 6 månader.');
     const count = Math.min(10, Math.max(1, Number(ctx.body.count) || 1));
-    const codes = [];
-    for (let i = 0; i < count; i++) codes.push(createPremiumCode(plan.id, String(ctx.body.note ?? '').slice(0, 100) || null));
+    // H3.7.28: koderna och granskningsraden skrivs i samma transaktion.
+    const codes = createPremiumCodeBatch(
+      plan.id, String(ctx.body.note ?? '').slice(0, 100) || null, count, admin.id,
+    );
     return { status: 201, body: { codes, planId: plan.id } };
+  },
+
+  revokePremiumCodeHandler(ctx) {
+    const admin = requireAdmin(ctx);
+    // Samma tak som skapandet: en komprometterad session kan inte spärra
+    // hundratals koder i en burst.
+    enforceAttempt(ctx, `premium-codes:revoke:${admin.id}`, {
+      limit: 30, windowMs: 15 * 60_000,
+      message: 'För många spärrade koder. Vänta {seconds} sekunder och försök igen.',
+    });
+    const result = revokePremiumCode(ctx.params.id, admin.id);
+    if (!result.ok) {
+      if (result.reason === 'AMBIGUOUS') {
+        throw new HttpError(409, 'CODE_AMBIGUOUS', 'Kod-ID:t matchar flera koder. Kontrollera listan och försök igen.');
+      }
+      throw new HttpError(404, 'CODE_NOT_FOUND', 'Koden hittades inte.');
+    }
+    // Idempotent: en andra begäran svarar 200 med alreadyRevoked och skriver
+    // ingen ny granskningsrad. En redan inlöst kod behåller sin period.
+    return {
+      body: {
+        codeId: result.codeId,
+        planId: result.planId,
+        revokedAt: result.revokedAt,
+        alreadyRevoked: result.alreadyRevoked,
+        usedAt: result.usedAt,
+      },
+    };
   },
 
   adminOffers(ctx) {
@@ -5380,6 +5413,7 @@ const ROUTES = [
   ['POST', '/api/parent/requests/:id/decide', handlers.decideChildReward, { parentOnly: true }],
   ['GET', '/api/admin/premium-codes', handlers.adminPremiumCodes, { parentOnly: true }],
   ['POST', '/api/admin/premium-codes', handlers.createPremiumCodeHandler, { parentOnly: true }],
+  ['POST', '/api/admin/premium-codes/:id/revoke', handlers.revokePremiumCodeHandler, { parentOnly: true }],
   ['GET', '/api/admin/offers', handlers.adminOffers, { parentOnly: true }],
   ['POST', '/api/admin/offers', handlers.createOffer, { parentOnly: true }],
   ['PUT', '/api/admin/offers/:id', handlers.updateOffer, { parentOnly: true }],

@@ -695,10 +695,10 @@ oavsett `PAYMENTS_ENABLED`, eftersom de inte är en betalning.
 
 | Åtgärd | Vem | Skydd i koden |
 | --- | --- | --- |
-| Skapa koder | Endast `admin`, i föräldraläge | Max 10 per anrop, 30 anrop per 15 min; koden visas **en gång** |
-| Lista koder | Endast `admin` | Endast hash-id, plan, anteckning och tider – aldrig klartext |
+| Skapa koder | Endast `admin`, i föräldraläge | Max 10 per anrop, 30 anrop per 15 min; koden visas **en gång**; skapandet auditloggas |
+| Lista koder | Endast `admin` | Endast hash-id, plan, anteckning, skapad, inlöst och spärrad – aldrig klartext |
 | Lösa in | Inloggat konto | 80 bitars slump, 10 försök per konto/15 min och ett IP-tak; engångskod |
-| Återkalla/ogiltigförklara | **Saknas** | Ingen endpoint; en läckt men oanvänd kod kan inte spärras |
+| Spärra oanvänd kod | Endast `admin`, i föräldraläge | `POST /api/admin/premium-codes/:id/revoke`; idempotent; auditloggas |
 
 Regler för distribution:
 
@@ -708,9 +708,35 @@ Regler för distribution:
   namn eller e-post.
 - En inlöst kod kan inte återanvändas. Premium kan därefter bara ändras via
   adminåtgärderna på ordern eller incidenten, som kräver orsak och loggas.
-- **Saknad återkallelse är en känd lucka (P2).** Tills den finns: skapa koder i
-  små batcher, lämna ut dem först vid behov och spara vilka som skickats till
-  vem utanför appen.
+- **Spärra en oanvänd kod:** `POST /api/admin/premium-codes/:id/revoke` med
+  `code_id` från listan (12 tecken av hashen). Första svaret har
+  `alreadyRevoked: false`; en upprepad begäran svarar 200 med
+  `alreadyRevoked: true` och skriver ingen ny rad. En spärrad kod kan inte lösas
+  in: redeem svarar `400 CODE_REVOKED` och ingen period skapas.
+- **En inlöst kod påverkas inte av spärren.** Perioden ligger kvar med samma
+  status och utgångsdatum. Spärren stänger bara framtida inlösen; den raderar
+  aldrig Premium automatiskt. Ska en redan inlöst kod dras tillbaka krävs en
+  separat adminåtgärd på ordern eller incidenten, med orsak.
+- **Audit:** tabellen `premium_code_admin_actions` är append-only. Varje
+  skapande (aktör, plan, antal, tid) och varje spärr (aktör, `code_id`, plan,
+  tid, resultat) får en rad. Klartextkoden skrivs aldrig dit.
+
+### Vid läckt kod
+
+1. Hämta `code_id` i adminlistan (matcha på plan, tid och anteckning). Listan
+   visar de 50 senaste koderna; för en äldre kod hämtas prefixet ur
+   `premium_codes` (endast `substr(code_hash, 1, 12)`, aldrig klartext).
+2. Spärra direkt med revoke-endpointen. Kontrollera att svaret har
+   `alreadyRevoked: false`.
+3. Läs `used_at` i listan. Är koden redan inlöst har spärren ingen effekt på
+   den perioden – kontrollera om inlösen var legitim. Vid missbruk: dra in
+   Premium via order-/incidentåtgärden med orsak, så att det loggas.
+4. Läs `premium_code_admin_actions` för att se vem som skapade batchen och när.
+   Jämför med `created_at` och `note` för att hitta andra koder i samma batch.
+5. Spärra alla oanvända koder i batchen. Skicka aldrig ut en ny kopia av samma
+   kod; skapa en ny batch i stället.
+6. Skriv i incidentloggen: tid, `code_id`, antal spärrade koder, om någon kod
+   hann lösas in och vilken åtgärd som godkändes.
 
 ## 13. Olay kaydı şablonu
 

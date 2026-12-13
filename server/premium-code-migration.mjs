@@ -24,6 +24,7 @@ export const PREMIUM_CODES_HASH_ONLY_TABLE = `CREATE TABLE premium_codes_hash_on
   used_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   used_at TEXT,
   subscription_id TEXT,
+  revoked_at TEXT,
   CHECK (length(code_hash) = 64 AND code_hash NOT GLOB '*[^0-9a-f]*')
 )`;
 
@@ -129,17 +130,21 @@ export function migratePremiumCodesToHashOnly({ database, apply = false }) {
     // H3.6.98 (granskning): läsningen och räkningen sker inuti skrivlåset. Låg
     // de före BEGIN IMMEDIATE kunde en kod som skapades i mellanrummet varken
     // kopieras eller räknas, och DROP TABLE skulle då tysta tappa den.
-    const rows = database.prepare('SELECT code, code_hash, plan_id, note, created_at, used_by, used_at, subscription_id FROM premium_codes').all();
+    // H3.7.28: revoked_at finns bara i en databas som har startats med den nya
+    // koden. Kolumnen kopieras när den finns, annars sätts NULL (giltig kod).
+    const hasRevokedAt = columnsOf(database).includes('revoked_at');
+    const rows = database.prepare(`SELECT code, code_hash, plan_id, note, created_at, used_by, used_at, subscription_id${hasRevokedAt ? ', revoked_at' : ''} FROM premium_codes`).all();
     before = Number(database.prepare('SELECT COUNT(*) AS n FROM premium_codes').get()?.n ?? 0);
     database.exec('DROP TABLE IF EXISTS premium_codes_hash_only');
     database.exec(PREMIUM_CODES_HASH_ONLY_TABLE);
     const insert = database.prepare(`INSERT INTO premium_codes_hash_only
-      (code_hash, plan_id, note, created_at, used_by, used_at, subscription_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      (code_hash, plan_id, note, created_at, used_by, used_at, subscription_id, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const row of rows) {
       insert.run(
         hashForRow(row).hash,
         row.plan_id, row.note, row.created_at, row.used_by, row.used_at, row.subscription_id,
+        hasRevokedAt ? row.revoked_at : null,
       );
     }
     const copied = Number(database.prepare('SELECT COUNT(*) AS n FROM premium_codes_hash_only').get()?.n ?? 0);

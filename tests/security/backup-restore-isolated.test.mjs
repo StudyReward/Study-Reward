@@ -67,6 +67,11 @@ try {
   source = db;
   const journalMode = db.prepare('PRAGMA journal_mode').get()?.journal_mode;
   check('källdatabasen använder WAL', String(journalMode).toLowerCase() === 'wal', String(journalMode));
+  // Schemat skrivs också i WAL. Töm den innan scenariot byggs, så att raderna
+  // nedan garanterat bara finns i WAL även när schemat får fler tabeller
+  // (autocheckpoint är 256 sidor). Detta ändrar inte kontrollen: en kopia av
+  // huvudfilen utan WAL får fortfarande inte innehålla de nya raderna.
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
 
   const now = new Date().toISOString();
   const future = new Date(Date.now() + 86_400_000).toISOString();

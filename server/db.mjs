@@ -555,6 +555,7 @@ CREATE TABLE IF NOT EXISTS premium_codes (
   used_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   used_at TEXT,
   subscription_id TEXT,
+  revoked_at TEXT,
   CHECK (length(code_hash) = 64 AND code_hash NOT GLOB '*[^0-9a-f]*')
 );
 
@@ -568,6 +569,10 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id, expi
 const premiumCodeColumns = db.prepare('PRAGMA table_info(premium_codes)').all().map((c) => c.name);
 if (!premiumCodeColumns.includes('code_hash')) db.exec('ALTER TABLE premium_codes ADD COLUMN code_hash TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_premium_codes_hash ON premium_codes(code_hash) WHERE code_hash IS NOT NULL');
+// H3.7.28: en kod kan spärras innan den har lösts in. NULL betyder giltig, så
+// alla befintliga koder behåller sin verkan. ALTER är idempotent och rör inga
+// prenumerationsrader.
+if (!premiumCodeColumns.includes('revoked_at')) db.exec('ALTER TABLE premium_codes ADD COLUMN revoked_at TEXT');
 
 // Migrering: ordern kopplas till Stripes betalning (payment_intent) så att en
 // återbetalning eller tvist kan matchas tillbaka till rätt kund och period.
@@ -841,6 +846,23 @@ CREATE TABLE IF NOT EXISTS payment_admin_actions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_payment_admin_actions_order ON payment_admin_actions(order_id, created_at);
+
+-- H3.7.28: append-only spår av adminåtgärder som bara rör Premiumkoder. Här
+-- finns aldrig klartextkoden, bara en kort code_id (hashprefix), plan, antal,
+-- resultat och aktör. Ingen betalning eller Stripe-åtgärd loggas här.
+CREATE TABLE IF NOT EXISTS premium_code_admin_actions (
+  id TEXT PRIMARY KEY,
+  action TEXT NOT NULL CHECK (action IN ('create', 'revoke')),
+  code_id TEXT,
+  plan_id TEXT,
+  amount INTEGER NOT NULL CHECK (amount BETWEEN 1 AND 10),
+  result TEXT NOT NULL,
+  actor_user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_premium_code_admin_actions_created
+  ON premium_code_admin_actions(created_at);
 
 -- H3.6: inga nya index läggs på payment_refunds/payment_disputes. En äldre
 -- migrering kan återställa en databas genom att ta bort kolumner (t.ex.
