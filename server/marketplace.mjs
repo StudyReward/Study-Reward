@@ -764,7 +764,7 @@ function seedScentiqueLogo() {
 
 function seedScentique() {
   const ts = nowIso();
-  const created = db.prepare(`INSERT OR IGNORE INTO partners
+  db.prepare(`INSERT OR IGNORE INTO partners
     (id, name, description, offer, website, active, sort_order, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)`)
     .run(SCENTIQUE.partnerId, SCENTIQUE.name, SCENTIQUE.description, SCENTIQUE.offer,
@@ -774,7 +774,10 @@ function seedScentique() {
     VALUES (?, ?, ?, ?, ?, 'deduct', 1, ?, ?, ?)`)
     .run(SCENTIQUE.rewardId, SCENTIQUE.partnerId, SCENTIQUE.rewardTitle,
       SCENTIQUE.rewardDescription, SCENTIQUE.pointsCost, SCENTIQUE.sharedCode, ts, ts);
-  if (created.changes === 1) seedScentiqueLogo();
+  // Logotypen läggs till så snart filen finns i repot, även om partnern redan
+  // skapades innan filen lades in. En logotyp som en administratör har laddat
+  // upp skrivs aldrig över (logo_data IS NULL).
+  seedScentiqueLogo();
 }
 
 seedScentique();
