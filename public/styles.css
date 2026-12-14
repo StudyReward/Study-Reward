@@ -271,17 +271,23 @@ textarea{resize:vertical;min-height:90px}
 }
 
 /* ---------- partner-marknad ---------- */
-.partner-card{padding:20px}
-.partner-head{display:flex;gap:16px;align-items:flex-start}
+.partner-card{padding:16px;margin-bottom:14px}
+.partner-head{display:flex;gap:12px;align-items:flex-start}
 .partner-logo{width:72px;height:72px;border-radius:18px;object-fit:cover;background:var(--blush);flex:none;border:1px solid var(--line)}
 .partner-logo-sm{width:38px;height:38px;border-radius:11px}
 .partner-logo-fallback{display:grid;place-items:center;font-size:26px;font-weight:800;color:var(--berry)}
-.partner-card .partner-logo{width:132px;height:76px;border-radius:14px;object-fit:contain;background:#fff;padding:8px}
-.partner-meta h2{margin:2px 0 6px;font-size:21px;letter-spacing:-.02em}
-.partner-meta p{margin:0}
-.partner-offer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px;padding:10px 12px;border-radius:14px;background:var(--blush);border:1px solid rgba(201,39,80,.16)}
+/* Logotypen skalas efter höjden och behåller sina proportioner. Den beskärs
+   aldrig och får ingen egen bakgrund som ändrar originalutseendet. */
+.partner-card .partner-logo{width:auto;height:52px;max-width:108px;border-radius:10px;object-fit:contain;background:transparent;padding:0;border:0}
+.partner-meta{min-width:0;flex:1}
+.partner-meta h2{margin:0 0 4px;font-size:18px;letter-spacing:-.02em}
+.partner-meta p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.partner-site{white-space:nowrap}
+.partner-offer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border-radius:12px;background:var(--blush);border:1px solid rgba(201,39,80,.16)}
 .partner-offer .small{font-weight:600}
-.reward-card .discount{font-size:19px}
+.partner-rewards{margin-top:12px}
+.reward-card{padding:14px}
+.reward-card .discount{font-size:17px}
 
 /* ---------- admin ---------- */
 .table{width:100%;border-collapse:collapse;font-size:13.5px}
@@ -998,4 +1004,7 @@ textarea{resize:vertical;min-height:90px}
 @media(max-width:520px){
   .home-stats{grid-template-columns:repeat(3,1fr)}
   .home-stat-v{font-size:19px}
+  .partner-card{padding:14px}
+  .partner-card .partner-logo{height:44px;max-width:92px}
+  .partner-meta h2{font-size:17px}
 }

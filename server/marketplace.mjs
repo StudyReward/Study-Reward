@@ -9,6 +9,7 @@
 // tabellerna är egna och en äldre server ignorerar dem. Därför kan en
 // återställd äldre kod köra mot samma databas utan att någon befintlig rad
 // ändras, och H3.5:s versionsvakt (och dess tester) är oförändrad.
+import fs from 'node:fs';
 import { db, newId, nowIso } from './db.mjs';
 import { award, balance } from './points.mjs';
 import { withTransaction } from './learning.mjs';
@@ -98,7 +99,37 @@ CREATE TABLE IF NOT EXISTS reward_redemptions (
 
 CREATE INDEX IF NOT EXISTS idx_redemptions_user ON reward_redemptions(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_redemptions_partner ON reward_redemptions(partner_id, created_at);
+
+-- Ett erbjudande kan ha en delad rabattkod (t.ex. TRAVEL) som gäller för alla
+-- elever. Den koden finns bara i partner_rewards.shared_code och lämnas ut
+-- först när eleven har låst upp erbjudandet. Upplåsningen sparas här i stället
+-- för i reward_redemptions, eftersom en delad kod inte kan tillhöra en enda
+-- elev i kodpoolen. Poängavdraget sker i samma transaktion som raden.
+CREATE TABLE IF NOT EXISTS reward_shared_unlocks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  partner_id TEXT NOT NULL,
+  reward_id TEXT NOT NULL REFERENCES partner_rewards(id) ON DELETE CASCADE,
+  partner_name TEXT NOT NULL,
+  reward_title TEXT NOT NULL,
+  code TEXT NOT NULL,
+  points_cost INTEGER NOT NULL,
+  points_spent INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (user_id, reward_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_unlocks_user ON reward_shared_unlocks(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_shared_unlocks_reward ON reward_shared_unlocks(reward_id);
 `);
+
+// Additiv kolumn för delade koder. ALTER TABLE har ingen IF NOT EXISTS, så
+// kolumnen läggs bara till när den saknas. schema_version höjs inte: en äldre
+// server ignorerar kolumnen och alla befintliga rader är oförändrade.
+const rewardColumns = db.prepare('PRAGMA table_info(partner_rewards)').all().map((row) => String(row.name));
+if (!rewardColumns.includes('shared_code')) {
+  db.exec('ALTER TABLE partner_rewards ADD COLUMN shared_code TEXT');
+}
 
 const pointsModeDefault = () => (String(process.env.MARKETPLACE_POINTS_MODE || '').toLowerCase() === 'none' ? 'none' : 'deduct');
 
@@ -207,10 +238,12 @@ export function studentMarketplace(userId) {
     db.prepare("SELECT reward_id, COUNT(*) AS n FROM reward_codes WHERE status = 'available' GROUP BY reward_id")
       .all().map((row) => [row.reward_id, row.n]),
   );
-  const claimed = new Map(
-    db.prepare('SELECT * FROM reward_redemptions WHERE user_id = ?').all(userId)
-      .map((row) => [row.reward_id, redemptionPayload(row)]),
-  );
+  const ownRedemptions = db.prepare('SELECT * FROM reward_redemptions WHERE user_id = ?').all(userId);
+  const ownSharedUnlocks = db.prepare('SELECT * FROM reward_shared_unlocks WHERE user_id = ?').all(userId);
+  /** @type {Map<any, ReturnType<typeof redemptionPayload>>} */
+  const claimed = new Map();
+  for (const row of ownRedemptions) claimed.set(row.reward_id, redemptionPayload(row));
+  for (const row of ownSharedUnlocks) claimed.set(row.reward_id, sharedRedemptionPayload(row));
   return {
     balance: total,
     partners: partners.map((partner) => ({
@@ -226,6 +259,8 @@ export function studentMarketplace(userId) {
     rewards: rewards.map((reward) => {
       const codesLeft = Number(available.get(reward.id) ?? 0);
       const redemption = claimed.get(reward.id) ?? null;
+      // Delade koder har ingen kodpool. shared_code skickas aldrig med här.
+      const shared = Boolean(reward.shared_code);
       return {
         id: reward.id,
         partnerId: reward.partner_id,
@@ -235,18 +270,33 @@ export function studentMarketplace(userId) {
         pointsCost: reward.points_cost,
         pointsMode: reward.points_mode,
         pointsSpent: redemption?.pointsSpent ?? (reward.points_mode === 'deduct' ? Number(reward.points_cost) : 0),
-        availableCodes: codesLeft,
-        canUnlock: !redemption && total >= Number(reward.points_cost) && codesLeft > 0,
+        availableCodes: shared ? 1 : codesLeft,
+        canUnlock: !redemption && total >= Number(reward.points_cost) && (shared || codesLeft > 0),
         claimed: Boolean(redemption),
         redemption,
       };
     }),
-    redemptions: db.prepare('SELECT * FROM reward_redemptions WHERE user_id = ? ORDER BY created_at DESC').all(userId)
-      .map(redemptionPayload),
+    redemptions: [...ownRedemptions.map(redemptionPayload), ...ownSharedUnlocks.map(sharedRedemptionPayload)]
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
   };
 }
 
 function redemptionPayload(row) {
+  return {
+    id: row.id,
+    rewardId: row.reward_id,
+    partnerId: row.partner_id,
+    partnerName: row.partner_name,
+    rewardTitle: row.reward_title,
+    code: row.code,
+    pointsCost: row.points_cost,
+    pointsSpent: row.points_spent,
+    createdAt: row.created_at,
+  };
+}
+
+/** Samma svarsform som redemptionPayload, men för ett erbjudande med delad kod. */
+function sharedRedemptionPayload(row) {
   return {
     id: row.id,
     rewardId: row.reward_id,
@@ -277,15 +327,47 @@ export function activateReward(user, rewardId) {
       throw new MarketplaceError(409, 'REWARD_INACTIVE', 'Belöningen är inte tillgänglig just nu.');
     }
 
-    const existing = db.prepare('SELECT * FROM reward_redemptions WHERE user_id = ? AND reward_id = ?').get(user.id, rewardId);
+    const shared = Boolean(reward.shared_code);
+    const existing = shared
+      ? db.prepare('SELECT * FROM reward_shared_unlocks WHERE user_id = ? AND reward_id = ?').get(user.id, rewardId)
+      : db.prepare('SELECT * FROM reward_redemptions WHERE user_id = ? AND reward_id = ?').get(user.id, rewardId);
     if (existing) {
-      return { redemption: redemptionPayload(existing), balance: balance(user.id), alreadyClaimed: true };
+      return {
+        redemption: shared ? sharedRedemptionPayload(existing) : redemptionPayload(existing),
+        balance: balance(user.id),
+        alreadyClaimed: true,
+      };
     }
 
     const total = Number(balance(user.id) ?? 0);
     const pointsCost = Number(reward.points_cost);
     if (total < pointsCost) {
       throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', `Du behöver ${pointsCost - total} poäng till för att låsa upp den här belöningen.`);
+    }
+
+    // Poängen dras på samma sätt i båda lägena. Avdraget ligger i en egen
+    // funktion så att den delade koden och kodpoolen delar exakt samma regel.
+    const spend = () => {
+      if (reward.points_mode !== 'deduct') return 0;
+      const deduction = award(user.id, -pointsCost, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
+      if (!deduction.awarded) throw new MarketplaceError(409, 'UNLOCK_FAILED', 'Upplåsningen kunde inte genomföras. Försök igen.');
+      if (Number(balance(user.id)) < 0) throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', 'Du har inte tillräckligt med poäng.');
+      return pointsCost;
+    };
+
+    // En delad kod har ingen kodpool: koden ligger på belöningen och lämnas
+    // ut först här, efter poängkontrollen.
+    if (shared) {
+      const pointsSpent = spend();
+      const id = newId();
+      const ts = nowIso();
+      db.prepare(`INSERT INTO reward_shared_unlocks
+        (id, user_id, partner_id, reward_id, partner_name, reward_title, code, points_cost, points_spent, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, user.id, reward.partner_id, reward.id, reward.partner_name, reward.title,
+          String(reward.shared_code), pointsCost, pointsSpent, ts);
+      const row = db.prepare('SELECT * FROM reward_shared_unlocks WHERE id = ?').get(id);
+      return { redemption: sharedRedemptionPayload(row), balance: balance(user.id), alreadyClaimed: false };
     }
 
     const candidate = db.prepare(
@@ -295,14 +377,7 @@ export function activateReward(user, rewardId) {
       throw new MarketplaceError(409, 'NO_CODES_AVAILABLE', 'Det finns inga tillgängliga koder kvar just nu. Försök igen senare.');
     }
 
-    let pointsSpent = 0;
-    if (reward.points_mode === 'deduct') {
-      const deduction = award(user.id, -pointsCost, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
-      if (!deduction.awarded) throw new MarketplaceError(409, 'UNLOCK_FAILED', 'Upplåsningen kunde inte genomföras. Försök igen.');
-      if (Number(balance(user.id)) < 0) throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', 'Du har inte tillräckligt med poäng.');
-      pointsSpent = pointsCost;
-    }
-
+    const pointsSpent = spend();
     const ts = nowIso();
     const claimed = db.prepare(
       "UPDATE reward_codes SET status = 'assigned', assigned_user_id = ?, assigned_at = ?, updated_at = ? WHERE id = ? AND status = 'available'",
@@ -399,7 +474,8 @@ export function updatePartner(id, input) {
 export function deletePartner(id) {
   const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
-  const history = Number(db.prepare('SELECT COUNT(*) AS n FROM reward_redemptions WHERE partner_id = ?').get(id)?.n ?? 0);
+  const history = Number(db.prepare('SELECT COUNT(*) AS n FROM reward_redemptions WHERE partner_id = ?').get(id)?.n ?? 0)
+    + Number(db.prepare('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE partner_id = ?').get(id)?.n ?? 0);
   if (history) {
     throw new MarketplaceError(409, 'PARTNER_HAS_HISTORY',
       'Företaget har inlösta belöningar och kan inte tas bort. Stäng av det i stället så att historiken finns kvar.');
@@ -491,7 +567,8 @@ export function updateReward(id, input) {
 export function deleteReward(id) {
   const existing = db.prepare('SELECT id FROM partner_rewards WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_REWARD', 'Belöningen hittades inte.');
-  const used = Number(db.prepare("SELECT COUNT(*) AS n FROM reward_codes WHERE reward_id = ? AND status IN ('assigned', 'redeemed')").get(id)?.n ?? 0);
+  const used = Number(db.prepare("SELECT COUNT(*) AS n FROM reward_codes WHERE reward_id = ? AND status IN ('assigned', 'redeemed')").get(id)?.n ?? 0)
+    + Number(db.prepare('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE reward_id = ?').get(id)?.n ?? 0);
   if (used) {
     throw new MarketplaceError(409, 'REWARD_IN_USE',
       'Belöningen har koder som delats ut eller använts och kan därför inte tas bort. Stäng av den i stället.');
@@ -634,5 +711,70 @@ export function marketplaceStats() {
     assignedCodes: one("SELECT COUNT(*) AS n FROM reward_codes WHERE status = 'assigned'"),
     redeemedCodes: one("SELECT COUNT(*) AS n FROM reward_codes WHERE status = 'redeemed'"),
     redemptions: one('SELECT COUNT(*) AS n FROM reward_redemptions'),
+    sharedUnlocks: one('SELECT COUNT(*) AS n FROM reward_shared_unlocks'),
   };
 }
+
+// ---------------------------------------------------------------- startdata
+// Scentique är appens första riktiga partner. Erbjudandet kostar 500 poäng och
+// har en delad kod (TRAVEL) som alla elever får efter upplåsning. Erbjudandets
+// texter innehåller medvetet inte koden, eftersom de visas före upplåsning.
+//
+// Raderna läggs bara till när de saknas (INSERT OR IGNORE), så en
+// administratör kan redigera eller stänga av dem utan att ändringen skrivs
+// över vid nästa start.
+const SCENTIQUE = {
+  partnerId: 'partner-scentique',
+  rewardId: 'reward-scentique-travel',
+  name: 'Scentique',
+  description: 'Scentique är en svensk parfymbutik på nätet med designer- och nischparfymer till några av Sveriges lägsta priser. Hos Scentique kan du också sälja eller byta in parfymer du inte längre använder.',
+  offer: 'Få en påfyllningsbar reseflaska på köpet vid köp över 499 kr.',
+  website: 'https://scentique.se/',
+  rewardTitle: 'Påfyllningsbar reseflaska',
+  rewardDescription: 'Reseflaskan skickas med när du handlar för över 499 kr på scentique.se.',
+  pointsCost: 500,
+  sharedCode: 'TRAVEL',
+};
+
+/**
+ * Lägger den medföljande logotypen i databasen när partnern skapas. Filen är
+ * en del av repot och samma kontroll av filtyp och storlek som vid en
+ * uppladdning görs här. En administratör kan byta logotypen senare.
+ */
+function seedScentiqueLogo() {
+  const candidates = [
+    ['scentique-logo.png', 'image/png'],
+    ['scentique-logo.jpg', 'image/jpeg'],
+  ];
+  for (const [file, mime] of candidates) {
+    let buffer;
+    try {
+      buffer = fs.readFileSync(new URL(`../public/assets/${file}`, import.meta.url));
+    } catch {
+      continue;
+    }
+    if (!buffer.length || buffer.length > MAX_LOGO_BYTES) continue;
+    const signature = LOGO_TYPES.get(mime);
+    if (!signature || !signature.every((byte, index) => buffer[index] === byte)) continue;
+    db.prepare('UPDATE partners SET logo_mime = ?, logo_data = ?, updated_at = ? WHERE id = ? AND logo_data IS NULL')
+      .run(mime, buffer, nowIso(), SCENTIQUE.partnerId);
+    return;
+  }
+}
+
+function seedScentique() {
+  const ts = nowIso();
+  const created = db.prepare(`INSERT OR IGNORE INTO partners
+    (id, name, description, offer, website, active, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)`)
+    .run(SCENTIQUE.partnerId, SCENTIQUE.name, SCENTIQUE.description, SCENTIQUE.offer,
+      SCENTIQUE.website, ts, ts);
+  db.prepare(`INSERT OR IGNORE INTO partner_rewards
+    (id, partner_id, title, description, points_cost, points_mode, active, shared_code, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'deduct', 1, ?, ?, ?)`)
+    .run(SCENTIQUE.rewardId, SCENTIQUE.partnerId, SCENTIQUE.rewardTitle,
+      SCENTIQUE.rewardDescription, SCENTIQUE.pointsCost, SCENTIQUE.sharedCode, ts, ts);
+  if (created.changes === 1) seedScentiqueLogo();
+}
+
+seedScentique();

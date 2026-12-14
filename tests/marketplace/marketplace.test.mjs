@@ -297,6 +297,76 @@ try {
     count('SELECT COUNT(*) AS n FROM partner_rewards WHERE id = ?', tempReward.id) === 0
       && count('SELECT COUNT(*) AS n FROM reward_codes WHERE code = ?', 'TEMP-1') === 0);
 
+  // ------------------------------------------- Scentique: 500 poäng, delad kod
+  const scentiqueMarket = await alice.api.get('/api/marketplace');
+  const scentiquePartner = scentiqueMarket.body.partners.find((p) => p.name === 'Scentique');
+  check('scentique: företaget finns i elevvyn', Boolean(scentiquePartner), scentiqueMarket.text);
+  const scentiqueReward = scentiqueMarket.body.rewards.find((r) => r.partnerId === scentiquePartner?.id);
+  check('scentique: erbjudandet kostar 500 poäng', scentiqueReward?.pointsCost === 500, JSON.stringify(scentiqueReward));
+  check('scentique: webbadressen är rätt', scentiquePartner?.website === 'https://scentique.se/');
+  check('scentique: koden syns inte i elevvyn före upplåsning',
+    !JSON.stringify(scentiqueMarket.body).includes('TRAVEL'));
+  check('scentique: koden syns inte i adminlistorna',
+    !JSON.stringify((await admin.api.get('/api/admin/partners')).body).includes('TRAVEL')
+      && !JSON.stringify((await admin.api.get('/api/admin/marketplace/rewards')).body).includes('TRAVEL'));
+
+  const zeroUnlock = await alice.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {});
+  check('scentique: elev med 0 poäng kan inte låsa upp', zeroUnlock.status === 400
+    && zeroUnlock.body.error.code === 'NOT_ENOUGH_POINTS', zeroUnlock.text);
+  check('scentique: 0 poäng drogs inte', balanceOf(alice.userId) === 0);
+
+  const low = await newAccount('Låg');
+  grant(low.userId, 499, 'low-start');
+  const lowUnlock = await low.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {});
+  check('scentique: elev med 499 poäng kan inte låsa upp', lowUnlock.status === 400
+    && lowUnlock.body.error.code === 'NOT_ENOUGH_POINTS', lowUnlock.text);
+  check('scentique: 499 poäng drogs inte', balanceOf(low.userId) === 499);
+
+  const exact = await newAccount('Exakt');
+  grant(exact.userId, 500, 'exact-start');
+  const exactUnlock = await exact.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {});
+  check('scentique: elev med exakt 500 poäng kan låsa upp', exactUnlock.status === 201, exactUnlock.text);
+  check('scentique: koden TRAVEL visas efter upplåsning',
+    exactUnlock.body?.redemption?.code === 'TRAVEL', exactUnlock.text);
+  check('scentique: exakt 500 poäng drogs av', balanceOf(exact.userId) === 0, String(balanceOf(exact.userId)));
+
+  const exactMarket = (await exact.api.get('/api/marketplace')).body;
+  const exactReward = exactMarket.rewards.find((r) => r.id === scentiqueReward.id);
+  check('scentique: elevvyn visar upplåst erbjudande och kod', exactReward?.claimed === true
+    && exactReward.redemption.code === 'TRAVEL');
+  check('scentique: koden finns under mina belöningar', exactMarket.redemptions.some((r) => r.code === 'TRAVEL'));
+
+  const exactAgain = await exact.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {});
+  check('scentique: upprepad upplåsning är idempotent', exactAgain.status === 200
+    && exactAgain.body.alreadyClaimed === true && exactAgain.body.redemption.code === 'TRAVEL', exactAgain.text);
+  check('scentique: upprepad upplåsning drar inga poäng', balanceOf(exact.userId) === 0);
+  check('scentique: en upplåsningsrad per elev',
+    count('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE user_id = ?', exact.userId) === 1);
+
+  // Två samtidiga förfrågningar från samma elev får bara dra poäng en gång.
+  const racer = await newAccount('Racer');
+  grant(racer.userId, 500, 'racer-start');
+  const [raceA, raceB] = await Promise.all([
+    racer.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {}),
+    racer.api.post(`/api/marketplace/rewards/${scentiqueReward.id}/unlock`, {}),
+  ]);
+  check('scentique: två samtidiga förfrågningar ger en upplåsning',
+    [raceA.status, raceB.status].sort().join(',') === '200,201', `${raceA.status} ${raceA.text} / ${raceB.status} ${raceB.text}`);
+  check('scentique: samtidiga förfrågningar drar 500 poäng en gång', balanceOf(racer.userId) === 0);
+  check('scentique: samtidiga förfrågningar skapar en rad',
+    count('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE user_id = ?', racer.userId) === 1);
+
+  const otherMarket = JSON.stringify((await low.api.get('/api/marketplace')).body);
+  check('scentique: en annan elev ser inte koden', !otherMarket.includes('TRAVEL'));
+  check('scentique: en annan elev har ingen upplåsning',
+    count('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE user_id = ?', low.userId) === 0);
+  check('scentique: poängliggaren har en rad per upplåsning',
+    count("SELECT COUNT(*) AS n FROM points_ledger WHERE reason = 'Inlöst partnerbelöning' AND delta = -500") === 2);
+  if (scentiquePartner?.logoUrl) {
+    check('scentique: logotypen serveras till inloggad elev',
+      (await exact.api.get(`/api/partners/${scentiquePartner.id}/logo`)).status === 200);
+  }
+
   // ------------------------------------------------------- databasintegritet
   const integrity = one('PRAGMA integrity_check')?.integrity_check;
   check('databas: integrity_check är ok', integrity === 'ok', String(integrity));
@@ -313,7 +383,8 @@ try {
   check('databas: ingen kod har delats ut två gånger', duplicateClaims === 0);
 
   const deductedRows = count("SELECT COUNT(*) AS n FROM points_ledger WHERE reason = 'Inlöst partnerbelöning'");
-  const spentRedemptions = count('SELECT COUNT(*) AS n FROM reward_redemptions WHERE points_spent > 0');
+  const spentRedemptions = count('SELECT COUNT(*) AS n FROM reward_redemptions WHERE points_spent > 0')
+    + count('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE points_spent > 0');
   check('databas: en poängrad per betald upplåsning', deductedRows === spentRedemptions,
     `${deductedRows} rader, ${spentRedemptions} inlösen`);
 
