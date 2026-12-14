@@ -38,7 +38,7 @@ FROM ${NODE_BASE}
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
-    DATA_DIR=/var/lib/studyreward \
+    DATA_DIR=/data \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
 WORKDIR /app
@@ -51,13 +51,18 @@ COPY --chown=node:node public ./public
 COPY --chown=node:node content ./content
 COPY --chown=node:node scripts ./scripts
 
-# Datakatalogen skapas 0700 av appen själv; volymens rot måste ägas av
+# Datakatalogen skapas av appen själv; volymens rot måste ägas av
 # runtime-användaren, annars kan SQLite inte skapa DB/WAL/SHM.
-RUN mkdir -p /var/lib/studyreward && chown node:node /var/lib/studyreward
+#
+# /data är den sökväg som plattformen monterar den beständiga volymen på.
+# VOLUME-instruktionen är borttagen: den skapade en anonym volym i containern
+# som kunde skymma den riktiga volymen, så att datan inte sparades.
+RUN mkdir -p /data && chown node:node /data
 
+# Railway monterar volymen som root. Kör tjänsten med RAILWAY_RUN_UID=0 så att
+# containern får skrivrätt i /data. Sätt variabeln i tjänstens inställningar,
+# inte här. Egen server med docker-compose sätter DATA_DIR och user själv.
 USER node
-
-VOLUME ["/var/lib/studyreward"]
 EXPOSE 8080
 
 # H3.7.11: två prober med olika syfte.

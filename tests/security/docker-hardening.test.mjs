@@ -122,8 +122,10 @@ try {
   check('Dockerfile: kör som icke-root', /^USER node$/m.test(dockerfile));
   check('Dockerfile: SIGTERM når Node (exec-form, ingen shell)', /STOPSIGNAL SIGTERM/.test(dockerfile)
     && /CMD \["node", "server\/index\.mjs"\]/.test(dockerfile));
-  check('Dockerfile: healthcheck och persistent volym finns',
-    /HEALTHCHECK/.test(dockerfile) && /VOLUME \["\/var\/lib\/studyreward"\]/.test(dockerfile));
+  check('Dockerfile: healthcheck finns och datan skrivs till /data utan VOLUME',
+    /HEALTHCHECK/.test(dockerfile)
+      && /DATA_DIR=\/data\b/.test(dockerfile)
+      && !/^\s*VOLUME\b/m.test(dockerfile));
   check('Dockerfile: produktionsberoenden installeras utan devDependencies',
     /npm ci --omit=dev/.test(dockerfile));
   check('Dockerfile: digesten får inte ändras utan ny hämtning',
