@@ -11,6 +11,11 @@ import { toast } from './ui.js';
 
 const MODE_KEY = 'sr_audio_mode';
 
+// Ljudträning finns bara för årskurs 1–3. Appen slår av funktionen när den
+// inloggade eleven har en annan årskurs, så att knappar, kort och genvägar
+// försvinner även om en vy skulle rita dem.
+let audioEnabled = true;
+
 export const AUDIO_MODES = [
   { id: 'sjalv', label: 'Läs själv', hint: 'Inget läses upp automatiskt. Du trycker på högtalaren när du vill lyssna.' },
   { id: 'instruktioner', label: 'Lyssna på instruktioner', hint: 'Instruktioner läses upp automatiskt när de visas.' },
@@ -38,6 +43,18 @@ const joinSpeech = (parts) => parts
   .join(' ');
 
 export const audioSupported = () => Boolean(synth() && typeof window.SpeechSynthesisUtterance === 'function');
+
+/** Slår på eller stänger av ljudfunktionen för den inloggade eleven. */
+export function setAudioEnabled(value) {
+  audioEnabled = Boolean(value);
+  if (!audioEnabled) stopAudio();
+}
+
+/** True bara när eleven går i årskurs 1, 2 eller 3. */
+export function audioEnabledFor(profile, child) {
+  const grade = audioGradeFor(profile, child);
+  return Number.isFinite(grade) && grade >= 1 && grade <= 3;
+}
 
 export function getAudioMode() {
   try {
@@ -115,6 +132,7 @@ export function registerAudio(text) {
 
 /** Stor högtalarknapp med paus, fortsätt och "spela igen". */
 export function audioControl(text, label = 'Lyssna') {
+  if (!audioEnabled) return '';
   const key = registerAudio(text);
   return `<span class="audio-controls" data-audio data-audio-state="idle">
     <button class="audio-btn" type="button" data-audio-main="${key}" data-audio-label="${label}" aria-label="${label}" title="${label}">
@@ -130,6 +148,7 @@ export function audioControl(text, label = 'Lyssna') {
 
 /** Liten knapp för att lyssna på en rad i en tabell eller lista. */
 export function audioMini(text, label = 'Lyssna') {
+  if (!audioEnabled) return '';
   const key = registerAudio(text);
   return `<span class="audio-controls audio-controls-mini" data-audio data-audio-state="idle">
     <button class="audio-btn audio-btn-mini" type="button" data-audio-main="${key}" data-audio-label="${label}" aria-label="${label}" title="${label}">
@@ -319,6 +338,7 @@ export function stopAudio() {
 
 /** Läser upp en text direkt, utan knapp. */
 export function speakText(text, options = {}) {
+  if (!audioEnabled) return '';
   const key = registerAudio(text);
   playKey(key, options);
   return key;
@@ -329,6 +349,7 @@ export function speakText(text, options = {}) {
  * kind: 'instruction' (instruktion) eller 'question' (fråga + alternativ).
  */
 export function autoRead(kind, parts = {}, button = null) {
+  if (!audioEnabled) return;
   const mode = getAudioMode();
   if (mode === 'sjalv') return;
   if (session?.manual) return;
@@ -352,6 +373,7 @@ export function autoRead(kind, parts = {}, button = null) {
 // ---------------------------------------------------------------- inställningar
 
 export function audioSettingsCard() {
+  if (!audioEnabled) return '';
   return `<section class="card audio-settings" id="audio-settings">
     <div class="between" style="align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div style="flex:1;min-width:240px">

@@ -300,6 +300,7 @@ export const matematik2 = {
     intro: [
       'Exponentiella förlopp förändras med en konstant faktor per steg, medan potensfunktioner förändras med en konstant exponent. Skillnaden är viktig när data ska modelleras.',
       'Kapitlet visar hur de båda funktionstyperna känns igen, hur de skrivs och hur exponentialekvationer löses.',
+      'Förändringsfaktorn knyter samman procenträkning och exponentialfunktioner: f = nytt värde / gammalt värde, nytt värde = gammalt värde · f och förändringen i procent = (f − 1) · 100 %. Vid f > 1 ökar värdet, vid 0 < f < 1 minskar det och vid f = 1 är värdet oförändrat.',
     ],
     parts: [
       {
@@ -316,10 +317,21 @@ export const matematik2 = {
           'En ökning med 8 procent motsvarar förändringsfaktorn 1,08 och en minskning med 8 procent motsvarar 0,92. Faktorn är alltså 1 plus eller minus förändringen i decimalform.',
           'Vid upprepad förändring multipliceras faktorerna. Tre år med 5 procents ökning ger den sammanlagda faktorn 1,05³, inte 1,15.',
           'För att gå från faktor till procentuell förändring dras 1 bort och resultatet skrivs i procent. Faktorn 1,25 motsvarar 25 procents ökning.',
+          'De tre fallen hanteras på samma sätt. En banan som ökar från 25 kronor till 30 kronor har faktorn 30 / 25 = 1,2, alltså 20 % ökning. En jacka som sänks från 800 kronor till 600 kronor har faktorn 600 / 800 = 0,75, alltså 25 % minskning. Ett oförändrat värde ger faktorn 1 och 0 % förändring.',
+          'Ett negativt värde på f kan inte uppstå om både det gamla och det nya värdet är noll eller positiva. Faktorn 0 betyder att det nya värdet är 0, vilket inträffar vid en sänkning med 100 %. Då går ursprungsvärdet inte att räkna fram genom division.',
         ],
       },
       {
-        heading: '3. Potensfunktioner och potenslagar',
+        heading: '3. Upprepade förändringar, procentenheter och modellens gränser',
+        paragraphs: [
+          'Flera förändringar i följd motsvarar produkten av faktorerna. En höjning med 20 % följt av en sänkning med 20 % ger 1,20 · 0,80 = 0,96, alltså 4 % lägre värde. Procentsatserna får inte adderas, eftersom varje förändring räknas från ett nytt värde.',
+          'Vid n lika stora förändringar blir den sammanlagda faktorn f^n. Tio år med 5 % ökning ger 1,05^10 ≈ 1,6289, alltså 62,89 % ökning – inte 50 %.',
+          'Procentenheter är skillnaden mellan två andelar som redan anges i procent, medan procent är den relativa förändringen. En andel som går från 20 % till 25 % ökar med 5 procentenheter men 25 % relativt, eftersom 5 / 20 = 0,25.',
+          'Exponentialmodellen gäller bara så länge faktorn per steg är konstant. Vid verklig tillväxt avtar takten ofta när resurser blir begränsande, och då passar modellen bara inom det intervall där antagandet håller.',
+        ],
+      },
+      {
+        heading: '4. Potensfunktioner och potenslagar',
         paragraphs: [
           'En potensfunktion skrivs f(x) = xⁿ, där exponenten är konstant och basen variabel. Det skiljer den från exponentialfunktionen, där basen är konstant.',
           'Potenslagarna gäller vid multiplikation och division av potenser med samma bas: aᵐ · aⁿ = aᵐ⁺ⁿ och aᵐ/aⁿ = aᵐ⁻ⁿ.',
@@ -327,7 +339,7 @@ export const matematik2 = {
         ],
       },
       {
-        heading: '4. Lösa exponentialekvationer',
+        heading: '5. Lösa exponentialekvationer',
         paragraphs: [
           'En exponentialekvation har den obekanta i exponenten, till exempel 3ˣ = 20. Den löses genom att ta logaritmen av båda leden.',
           'Med tiologaritm fås x · log 3 = log 20, alltså x = log 20 / log 3, vilket är ungefär 2,73.',
@@ -337,13 +349,16 @@ export const matematik2 = {
     ],
     model: {
       title: 'Modell: exponentialfunktion och logaritm',
-      formula: 'f(x) = C · aˣ        aˣ = b  ⇒  x = log b / log a',
+      formula: 'f = nytt värde / gammalt värde        förändring i procent = (f − 1) · 100 %        f(x) = C · aˣ        aˣ = b  ⇒  x = log b / log a',
       symbols: [
+        { symbol: 'f', meaning: 'förändringsfaktor mellan två värden; större än 1 vid ökning, mellan 0 och 1 vid minskning och exakt 1 vid oförändrat värde' },
+        { symbol: 'nytt värde', meaning: 'värdet efter förändringen' },
+        { symbol: 'gammalt värde', meaning: 'utgångsvärdet; det får inte vara 0 när f beräknas med division' },
         { symbol: 'C', meaning: 'startvärde, värdet då x = 0' },
         { symbol: 'a', meaning: 'förändringsfaktor per steg' },
         { symbol: 'log', meaning: 'tiologaritm; vilken bas som helst fungerar om den används i båda leden' },
       ],
-      note: 'Förändringsfaktorn är inte samma sak som procentuell förändring. Faktor 1,08 är 8 procents ökning.',
+      note: 'Förändringsfaktorn är inte samma sak som procentuell förändring. Faktor 1,08 är 8 procents ökning. För icke-negativa värden kan faktorn aldrig bli negativ, och faktorn 0 betyder att det nya värdet är 0.',
     },
     process: {
       title: 'Välj och använd en modell',
@@ -365,11 +380,72 @@ export const matematik2 = {
         { label: '4. Tolkning', text: 'Vid 6 procents årlig ökning tar det cirka 7 år innan värdet ökat med 50 procent.' },
       ],
     },
+    examples: [
+      {
+        title: 'Exempel 1: faktor från två värden',
+        prompt: 'Ett pris går från 250 kronor till 300 kronor. Beräkna förändringsfaktorn och den procentuella förändringen.',
+        steps: [
+          { label: '1. Bestäm utgångsvärdet', text: 'Utgångsvärdet är 250 kronor. Det får inte vara 0, annars är divisionen inte definierad.' },
+          { label: '2. Dividera', text: 'f = 300 / 250 = 1,2.' },
+          { label: '3. Beräkna procenten', text: '(1,2 − 1) · 100 % = 20 %.' },
+          { label: '4. Kontrollera', text: '20 % av 250 kronor är 50 kronor, och 250 + 50 = 300. Eftersom f > 1 är det en ökning.' },
+        ],
+        answer: 'f = 1,2 och ökningen är 20 %.',
+        interpretation: 'Tecknet på (f − 1) anger riktningen: positivt betyder ökning, negativt betyder minskning. Här är 1,2 − 1 = 0,2 positivt.',
+      },
+      {
+        title: 'Exempel 2: minskning och baklängesräkning',
+        prompt: 'En jacka kostar 800 kronor och sänks med 25 %. Beräkna det nya priset och visa hur priset räknas tillbaka.',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En sänkning med 25 % ger f = 1 − 0,25 = 0,75. Faktorn ligger mellan 0 och 1.' },
+          { label: '2. Multiplicera framåt', text: '800 · 0,75 = 600 kronor.' },
+          { label: '3. Dividera bakåt', text: '600 / 0,75 = 800 kronor. Faktorn är inte 0, så divisionen är tillåten.' },
+          { label: '4. Kontrollera', text: 'Rabatten är 200 kronor, och 200 / 800 = 0,25 = 25 %. Svaret 600 kronor är 75 % av utgångspriset.' },
+        ],
+        answer: 'Nytt pris 600 kronor och utgångspriset 800 kronor.',
+        interpretation: 'Minskningen är 25 % av 800 kronor, inte av 600 kronor. Det är därför baklängesräkning kräver division med faktorn och inte addition av samma procent.',
+      },
+      {
+        title: 'Exempel 3: upprepad förändring över tio år',
+        prompt: 'Ett värde är 4 000 kronor och ökar med 5 % per år i tio år. Beräkna det nya värdet och den sammanlagda procentuella ökningen.',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En ökning med 5 % ger f = 1,05 per år.' },
+          { label: '2. Bestäm antalet steg', text: 'Tio år ger n = 10, så den sammanlagda faktorn är 1,05^10.' },
+          { label: '3. Beräkna potensen', text: '1,05^10 ≈ 1,6289, alltså en sammanlagd faktor på cirka 1,6289.' },
+          { label: '4. Beräkna värdet', text: '4 000 · 1,6289 ≈ 6 516 kronor. Ökningen är cirka 2 516 kronor.' },
+          { label: '5. Tolkning', text: 'Den sammanlagda ökningen är (1,6289 − 1) · 100 % ≈ 62,89 %, inte 10 · 5 % = 50 %. Skillnaden beror på att varje år räknas på ett större belopp.' },
+        ],
+        answer: '4 000 · 1,05^10 ≈ 6 516 kronor, alltså cirka 62,89 % ökning.',
+        interpretation: 'Potensen f^n beskriver upprepad multiplikation. Procentsatser får inte adderas eftersom räntan varje år räknas på ett nytt belopp.',
+      },
+      {
+        title: 'Exempel 4: fördubblingstid med logaritm',
+        prompt: 'Hur lång tid tar det innan ett värde som ökar med 5 % per år har fördubblats?',
+        steps: [
+          { label: '1. Ställ upp ekvationen', text: 'N = N₀ · 1,05^t och N = 2 · N₀ ger 1,05^t = 2.' },
+          { label: '2. Ta logaritmen', text: 't · log 1,05 = log 2.' },
+          { label: '3. Lös ut t', text: 't = log 2 / log 1,05 ≈ 0,3010 / 0,0212 ≈ 14,2 år.' },
+          { label: '4. Kontrollera', text: '1,05^14 ≈ 1,98 och 1,05^15 ≈ 2,08, så fördubblingen sker mellan år 14 och år 15.' },
+        ],
+        answer: 'Cirka 14,2 år.',
+        interpretation: 'Fördubblingstiden beror på faktorn och inte på startvärdet. Därför kan samma svar användas för alla belopp med 5 % årlig tillväxt.',
+      },
+    ],
+    notes: [
+      'Utgångsvärdet får inte vara 0 när förändringsfaktorn beräknas med division, eftersom division med 0 inte är definierad.',
+      'För icke-negativa värden kan förändringsfaktorn inte bli negativ. En sänkning med 100 % ger faktorn 0, inte −1.',
+      'Faktorn 0 betyder att det nya värdet är 0. Då finns inget unikt utgångsvärde, och baklängesräkning med division går inte.',
+      'Procent och procentenheter är olika mått. En ändring från 20 % till 25 % är 5 procentenheter men 25 % relativ ökning.',
+      'En höjning med 20 % följt av en sänkning med 20 % ger 1,20 · 0,80 = 0,96, alltså 4 % lägre värde. Procentsatserna får inte adderas.',
+      'Exponentialmodellen kräver en konstant faktor per steg och gäller bara inom det intervall där antagandet håller.',
+    ],
     misconceptions: [
       { myth: 'x² och 2ˣ är samma typ av funktion.', correction: 'x² är en potensfunktion med variabel bas, 2ˣ är en exponentialfunktion med variabel exponent.' },
       { myth: 'Procentuella förändringar kan adderas.', correction: 'Vid upprepade förändringar multipliceras förändringsfaktorerna.' },
       { myth: 'Exponentialfunktionen kan bli noll.', correction: 'Vid avtagande närmar sig värdet noll men når det aldrig för ändligt x.' },
       { myth: 'Logaritmen gör att ekvationen blir fel om basen inte är 10.', correction: 'Vilken logaritmbas som helst fungerar, så länge samma bas används i båda leden.' },
+      { myth: 'Procent och procentenheter kan användas omväxlande.', correction: 'Procentenheter är skillnaden mellan två andelar i procent. Procent är den relativa förändringen. En ändring från 20 % till 25 % är 5 procentenheter men 25 % ökning.' },
+      { myth: 'Baklängesräkning görs genom att dra av eller lägga till samma procent.', correction: 'Baklängesräkning kräver division med faktorn. Efter en sänkning med 25 % till 600 kronor är utgångsvärdet 600 / 0,75 = 800 kronor.' },
     ],
     exam: [
       'Kunna känna igen en exponentialfunktion.',
@@ -378,6 +454,8 @@ export const matematik2 = {
       'Kunna använda potenslagarna.',
       'Kunna lösa en exponentialekvation med logaritm.',
       'Kunna välja modelltyp utifrån data.',
+      'Kunna avgöra riktningen ur förändringsfaktorn och förklara vad faktor 1 betyder.',
+      'Kunna räkna baklänges med division och beräkna en fördubblingstid.',
     ],
     inquiry: 'Mät hur ett värde förändras över tid och avgör om en linjär eller exponentiell modell passar bäst.',
     assessment:

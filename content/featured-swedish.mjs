@@ -1,4 +1,3 @@
-import { buildIllustration } from './theory/illustrations.mjs';
 
 // En färdig, lärarledd lektion i litteraturanalys för svenska årskurs 9.
 // Lektionen är avsiktligt skriven som undervisning, inte som en ordlista:
@@ -245,15 +244,8 @@ export function getFeaturedLesson(subjectId, areaSlug, grade) {
   if (!(subjectId === 'svenska' && areaSlug === 'litteraturanalys' && Number(grade) === 9)) return null;
   return {
     ...lesson,
-    figures: [
-      buildIllustration({
-        subjectId: 'svenska',
-        subjectName: 'Svenska',
-        title: 'Litteraturanalys',
-        grade: 9,
-        concepts: lesson.concepts ?? [],
-      }),
-    ],
+    // Ingen bild: litteraturanalysen förklaras bättre av texten och exemplet.
+    figures: [],
   };
 }
 

@@ -21,8 +21,14 @@ import { fysik4 } from './fysik-4.mjs';
 import { fysik5 } from './fysik-5.mjs';
 import { fysik6 } from './fysik-6.mjs';
 import { fysik7 } from './fysik-7.mjs';
+import { matematikLag } from './matematik-lag.mjs';
+import { matematikMellan } from './matematik-mellan.mjs';
+import { matematikHog } from './matematik-hog.mjs';
 
 export const CHAPTERS = {
+  // Matematik har färdigskrivna kapitel i stället för den generiska mallen,
+  // så att varje lektion får formler, flera genomräknade exempel och gränser.
+  matematik: { ...matematikLag, ...matematikMellan, ...matematikHog },
   biologi: { 4: biologi4, 5: biologi5, 6: biologi6, 7: biologi7, 8: biologi8, 9: biologi9 },
   kemi: { 4: kemi4, 5: kemi5, 6: kemi6, 7: kemi7, 8: kemi8, 9: kemi9 },
   fysik: { 4: fysik4, 5: fysik5, 6: fysik6, 7: fysik7, 8: fysik8, 9: fysik9 },

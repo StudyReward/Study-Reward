@@ -315,6 +315,33 @@ function renderWorkedExample(worked) {
     </div>`;
 }
 
+function renderExamples(examples) {
+  if (!examples?.length) return '';
+  return `
+    <div class="lesson-examples">
+      <h3>Genomräknade exempel</h3>
+      ${examples.map((example, index) => `
+        <div class="lesson-example-block">
+          <h4>${esc(example.title || `Exempel ${index + 1}`)}</h4>
+          ${example.prompt ? `<p>${esc(example.prompt)}</p>` : ''}
+          <ol class="worked-steps">
+            ${example.steps.map((step) => `<li><b>${esc(step.label)}</b><p>${esc(step.text)}</p></li>`).join('')}
+          </ol>
+          ${example.answer ? `<p class="lesson-answer"><b>${esc(example.answer)}</b></p>` : ''}
+          ${example.interpretation ? `<p class="muted">${esc(example.interpretation)}</p>` : ''}
+        </div>`).join('')}
+    </div>`;
+}
+
+function renderNotes(notes) {
+  if (!notes?.length) return '';
+  return `
+    <div class="lesson-notes">
+      <h3>Gränser och undantag</h3>
+      <ul class="lesson-bullets">${notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>
+    </div>`;
+}
+
 function renderMisconceptions(items) {
   if (!items?.length) return '';
   return `
@@ -376,6 +403,8 @@ function renderLesson(lesson) {
       ${renderProcess(lesson.process)}
       ${renderModel(lesson.model)}
       ${renderWorkedExample(lesson.workedExample)}
+      ${renderExamples(lesson.examples)}
+      ${renderNotes(lesson.notes)}
       ${renderMisconceptions(lesson.misconceptions)}
       ${renderIndependentQuestions(lesson.independentQuestions)}
       <div class="lesson-method">
@@ -611,7 +640,7 @@ async function subjectPicker(ctx) {
           <h1>Välj ämne</h1>
           <p class="muted">${esc(level)}</p>
         </div>
-        <a class="btn btn-ghost" href="#/konto">Byt årskurs</a>
+        <a class="btn btn-ghost" href="#/konto">Byt nivå</a>
       </header>
       <div class="grid subjects">
         ${standalone.map(subjectCard).join('')}
@@ -630,6 +659,17 @@ async function subjectPicker(ctx) {
             <div class="grid subjects">${group.subjects.map(subjectCard).join('')}</div>
           </section>`;
       }).join('')}
+      ${(ctx.shortcuts || []).map((shortcut) => `
+        <section class="card" style="margin-top:20px">
+          <div class="between">
+            <div>
+              <p class="eyebrow">Lyssna</p>
+              <h2 style="margin:0">${esc(shortcut.label)}</h2>
+              <p class="muted small" style="margin:4px 0 0">Bokstäver, siffror, ord och berättelser med uppläsning.</p>
+            </div>
+            <a class="btn btn-primary" href="#${shortcut.path}">Öppna</a>
+          </div>
+        </section>`).join('')}
     </div>`;
   return el;
 }

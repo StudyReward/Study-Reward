@@ -7,7 +7,6 @@
 import { getFeaturedLesson } from './featured-swedish.mjs';
 import { buildTeacherLesson } from './teaching/index.mjs';
 import { buildLanguageLesson } from './sprak/index.mjs';
-import { buildIllustration } from './theory/illustrations.mjs';
 
 const BANDS = {
   lag: {
@@ -214,7 +213,6 @@ export function buildLesson(area, subject, { grade = null, levelName = null } = 
     band,
     intro: `${GRADE_PREFIX(grade)} arbetar du med ${title.toLowerCase()}. ${summary} ${why}`,
     figures: [
-      buildIllustration({ subjectId: subject.id, subjectName: subject.name, title, grade, level, concepts }),
     ],
     sections: [
       {

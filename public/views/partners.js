@@ -3,6 +3,9 @@
 // servern; knappen här är bara en förhandsvisning av samma regel.
 import { esc, fmtDate, fmtPoints, toast } from '../ui.js';
 
+// Demoerbjudanden är exempel och får aldrig lösas in. De märks med DEMO.
+const isDemo = (...values) => /demo/i.test(values.filter(Boolean).join(' '));
+
 function logoMarkup(partner) {
   if (partner.logoUrl) {
     return `<img class="partner-logo" src="${esc(partner.logoUrl)}" alt="${esc(partner.name)}" loading="lazy">`;
@@ -10,7 +13,8 @@ function logoMarkup(partner) {
   return `<div class="partner-logo partner-logo-fallback" aria-hidden="true">${esc(String(partner.name).slice(0, 1).toUpperCase())}</div>`;
 }
 
-function rewardButton(reward, balance) {
+function rewardButton(reward, balance, demo) {
+  if (demo) return '<button class="btn btn-ghost btn-block" disabled>DEMO – kan inte lösas in</button>';
   if (reward.claimed) return '<span class="badge green">Upplåst</span>';
   if (reward.availableCodes === 0) return '<button class="btn btn-ghost btn-block" disabled>Slut på koder</button>';
   if (balance < reward.pointsCost) {
@@ -31,8 +35,8 @@ export async function partnersView(ctx) {
       <div class="page">
         <header class="page-head">
           <div>
-            <p class="eyebrow">Partner</p>
-            <h1>Partnerbutiken</h1>
+            <p class="eyebrow">Belöningar</p>
+            <h1>Belöningar</h1>
             <p class="muted">I barnläget hanteras belöningar av en vuxen på Förälder-sidan.</p>
           </div>
           <div class="card" style="padding:14px 20px;text-align:right">
@@ -47,12 +51,13 @@ export async function partnersView(ctx) {
 
   const rewards = data.rewards;
   const claimed = data.redemptions;
+  const unavailable = rewards.filter((reward) => !reward.claimed && reward.availableCodes === 0);
 
   el.innerHTML = `
     <div class="page">
       <header class="page-head">
         <div>
-          <p class="eyebrow">Partner</p>
+          <p class="eyebrow">Belöningar</p>
           <h1>Lås upp belöningar från våra partner</h1>
           <p class="muted">Samla poäng och byt dem mot unika koder hos varje företag. Koden är personlig och kan bara användas en gång.</p>
         </div>
@@ -79,7 +84,7 @@ export async function partnersView(ctx) {
             ${list.map((reward) => `
               <div class="card offer-card reward-card">
                 <div class="between">
-                  <span class="company">${esc(partner.name)}</span>
+                  <span class="company">${esc(partner.name)} ${isDemo(partner.name, partner.description, reward.title, reward.description) ? '<span class="badge gray">DEMO</span>' : ''}</span>
                   <span class="badge ${balance >= reward.pointsCost ? 'green' : 'gray'}">${fmtPoints(reward.pointsCost)} p</span>
                 </div>
                 <div class="discount">${esc(reward.title)}</div>
@@ -89,11 +94,41 @@ export async function partnersView(ctx) {
                 </div>
                 ${reward.claimed
                   ? `<div class="code-box">${esc(reward.redemption.code)}</div><span class="muted tiny">Sparas under Mina belöningar</span>`
-                  : rewardButton(reward, balance)}
+                  : rewardButton(reward, balance, isDemo(partner.name, partner.description, reward.title, reward.description))}
               </div>`).join('')}
           </div>` : '<p class="muted small" style="margin:12px 0 0">Inga belöningar från det här företaget ännu.</p>'}
         </section>`;
-      }).join('') : '<div class="empty"><h3>Inga partner ännu</h3><p>Kom tillbaka snart – nya partner och belöningar dyker upp här.</p></div>'}
+      }).join('') : '<div class="empty"><h3>Inga partnererbjudanden ännu</h3><p>Kom tillbaka snart – nya partner och belöningar dyker upp här.</p></div>'}
+
+      ${unavailable.length ? `
+      <section class="card" style="margin-bottom:18px">
+        <div class="between" style="margin-bottom:10px">
+          <h2 style="margin:0">Ej tillgängliga erbjudanden</h2>
+          <span class="badge gray">${unavailable.length}</span>
+        </div>
+        <p class="muted small">De här erbjudandena är slut på koder just nu. De kan bli tillgängliga igen.</p>
+        <div class="stack">
+          ${unavailable.map((reward) => `
+            <div class="between" style="border:1px solid var(--line);border-radius:14px;padding:12px 14px;gap:12px;flex-wrap:wrap">
+              <div>
+                <b>${esc(reward.partnerName)} · ${esc(reward.title)} ${isDemo(reward.partnerName, reward.title) ? '<span class="badge gray">DEMO</span>' : ''}</b>
+                <div class="muted small">${esc(reward.description)}</div>
+              </div>
+              <span class="badge gray">${fmtPoints(reward.pointsCost)} p · slut på koder</span>
+            </div>`).join('')}
+        </div>
+      </section>` : ''}
+
+      <section class="card" style="margin-bottom:18px">
+        <h2>Så fungerar belöningarna</h2>
+        <ul class="check-list">
+          <li>Varje erbjudande visar hur många poäng som krävs.</li>
+          <li>Poängen dras bara när erbjudandet är markerat att poängen dras. Annars är kravet bara en tröskel.</li>
+          <li>Du får en personlig kod som du visar hos partnern.</li>
+          <li>Koden kan användas en gång och sparas under Mina belöningar.</li>
+          <li>Antalet koder är begränsat. Ett erbjudande kan vara slut på koder.</li>
+        </ul>
+      </section>
 
       <section class="card">
         <div class="between" style="margin-bottom:12px">
@@ -126,7 +161,7 @@ export async function partnersView(ctx) {
         const result = await ctx.api.post(`/api/marketplace/rewards/${encodeURIComponent(reward.id)}/unlock`, {});
         ctx.setBalance(result.balance);
         toast(`Upplåst! Din kod: ${result.redemption.code}`, 'success');
-        ctx.go('/partner');
+        ctx.go('/belonningar');
       } catch (error) {
         button.disabled = false;
         toast(error.message, 'error');

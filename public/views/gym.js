@@ -394,19 +394,34 @@ async function chapterPage(ctx, programCode, subjectId, chapterSlug, query) {
         <p class="muted small">${esc(lesson.process.note)}</p>
       </section>` : ''}
 
-      ${lesson.example ? `<section class="card lesson-section">
-        <h3>6. Genomräknat exempel</h3>
-        <h4>${esc(lesson.example.title)}</h4>
-        <ol class="lesson-bullets">${lesson.example.steps.map((s) => `<li><b>${esc(s.label)}</b> – ${esc(s.text)}</li>`).join('')}</ol>
+      ${(lesson.example || lesson.examples?.length
+        ? `<section class="card lesson-section">
+        <h3>6. Genomräknade exempel</h3>
+        ${lesson.example ? `<div class="gym-example">
+          <h4>${esc(lesson.example.title)}</h4>
+          <ol class="lesson-bullets">${lesson.example.steps.map((s) => `<li><b>${esc(s.label)}</b> – ${esc(s.text)}</li>`).join('')}</ol>
+        </div>` : ''}
+        ${(lesson.examples ?? []).map((example, index) => `<div class="gym-example">
+          <h4>${esc(example.title || `Exempel ${index + 1}`)}</h4>
+          ${example.prompt ? `<p>${esc(example.prompt)}</p>` : ''}
+          <ol class="lesson-bullets">${example.steps.map((step) => `<li><b>${esc(step.label)}</b> – ${esc(step.text)}</li>`).join('')}</ol>
+          ${example.answer ? `<p><b>${esc(example.answer)}</b></p>` : ''}
+          ${example.interpretation ? `<p class="muted">${esc(example.interpretation)}</p>` : ''}
+        </div>`).join('')}
+      </section>` : '')}
+
+      ${lesson.notes?.length ? `<section class="card lesson-section">
+        <h3>7. Gränser och undantag</h3>
+        <ul class="lesson-bullets">${lesson.notes.map((note) => `<li>${esc(note)}</li>`).join('')}</ul>
       </section>` : ''}
 
       ${lesson.misconceptions.length ? `<section class="card lesson-section">
-        <h3>7. Vanliga missuppfattningar</h3>
+        <h3>8. Vanliga missuppfattningar</h3>
         ${lesson.misconceptions.map((m) => `<div class="gym-myth"><p><b>Fel:</b> ${esc(m.myth)}</p><p class="muted"><b>Rätt:</b> ${esc(m.correction)}</p></div>`).join('')}
       </section>` : ''}
 
       <section class="card lesson-section">
-        <h3>8. Sammanfattning och kontroll</h3>
+        <h3>9. Sammanfattning och kontroll</h3>
         <p>${esc(lesson.summary)}</p>
         <p class="muted small">${esc(lesson.assessment)}</p>
         ${lesson.inquiry ? `<p><b>Undersök:</b> ${esc(lesson.inquiry)}</p>` : ''}

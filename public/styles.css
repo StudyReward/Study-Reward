@@ -625,6 +625,20 @@ textarea{resize:vertical;min-height:90px}
   margin: 0 auto 10px;
 }
 .lesson-figure-svg svg { width: 100%; height: auto; display: block; }
+/* På smala skärmar får figuren mer bredd (kortet går ut till sidorna) så att
+   etiketterna inte krymps till oläslig text. */
+@media (max-width: 520px) {
+  .lesson-figure {
+    margin-left: -20px;
+    margin-right: -20px;
+    padding: 12px 6px;
+  }
+  .lesson-figure-svg {
+    max-width: none;
+    overflow-x: auto;
+  }
+  .lesson-figure-svg svg { width: 100%; min-width: 0; }
+}
 .lesson-figure-caption {
   margin: 0 0 8px;
   font-size: 0.92rem;
@@ -908,4 +922,80 @@ textarea{resize:vertical;min-height:90px}
 @media(max-width:640px){
   .chapter-actions .btn{flex:1 1 100%}
   .chapter-score{align-items:flex-start}
+}
+
+/* ---------- navigation: fyra delar och profil i övre hörnet ---------- */
+.main-col{min-width:0}
+.top-bar{
+  display:flex;align-items:center;justify-content:flex-end;gap:12px;
+  max-width:1180px;margin:0 auto;width:100%;padding:18px 32px 0;
+}
+.top-bar .top-points{min-width:130px}
+.profile-wrap{position:relative}
+.profile-btn{
+  width:46px;height:46px;padding:3px;display:grid;place-items:center;cursor:pointer;
+  background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
+}
+.profile-btn:hover{border-color:var(--pink)}
+.profile-btn .avatar{width:34px;height:34px}
+.profile-menu{
+  position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:260px;
+  background:#fff;border:1px solid var(--line);border-radius:16px;padding:8px;
+  box-shadow:0 18px 44px rgba(142,35,66,.18);display:grid;gap:2px;
+}
+.profile-menu[hidden]{display:none}
+.profile-menu-head{display:grid;gap:1px;padding:8px 10px 10px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.profile-menu-head b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.profile-menu-head span{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.profile-menu a,.profile-menu .profile-logout{
+  display:block;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;
+  font-size:13.5px;font-weight:600;color:var(--plum);text-align:left;cursor:pointer;
+}
+.profile-menu a:hover,.profile-menu .profile-logout:hover{background:var(--blush);text-decoration:none;color:var(--berry)}
+.profile-menu .profile-logout{border-top:1px solid var(--line);border-radius:0 0 10px 10px;margin-top:4px;padding-top:11px;color:var(--muted)}
+.side-admin{border-top:1px solid var(--line);padding-top:12px}
+.side-admin .side-nav{margin-top:6px}
+.profile-links{display:grid;gap:10px;margin-top:12px}
+.profile-link{
+  display:grid;gap:2px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;
+  color:var(--ink);background:#fff;
+}
+.profile-link:hover{text-decoration:none;border-color:var(--pink);background:#FFF8FA}
+.profile-link b{font-size:14.5px}
+.profile-link span{font-size:12.5px;color:var(--muted)}
+
+/* ---------- utveckling: lärstudio ---------- */
+.hub-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}
+.hub-stats>div{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;box-shadow:var(--shadow);display:grid;gap:2px}
+.hub-stat-v{font-size:24px;font-weight:800;color:var(--berry);letter-spacing:-.03em;line-height:1.1}
+.hub-stat-k{font-size:11.5px;color:var(--muted);font-weight:600}
+.hub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.hub-card{
+  position:relative;display:grid;gap:4px;align-content:start;padding:20px;border-radius:20px;
+  background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--ink);
+  transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease;
+}
+.hub-card:hover{text-decoration:none;transform:translateY(-2px);border-color:var(--pink);box-shadow:0 18px 40px rgba(201,39,80,.16)}
+.hub-icon{font-size:26px;line-height:1;margin-bottom:4px}
+.hub-card b{font-size:16.5px}
+.hub-arrow{margin-top:8px;color:var(--berry);font-weight:800}
+
+/* ---------- hem: aktivitet ---------- */
+.home-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.home-stats>div{display:grid;gap:2px;background:#FFF7FA;border:1px solid var(--line);border-radius:14px;padding:12px}
+.home-stat-v{font-size:22px;font-weight:800;color:var(--berry);letter-spacing:-.03em;line-height:1.15}
+.home-stat-k{font-size:11.5px;color:var(--muted);font-weight:600}
+.home-exams{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.home-audio{margin:0}
+
+@media(max-width:820px){
+  .top-bar{display:none}
+  .bottom-nav{display:grid;grid-template-columns:repeat(4,1fr)}
+  .mobile-head .profile-btn{width:38px;height:38px;border-radius:12px;box-shadow:none;padding:2px}
+  .mobile-head .profile-btn .avatar{width:30px;height:30px;font-size:12px}
+  .hub-stats{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:520px){
+  .home-stats{grid-template-columns:repeat(3,1fr)}
+  .home-stat-v{font-size:19px}
 }

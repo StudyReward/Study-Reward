@@ -5,7 +5,7 @@
 import { gymPrograms, programTypes, getProgram } from './programs.mjs';
 import { gymSubjects, getGymSubject, getGymLevel } from './subjects.mjs';
 import { createConceptIndex, explainConcepts } from './concepts.mjs';
-import { buildIllustration } from '../theory/illustrations.mjs';
+import { getFigure } from '../theory/figures.mjs';
 import { biologi1 } from './biologi-1.mjs';
 import { kemi1 } from './kemi-1.mjs';
 import { fysik1b } from './fysik-1b.mjs';
@@ -407,14 +407,17 @@ export function buildGymLesson(subjectId, levelId, slug) {
     summary: chapter.summary,
     concepts,
     conceptExplanations: explainConcepts(concepts, gymConceptIndex(), { chapter, subjectId }),
-    figures: [
-      buildIllustration({ subjectId, subjectName: subject.name, title: chapter.title, level: level.label, concepts }),
-    ],
+    // Endast granskade figurer som kapitlet själv pekar ut.
+    figures: (chapter.figures ?? []).map((id) => getFigure(id)).filter(Boolean),
     intro: chapter.intro ?? [],
     parts: chapter.parts ?? [],
     model: chapter.model ?? null,
     process: chapter.process ?? null,
     example: chapter.example ?? null,
+    // Flera genomräknade exempel och gränser/undantag enligt matematikens
+    // undervisningsstandard. Tomma listor för kapitel som inte har dem.
+    examples: chapter.examples ?? [],
+    notes: chapter.notes ?? [],
     misconceptions: chapter.misconceptions ?? [],
     exam: chapter.exam ?? [],
     inquiry: chapter.inquiry ?? '',

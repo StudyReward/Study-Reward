@@ -98,6 +98,7 @@ export const matematik1a = {
     intro: [
       'Procent används i lönebesked, fakturor, rabatter och låneavtal. De flesta misstag handlar om vilket värde procenten räknas från.',
       'Kapitlet bygger upp en vana: bestäm utgångsvärdet först, skriv förändringsfaktorn och räkna därefter.',
+      'Förändringsfaktorn är kapitlets viktigaste verktyg. Den gör om en procentuell förändring till en multiplikation, och då kan flera förändringar räknas ihop utan mellanled. Här finns tre fall att hålla isär: en ökning (faktor större än 1), en minskning (faktor mellan 0 och 1) och ingen förändring alls (faktor exakt 1).',
     ],
     parts: [
       {
@@ -106,6 +107,24 @@ export const matematik1a = {
           'Procent betyder hundradelar, så 35 procent är 0,35. En höjning med 12 procent ger faktorn 1,12 och en sänkning med 12 procent faktorn 0,88.',
           'Flera förändringar i följd multipliceras. Två höjningar på 5 procent ger 1,05 · 1,05 = 1,1025, alltså 10,25 procents höjning – inte 10.',
           'För att gå baklänges divideras med faktorn. Är priset med moms 1 250 kronor och momsen 25 procent är priset utan moms 1 250 / 1,25 = 1 000 kronor.',
+        ],
+      },
+      {
+        heading: 'Tre fall: ökning, minskning och ingen förändring',
+        paragraphs: [
+          'Fall 1: en ökning. När det nya värdet är större än det gamla blir kvoten större än 1. En banan kostar 25 kronor och höjs till 30 kronor. Då är förändringsfaktorn 30 / 25 = 1,2. Faktorn är 1,2, alltså en ökning med (1,2 − 1) · 100 % = 20 %.',
+          'Fall 2: en minskning. När det nya värdet är mindre än det gamla blir kvoten mellan 0 och 1. En jacka kostar 800 kronor och sänks till 600 kronor. Då är faktorn 600 / 800 = 0,75. Minskningen är (1 − 0,75) · 100 % = 25 %.',
+          'Fall 3: ingen förändring. När det nya värdet är lika stort som det gamla blir faktorn exakt 1. Då är den procentuella förändringen 0 %. Faktorn 1 är alltså det neutrala värdet, och att multiplicera med 1 ändrar ingenting.',
+          'Riktningen syns direkt på faktorn: f > 1 betyder ökning, 0 < f < 1 betyder minskning och f = 1 betyder ingen förändring. Ett negativt värde på f kan inte uppstå om både det gamla och det nya värdet är noll eller positiva, eftersom en kvot av två positiva tal är positiv. Faktorn 0 betyder att det nya värdet är 0, till exempel när ett pris sänks med 100 %.',
+          'För att gå från en procentsats till en faktor används f = 1 + förändringen i decimalform. En höjning med 20 % ger 1 + 0,20 = 1,20, och en sänkning med 25 % ger 1 − 0,25 = 0,75. Minustecknet hör alltså till sänkningen, inte till faktorn.',
+        ],
+      },
+      {
+        heading: 'Procent eller procentenheter',
+        paragraphs: [
+          'Procent betyder hundradelar och beskriver en andel av något. Procentenheter beskriver skillnaden mellan två andelar som redan är angivna i procent. Om andelen rökare går från 20 % till 25 % har den ökat med 5 procentenheter, men den relativa ökningen är 5 / 20 = 0,25, alltså 25 %.',
+          'De två måtten svarar på olika frågor. Procentenheter säger hur stor skillnaden är i samma skala, medan procent säger hur stor förändringen är i förhållande till utgångsvärdet. Därför får man olika svar beroende på vilket mått man väljer, och båda kan vara korrekta.',
+          'När en andel är liten blir den relativa förändringen stor av få procentenheter. En ökning från 2 % till 4 % är 2 procentenheter men hela 100 % i relativ ökning. Därför måste man alltid ange vilket mått som används.',
         ],
       },
       {
@@ -127,14 +146,16 @@ export const matematik1a = {
     ],
     model: {
       title: 'Modell: förändringsfaktor',
-      formula: 'nytt värde = gammalt värde · f        ursprungligt värde = nytt värde / f',
+      formula: 'f = nytt värde / gammalt värde        nytt värde = gammalt värde · f        gammalt värde = nytt värde / f        förändring i procent = (f − 1) · 100 %',
       symbols: [
-        { symbol: 'f', meaning: 'förändringsfaktor, till exempel 1,25 vid 25 procents ökning' },
+        { symbol: 'f', meaning: 'förändringsfaktor, till exempel 1,25 vid 25 procents ökning och 0,75 vid 25 procents minskning' },
+        { symbol: 'nytt värde', meaning: 'värdet efter förändringen, till exempel priset efter en höjning' },
+        { symbol: 'gammalt värde', meaning: 'utgångsvärdet som förändringen räknas från; det får inte vara 0 när f beräknas med division' },
         { symbol: 'brutto', meaning: 'lön före skatt och avdrag' },
         { symbol: 'netto', meaning: 'belopp efter skatt och avdrag' },
         { symbol: 'moms', meaning: 'skatt som läggs på priset utan moms' },
       ],
-      note: 'Faktorn för en minskning är alltid mindre än 1. Faktorn för en ökning är alltid större än 1. Det gör det lätt att upptäcka omvända beräkningar.',
+      note: 'Faktorn för en minskning ligger mellan 0 och 1, och faktorn för en ökning är större än 1. Faktorn 1 betyder ingen förändring. När faktorn räknas ut med division måste utgångsvärdet vara skilt från noll, och för två icke-negativa värden kan faktorn aldrig bli negativ.',
     },
     process: {
       title: 'Räkna en ekonomisk förändring',
@@ -156,11 +177,59 @@ export const matematik1a = {
         { label: '4. Summera och kontrollera', text: '1 440 + 810 = 2 250 kronor. Överslag: 11 timmar à knappt 200 kronor ger drygt 2 000 – rimligt.' },
       ],
     },
+    examples: [
+      {
+        title: 'Exempel 1: faktor från två priser (ökning)',
+        prompt: 'Ett pris höjs från 25 kronor till 30 kronor. Hur stor är den procentuella ökningen?',
+        steps: [
+          { label: '1. Bestäm utgångsvärdet', text: 'Det gamla priset är 25 kronor och det nya är 30 kronor. Utgångsvärdet är alltså 25 kronor, inte 30.' },
+          { label: '2. Dividera', text: 'f = 30 / 25 = 1,2. Utgångsvärdet är inte noll, så divisionen är tillåten.' },
+          { label: '3. Gör om faktorn till procent', text: '(1,2 − 1) · 100 % = 0,2 · 100 % = 20 %.' },
+          { label: '4. Kontrollera', text: '25 · 1,2 = 30, vilket stämmer med det nya priset. 20 % av 25 kronor är 5 kronor, och 25 + 5 = 30.' },
+        ],
+        answer: '30 / 25 = 1,2, alltså en ökning med 20 %.',
+        interpretation: 'Faktorn är större än 1, så värdet har ökat. Svaret 20 % betyder att ökningen är 20 hundradelar av det gamla priset, inte av det nya.',
+      },
+      {
+        title: 'Exempel 2: minskning räknad framåt',
+        prompt: 'En jacka kostar 800 kronor och sänks med 25 %. Vad kostar jackan efter sänkningen?',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En sänkning med 25 % ger f = 1 − 0,25 = 0,75.' },
+          { label: '2. Multiplicera', text: '800 · 0,75 = 600. Priset blir 600 kronor.' },
+          { label: '3. Kontrollera med rabatten', text: '25 % av 800 kronor är 0,25 · 800 = 200 kronor. 800 − 200 = 600 kronor, vilket stämmer.' },
+          { label: '4. Läs av faktorn', text: 'Faktorn 0,75 ligger mellan 0 och 1, så det nya värdet är mindre än det gamla. Minskningen är (1 − 0,75) · 100 % = 25 %.' },
+        ],
+        answer: '800 · 0,75 = 600 kronor.',
+        interpretation: 'Svaret 600 kronor är 75 % av utgångspriset. Rabatten är 200 kronor, men det är inte samma sak som att priset är 200 kronor.',
+      },
+      {
+        title: 'Exempel 3: två förändringar i följd',
+        prompt: 'En vara kostar 400 kronor. Priset höjs först med 25 % och sänks sedan med 20 %. Vad blir slutpriset?',
+        steps: [
+          { label: '1. Skriv båda faktorerna', text: 'Höjningen ger 1,25 och sänkningen ger 0,80. Sänkningen räknas på det nya, höjda priset.' },
+          { label: '2. Multiplicera faktorerna', text: '1,25 · 0,80 = 1,00. Den sammanlagda faktorn är alltså 1,00.' },
+          { label: '3. Beräkna slutpriset', text: '400 · 1,00 = 400 kronor.' },
+          { label: '4. Kontrollera steg för steg', text: '400 · 1,25 = 500 och 500 · 0,80 = 400. Slutpriset är tillbaka på utgångsvärdet.' },
+          { label: '5. Tolka resultatet', text: 'Den sammanlagda faktorn 1,00 betyder ingen förändring, trots att två förändringar har gjorts. Det beror på att sänkningen räknades på ett högre belopp.' },
+        ],
+        answer: '400 · 1,25 · 0,80 = 400 kronor.',
+        interpretation: 'Två procentsatser kan inte adderas. Hade de adderats hade svaret blivit 5 % höjning, men rätt svar är oförändrat pris.',
+      },
+    ],
+    notes: [
+      'Utgångsvärdet får inte vara 0 när förändringsfaktorn beräknas med division, eftersom division med 0 inte är definierad.',
+      'För icke-negativa gamla och nya värden kan förändringsfaktorn inte bli negativ. En negativ faktor skulle kräva att ett av värdena är negativt.',
+      'Faktorn 0 betyder att det nya värdet är 0, vilket inträffar vid en sänkning med 100 %. Det är inte samma sak som att faktorn saknas.',
+      'Procentenheter och procent är olika mått. En ändring från 20 % till 25 % är 5 procentenheter men 25 % relativ ökning.',
+      'En höjning med 20 % följt av en sänkning med 20 % ger faktorn 1,20 · 0,80 = 0,96, alltså 4 % lägre än utgångsvärdet.',
+    ],
     misconceptions: [
       { myth: 'Moms dras av genom att multiplicera med 0,75.', correction: 'Momsen räknas på priset utan moms, så den tas bort genom att dividera med 1,25 – inte genom att dra av 25 procent.' },
       { myth: 'En höjning och en sänkning med samma procent tar ut varandra.', correction: 'Faktorerna multipliceras och produkten är mindre än 1. Utgångsvärdet ändras mellan stegen.' },
       { myth: 'Nettolön är bruttolön gånger skattesatsen.', correction: 'Nettolön är bruttolön gånger (1 − skattesatsen). Med 30 procents skatt blir faktorn 0,70.' },
       { myth: 'Rabatt och påslag kan jämföras direkt i procent.', correction: 'De räknas från olika belopp. Jämför i kronor eller räkna ut totalkostnaden.' },
+      { myth: 'Procent och procentenheter är samma sak.', correction: 'Procentenheter är skillnaden mellan två andelar i procent. Procent är den relativa förändringen. En ändring från 20 % till 25 % är 5 procentenheter men 25 % ökning.' },
+      { myth: 'Förändringsfaktorn kan vara negativ när priset sänks mycket.', correction: 'För icke-negativa värden är faktorn alltid 0 eller positiv. En sänkning med 100 % ger faktorn 0, inte −1.' },
     ],
     exam: [
       'Kunna omvandla mellan procent, decimaltal och bråk.',
@@ -169,6 +238,8 @@ export const matematik1a = {
       'Kunna lägga till och ta bort moms.',
       'Kunna räkna baklänges till ett ursprungsvärde.',
       'Kunna jämföra erbjudanden utifrån totalkostnad.',
+      'Kunna skilja på procent och procentenheter.',
+      'Kunna förklara varför två lika stora procentuella ändringar inte alltid tar ut varandra.',
     ],
     inquiry: 'Jämför två erbjudanden om samma vara med olika rabatt och frakt och avgör vilket som blir billigast.',
     assessment:

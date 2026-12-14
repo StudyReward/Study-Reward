@@ -104,7 +104,11 @@ const atomSkal = {
        <circle cx="145" cy="50" r="5"/>
      </g>
      <text x="290" y="30" text-anchor="end" font-size="9" fill="#2c5b96">elektron (e⁻)</text>
-     <text x="290" y="44" text-anchor="end" font-size="8" fill="#2c5b96">i skal</text>`
+     <text x="290" y="44" text-anchor="end" font-size="8" fill="#2c5b96">i skal</text>
+     <line x1="24" y1="180" x2="46" y2="180" stroke="#9dc3e6" stroke-width="1.5" stroke-dasharray="4 4"/>
+     <text x="52" y="183" font-size="8" fill="#2c5b96">yttre skal</text>
+     <line x1="24" y1="196" x2="46" y2="196" stroke="#9dc3e6" stroke-width="1.5" stroke-dasharray="4 4"/>
+     <text x="52" y="199" font-size="8" fill="#2c5b96">inre skal</text>`
   ),
   caption:
     'Atomen har en liten kärna med protoner och neutroner. Elektronerna finns i skal runt kärnan, och det yttersta skalet styr de kemiska egenskaperna.',
@@ -2283,8 +2287,7 @@ const korsningsschema = {
      </g>
      <text x="122" y="136" text-anchor="middle" font-size="7" fill="#4a4a5a">dominant homozygot</text>
      <text x="174" y="136" text-anchor="middle" font-size="7" fill="#4a4a5a">heterozygoter</text>
-     <text x="174" y="120" text-anchor="middle" font-size="7" fill="#4a4a5a"> </text>
-     <text x="122" y="148" text-anchor="middle" font-size="7" fill="#4a4a5a"> </text>
+     <text x="174" y="148" text-anchor="middle" font-size="7" fill="#4a4a5a">recessiv homozygot</text>
      <text x="222" y="73" font-size="7" fill="#4a4a5a">1 av 4 blir AA</text>
      <text x="222" y="85" font-size="7" fill="#4a4a5a">2 av 4 blir Aa</text>
      <text x="222" y="97" font-size="7" fill="#4a4a5a">1 av 4 blir aa</text>
@@ -3647,7 +3650,131 @@ const teknikresa = {
   ],
 };
 
+// ---------------------------------------------------------------- matematik
+// Fyra granskade matematikfigurer. Varje bild används bara i det kapitel där
+// den förklarar något: tallinjen för addition i åk 1, cirkeln för bråk i åk 3,
+// rabattstapeln för procent i åk 6 och faktorn för procentuell förändring i åk 8.
+
+const tallinjeAddition = {
+  title: 'Tallinje: 5 + 3 = 8',
+  svg: svg(
+    'Tallinje från 0 till 10 där ett hopp från 5 till 8 visar additionen 5 + 3 = 8',
+    `<rect x="4" y="4" width="332" height="202" rx="12" fill="#fbf7f9" stroke="#efdde5"/>
+     <text x="170" y="28" text-anchor="middle" font-size="10" fill="#7a2f48">5 + 3 = 8</text>
+     <line x1="26" y1="150" x2="306" y2="150" stroke="#c07f97" stroke-width="2"/>
+     ${Array.from({ length: 11 }, (_, n) => {
+       const x = 30 + n * 26;
+       return `<line x1="${x}" y1="145" x2="${x}" y2="155" stroke="#c07f97" stroke-width="1.4"/>
+       <text x="${x}" y="168" text-anchor="middle" font-size="8" fill="#7a2f48">${n}</text>`;
+     }).join('')}
+     <path d="M160 146 C160 96, 238 96, 238 146" fill="none" stroke="#8f4c8f" stroke-width="2.4"/>
+     <path d="M238 148 L232 138 L244 138 Z" fill="#8f4c8f"/>
+     <text x="199" y="104" text-anchor="middle" font-size="9" fill="#8f4c8f">+3</text>
+     <circle cx="160" cy="150" r="5" fill="#8f4c8f"/>
+     <circle cx="238" cy="150" r="5" fill="#8f4c8f"/>
+     <text x="160" y="186" text-anchor="middle" font-size="8" fill="#7a2f48">börja på 5</text>
+     <text x="238" y="186" text-anchor="middle" font-size="8" fill="#7a2f48">stanna på 8</text>
+     <text x="170" y="202" text-anchor="middle" font-size="8" fill="#6b5b63">Kontroll: 8 − 3 = 5</text>`),
+  caption:
+    'Tallinjen visar additionen 5 + 3 = 8 som ett hopp åt höger från 5 till 8. Hoppet är tre steg långt, och kontrollen 8 − 3 = 5 visar att addition och subtraktion hör ihop.',
+  readout:
+    'Sätt fingret på 5, flytta tre steg åt höger och läs av talet du landar på. Flytta sedan tre steg tillbaka och kontrollera att du är på 5 igen.',
+  parts: [
+    { label: '5', text: 'Talet du börjar på. Här startar hoppet.' },
+    { label: '+3', text: 'Tre steg åt höger, eftersom du lägger till tre.' },
+    { label: '8', text: 'Talet du landar på. Summan är 8.' },
+  ],
+};
+
+const brakDelar = {
+  title: 'Bråk: 3 av 4 lika stora delar',
+  svg: svg(
+    'En cirkel delad i fyra lika stora delar där tre delar är färgade och visar bråket tre fjärdedelar',
+    `<rect x="4" y="4" width="332" height="202" rx="12" fill="#fbf7f9" stroke="#efdde5"/>
+     <text x="170" y="24" text-anchor="middle" font-size="10" fill="#7a2f48">Helheten är delad i fyra lika stora delar</text>
+     <path d="M170 92 L170 34 A58 58 0 0 1 228 92 Z" fill="#e7bfd0" stroke="#a8556f" stroke-width="1.8"/>
+     <path d="M170 92 L228 92 A58 58 0 0 1 170 150 Z" fill="#e7bfd0" stroke="#a8556f" stroke-width="1.8"/>
+     <path d="M170 92 L112 92 A58 58 0 0 1 170 34 Z" fill="#e7bfd0" stroke="#a8556f" stroke-width="1.8"/>
+     <path d="M170 92 L170 150 A58 58 0 0 1 112 92 Z" fill="#ffffff" stroke="#a8556f" stroke-width="1.8"/>
+     <circle cx="170" cy="92" r="58" fill="none" stroke="#7a2f48" stroke-width="2"/>
+     <text x="199" y="74" text-anchor="middle" font-size="11" fill="#7a2f48">3/4</text>
+     <text x="16" y="170" font-size="8.5" fill="#7a2f48">Täljaren 3 = antal färgade delar</text>
+     <text x="16" y="185" font-size="8.5" fill="#7a2f48">Nämnaren 4 = antal lika stora delar</text>
+     <text x="16" y="200" font-size="8.5" fill="#7a2f48">3/4 uttalas tre fjärdedelar. 1/4 är en fjärdedel.</text>`),
+  caption:
+    'Cirkeln är delad i fyra lika stora delar och tre av dem är färgade. Det skrivs 3/4. Nämnaren 4 anger hur många lika stora delar helheten har, och täljaren 3 anger hur många delar du har.',
+  readout:
+    'Räkna delarna i cirkeln och peka ut täljaren och nämnaren. Förklara varför delarna måste vara lika stora och vad 1/4 betyder i samma bild.',
+  parts: [
+    { label: 'täljaren 3', text: 'Antalet delar du har eller har färgat.' },
+    { label: 'nämnaren 4', text: 'Antalet lika stora delar som helheten är delad i.' },
+    { label: '3/4', text: 'Tre av fyra lika stora delar, alltså tre fjärdedelar.' },
+  ],
+};
+
+const procentRabatt = {
+  title: 'Procent: 20 % rabatt på 800 kr',
+  svg: svg(
+    'En stapel på 800 kronor delad i 80 procent som du betalar och 20 procent som är rabatt',
+    `<rect x="4" y="4" width="332" height="202" rx="12" fill="#fbf7f9" stroke="#efdde5"/>
+     <text x="170" y="28" text-anchor="middle" font-size="10" fill="#7a2f48">20 % rabatt på 800 kr</text>
+     <text x="50" y="62" font-size="8.5" fill="#7a2f48">800 kr är hela priset, alltså 100 %</text>
+     <rect x="50" y="74" width="192" height="34" fill="#e7bfd0" stroke="#a8556f" stroke-width="1.6"/>
+     <rect x="242" y="74" width="48" height="34" fill="#f6e4ea" stroke="#a8556f" stroke-width="1.6"/>
+     <text x="146" y="96" text-anchor="middle" font-size="9" fill="#7a2f48">640 kr</text>
+     <text x="146" y="124" text-anchor="middle" font-size="8" fill="#7a2f48">80 % du betalar</text>
+     <line x1="242" y1="112" x2="242" y2="140" stroke="#a8556f" stroke-width="1.2"/>
+     <line x1="266" y1="112" x2="266" y2="140" stroke="#a8556f" stroke-width="1.2"/>
+     <text x="266" y="152" text-anchor="middle" font-size="8" fill="#7a2f48">20 % rabatt</text>
+     <text x="266" y="166" text-anchor="middle" font-size="8" fill="#7a2f48">160 kr</text>
+     <text x="50" y="184" font-size="8.5" fill="#6b5b63">0,20 · 800 = 160 kr</text>
+     <text x="200" y="184" font-size="8.5" fill="#6b5b63">800 − 160 = 640 kr</text>
+     <text x="50" y="200" font-size="8.5" fill="#6b5b63">640 + 160 = 800 kr, så delarna täcker hela priset</text>`),
+  caption:
+    'Stapeln visar priset 800 kr som 100 %. Rabatten är 20 % av priset, alltså 160 kr, och kvar att betala är 80 %, alltså 640 kr. Delarna 640 kr och 160 kr summerar till 800 kr.',
+  readout:
+    'Läs av de två delarna och förklara varför 20 % är 160 kr när hela priset är 800 kr. Kontrollera att 640 kr + 160 kr ger tillbaka hela priset.',
+  parts: [
+    { label: '100 %', text: 'Hela priset före rabatten, 800 kr.' },
+    { label: '20 %', text: 'Rabatten i kronor: 0,20 · 800 = 160 kr.' },
+    { label: '80 %', text: 'Det du betalar efter rabatten: 800 − 160 = 640 kr.' },
+  ],
+};
+
+const procentFaktorBar = {
+  title: 'Förändringsfaktor: 500 kr blir 480 kr',
+  svg: svg(
+    'Två staplar som jämför 500 kronor med 480 kronor och visar förändringsfaktorn 0,96',
+    `<rect x="4" y="4" width="332" height="202" rx="12" fill="#fbf7f9" stroke="#efdde5"/>
+     <text x="170" y="26" text-anchor="middle" font-size="10" fill="#7a2f48">Nytt värde = gammalt värde · f</text>
+     <text x="50" y="64" font-size="8.5" fill="#7a2f48">Gammalt värde 500 kr = 100 %</text>
+     <rect x="50" y="72" width="240" height="28" fill="#f6e4ea" stroke="#a8556f" stroke-width="1.6"/>
+     <text x="170" y="91" text-anchor="middle" font-size="9" fill="#7a2f48">500 kr</text>
+     <text x="50" y="126" font-size="8.5" fill="#7a2f48">Nytt värde 480 kr = 96 %</text>
+     <rect x="50" y="134" width="230" height="28" fill="#e7bfd0" stroke="#a8556f" stroke-width="1.6"/>
+     <text x="165" y="153" text-anchor="middle" font-size="9" fill="#7a2f48">480 kr</text>
+     <line x1="290" y1="72" x2="290" y2="162" stroke="#a8556f" stroke-width="1" stroke-dasharray="3 3"/>
+     <text x="294" y="112" font-size="7.5" fill="#7a2f48">4 %</text>
+     <text x="294" y="122" font-size="7.5" fill="#7a2f48">kortare</text>
+     <text x="50" y="182" font-size="8.5" fill="#6b5b63">f = 480/500 = 0,96</text>
+     <text x="210" y="182" font-size="8.5" fill="#6b5b63">(0,96 − 1) · 100 % = −4 %</text>
+     <text x="50" y="199" font-size="8" fill="#6b5b63">Faktorn är mindre än 1, alltså en minskning. Det negativa talet visar riktningen.</text>`),
+  caption:
+    'Den övre stapeln är det gamla värdet 500 kr, som är 100 %. Den undre stapeln är det nya värdet 480 kr, som är 96 % av det gamla. Faktorn blir 480/500 = 0,96, och förändringen är (0,96 − 1) · 100 % = −4 %, alltså en minskning med 4 %.',
+  readout:
+    'Jämför staplarnas längd och förklara varför faktorn blir mindre än 1. Räkna fram 480/500 och tolka det negativa procenttalet som en minskning.',
+  parts: [
+    { label: 'gammalt värde', text: 'Utgångsvärdet 500 kr, som alltid är 100 %.' },
+    { label: 'nytt värde', text: 'Värdet efter förändringen, 480 kr.' },
+    { label: 'f = 0,96', text: 'Kvoten 480/500. Faktorn är mindre än 1, så värdet har minskat.' },
+  ],
+};
+
 export const FIGURES = {
+  'tallinje-addition': tallinjeAddition,
+  'brak-delar': brakDelar,
+  'procent-rabatt': procentRabatt,
+  'procent-faktor-bar': procentFaktorBar,
   'smaltkurva': smaltkurva,
   'serie-parallell': serieParallell,
   'linsavbildning': linsavbildning,

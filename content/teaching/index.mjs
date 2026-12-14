@@ -19,7 +19,6 @@ import { religionskunskapAreas } from './areas-religionskunskap.mjs';
 import { historiaAreas } from './areas-historia.mjs';
 import { geografiAreas } from './areas-geografi.mjs';
 import { getFigure } from '../theory/figures.mjs';
-import { buildIllustration } from '../theory/illustrations.mjs';
 import { getChapter, getChapterConcept } from '../theory/index.mjs';
 import { matematikConcepts } from './concepts-matematik.mjs';
 import { svenskaConcepts } from './concepts-svenska.mjs';
@@ -512,9 +511,9 @@ export function buildTeacherLesson(area, subject, { grade = null, levelName = nu
     band,
     generatedBy: 'teaching-v3',
     intro: fill(pick(frames.introLine, `${seed}:introLine`), vars),
-    figures: [
-      buildIllustration({ subjectId: subject.id, subjectName: subject.name, title, grade, level, entries, concepts: terms }),
-    ],
+    // Inga automatiskt genererade bilder. En bild visas bara när kapitlet
+    // pekar ut en granskad figur som förklarar just det här området.
+    figures: [],
     sections: [
       {
         title: 'Introduktion',
@@ -585,6 +584,15 @@ function buildChapterLesson({ area, subject, grade, level, bandInfo, chapter, no
   const connectionParagraphs = chapter.connections;
   const summaryParagraphs = [...chapter.summary, `Begrepp att kunna: ${termList}.`];
 
+  // Nya matematikkapitel har flera genomräknade exempel och en egen lista med
+  // gränser och undantag. De visas som egna block i studievyn.
+  const examples = Array.isArray(chapter.examples) ? chapter.examples : [];
+  const notes = Array.isArray(chapter.notes) ? chapter.notes : [];
+  // Första exemplet blir det genomgångna exemplet (fråga, steg, svar och
+  // tolkning i en följd). Övriga exempel visas i sin egen lista, så att eleven
+  // får flera genomräknade exempel utan att något upprepas.
+  const [firstExample, ...restExamples] = examples;
+
   const examSection = {
     title: 'Detta måste du kunna inför provet',
     body: chapter.exam.join(' '),
@@ -598,10 +606,7 @@ function buildChapterLesson({ area, subject, grade, level, bandInfo, chapter, no
     band: bandFor(grade),
     generatedBy: 'teaching-v4',
     intro: chapter.intro[0] ?? note.idea,
-    figures: [
-      ...(chapter.figures ?? []).map((id) => getFigure(id)).filter(Boolean),
-      buildIllustration({ subjectId: subject.id, subjectName: subject.name, title, grade, level, entries, concepts: terms }),
-    ],
+    figures: (chapter.figures ?? []).map((id) => getFigure(id)).filter(Boolean),
     process: chapter.process ?? null,
     model: chapter.model ?? null,
     sections: [
@@ -651,10 +656,21 @@ function buildChapterLesson({ area, subject, grade, level, bandInfo, chapter, no
         paragraphs: summaryParagraphs,
       },
     ],
-    workedExample: {
-      title: chapter.example.title,
-      steps: chapter.example.steps,
-    },
+    workedExample: firstExample
+      ? {
+          title: firstExample.title,
+          steps: [
+            ...(firstExample.prompt ? [{ label: 'Utgångspunkt', text: firstExample.prompt }] : []),
+            ...firstExample.steps,
+            ...(firstExample.answer ? [{ label: 'Svar', text: firstExample.answer }] : []),
+            ...(firstExample.interpretation ? [{ label: 'Tolkning', text: firstExample.interpretation }] : []),
+          ],
+        }
+      : chapter.example
+        ? { title: chapter.example.title, steps: chapter.example.steps }
+        : null,
+    examples: restExamples,
+    notes,
     misconceptions: chapter.misconceptions?.length ? chapter.misconceptions : misconceptionItems,
     practiceSections: [...practiceSections, examSection],
     independentQuestions,

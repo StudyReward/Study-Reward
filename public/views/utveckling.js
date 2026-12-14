@@ -1,7 +1,54 @@
-// Utveckling: resultat per ämne och område, provhistorik och personlig studieplan.
+// Utveckling: en plats för AI-coachen, prov, studietimern och framstegen.
 import { esc, fmtDate, fmtPoints, toast } from '../ui.js';
 
 export async function utvecklingView(ctx) {
+  let data = null;
+  try {
+    data = await ctx.api.get('/api/progress');
+    ctx.setBalance(data.balance);
+  } catch { /* hubben fungerar utan statistik */ }
+
+  const tools = [
+    { href: '#/chatt', icon: '💬', title: 'AI-coachen', text: 'Förklaringar, steg-för-steg-hjälp och sammanfattningar av ditt material.' },
+    { href: '#/prov', icon: '📝', title: 'Prov och övningsprov', text: 'Träna på tid med blandade frågor och se resultat per område.' },
+    { href: '#/utveckling/framsteg', icon: '📈', title: 'Framsteg och resultat', text: 'Rätt och fel per ämne, dina styrkor och nästa steg.' },
+    { href: '#/timer', icon: '⏱️', title: 'Studietimer', text: 'Mät din studietid och följ veckans pass.' },
+  ];
+
+  const el = document.createElement('div');
+  el.innerHTML = `
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Utveckling</p>
+          <h1>Din lärstudio</h1>
+          <p class="muted">Coach, prov, resultat och studietid samlade på ett ställe.</p>
+        </div>
+        <span class="badge ${data?.premium ? 'green' : ''}">${data?.premium ? 'Premium' : 'Free'}</span>
+      </header>
+
+      ${data ? `<div class="hub-stats">
+        <div><span class="hub-stat-v">${fmtPoints(data.balance)}</span><span class="hub-stat-k">poäng</span></div>
+        <div><span class="hub-stat-v">${fmtPoints(data.answered)}</span><span class="hub-stat-k">besvarade frågor</span></div>
+        <div><span class="hub-stat-v">${data.percent}%</span><span class="hub-stat-k">rätt</span></div>
+        <div><span class="hub-stat-v">${data.exams.length}</span><span class="hub-stat-k">prov</span></div>
+      </div>` : ''}
+
+      <div class="hub-grid">
+        ${tools.map(tool => `
+          <a class="hub-card" href="${tool.href}">
+            <span class="hub-icon" aria-hidden="true">${tool.icon}</span>
+            <b>${tool.title}</b>
+            <span class="muted small">${tool.text}</span>
+            <span class="hub-arrow" aria-hidden="true">→</span>
+          </a>`).join('')}
+      </div>
+    </div>`;
+  return el;
+}
+
+// Detaljerad framstegssida med resultat per ämne och personlig studieplan.
+export async function progressView(ctx) {
   const data = await ctx.api.get('/api/progress');
   ctx.setBalance(data.balance);
   let plan = null;
@@ -17,7 +64,7 @@ export async function utvecklingView(ctx) {
     <div class="page">
       <header class="page-head">
         <div>
-          <p class="eyebrow">Utveckling</p>
+          <p class="eyebrow"><a href="#/utveckling">Utveckling</a> / Framsteg</p>
           <h1>Din utveckling</h1>
           <p class="muted">Allt räknas från dina svar: rätt och fel per ämne, poäng och genomförda prov.</p>
         </div>
@@ -149,7 +196,7 @@ export async function utvecklingView(ctx) {
       });
       plan = result.plan;
       toast(result.plan.source === 'ai' ? 'Din AI-plan är klar.' : 'Din plan är klar.', 'success');
-      ctx.go('/utveckling');
+      ctx.go('/utveckling/framsteg');
     } catch (error) {
       toast(error.message, 'error');
       button.disabled = false;

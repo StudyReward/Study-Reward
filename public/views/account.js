@@ -51,6 +51,15 @@ export async function accountView(ctx) {
       ${schoolSection}
 
       <section class="card account-card">
+        <h2>Profil, Premium och Föräldrar</h2>
+        <p class="muted small" style="margin-top:-4px">Prenumerationen och föräldrafunktionen finns här i profilen.</p>
+        <div class="profile-links">
+          <a class="profile-link" href="#/premium"><b>⭐ Premium</b><span>Prenumeration, kvitton och aktiveringskod.</span></a>
+          <a class="profile-link" href="#/foralder"><b>👨‍👩‍👧 Föräldrar</b><span>Barnprofiler, belöningar och godkännanden.</span></a>
+        </div>
+      </section>
+
+      <section class="card account-card">
         <h2>Uppgifter</h2>
         <div class="between" style="align-items:flex-start">
           <div>

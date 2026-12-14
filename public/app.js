@@ -15,35 +15,36 @@ import { gymView } from './views/gym.js';
 import { gymQuizView } from './views/gym-quiz.js';
 import { premiumView } from './views/premium.js';
 import { provView } from './views/prov.js';
-import { utvecklingView } from './views/utveckling.js';
+import { utvecklingView, progressView } from './views/utveckling.js';
 import { foralderView } from './views/foralder.js';
 import { theoryView } from './views/theory.js';
 import { lyssnaView } from './views/lyssna.js';
 import { kapitelView } from './views/kapitel.js';
-import { initAudio, stopAudio, audioGradeFor } from './audio.js';
+import { initAudio, stopAudio, setAudioEnabled, audioEnabledFor } from './audio.js';
 
 const app = document.getElementById('app');
 
 const state = { user: null, profile: null, content: null, ai: null, child: null, subscription: null };
 
+// Bottenmenyn har bara fyra huvuddelar. Gymnasiet, quiz, prov, chatt, timer,
+// partner, förälder och premium nås inifrån respektive del eller via profilen.
 const NAV = [
   { path: '/start', label: 'Hem', icon: '🏠' },
   { path: '/studie', label: 'Studera', icon: '📚' },
-  { path: '/lyssna', label: 'Lyssna', icon: '🎧', audioOnly: true },
-  { path: '/gymnasiet', label: 'Gymnasiet', icon: '🎓' },
-  { path: '/quiz', label: 'Quiz', icon: '🧠', premiumOnly: true },
-  { path: '/prov', label: 'Prov', icon: '📝' },
   { path: '/utveckling', label: 'Utveckling', icon: '📈' },
-  { path: '/chatt', label: 'Chatt', icon: '💬' },
-  { path: '/timer', label: 'Timer', icon: '⏱️' },
-  { path: '/partner', label: 'Partner', icon: '🛍️' },
-  { path: '/foralder', label: 'Förälder', icon: '👨‍👩‍👧' },
-  { path: '/premium', label: 'Premium', icon: '⭐' },
+  { path: '/belonningar', label: 'Belöningar', icon: '🎁' },
+];
+
+// Lyssna och lär är en genväg inuti Studera. Rutten finns kvar men posten
+// visas aldrig som ett eget menyval.
+const STUDY_SHORTCUTS = [
+  { path: '/lyssna', label: 'Lyssna och lär', icon: '🎧' },
 ];
 
 const ctx = {
   api,
   state,
+  shortcuts: [],
   go(path) {
     if (location.hash === `#${path}`) route();
     else location.hash = `#${path}`;
@@ -67,12 +68,21 @@ function parseRoute() {
   return { parts, query: new URLSearchParams(queryPart || '') };
 }
 
+// Sidor som hör till en av de fyra huvuddelarna markerar rätt menyval.
+const SECTION_OF = {
+  start: '/start',
+  studie: '/studie', kapitel: '/studie', teori: '/studie', lyssna: '/studie',
+  quiz: '/studie', gymnasiet: '/studie', gymnasiequiz: '/studie',
+  utveckling: '/utveckling', prov: '/utveckling', chatt: '/utveckling', timer: '/utveckling',
+  belonningar: '/belonningar', partner: '/belonningar',
+};
+
 function activePath() {
   const { parts } = parseRoute();
   if (!parts[0]) return '/start';
   // Admin har två egna sidor; markera rätt av dem i menyn.
   if (parts[0] === 'admin' && parts[1]) return `/admin/${parts[1]}`;
-  return `/${parts[0]}`;
+  return SECTION_OF[parts[0]] || `/${parts[0]}`;
 }
 
 async function loadMe() {
@@ -82,6 +92,8 @@ async function loadMe() {
   state.ai = me.ai;
   state.child = me.child ?? null;
   state.subscription = me.subscription ?? null;
+  // Ljudfunktionen följer elevens sparade årskurs, inte sidan eller menyn.
+  setAudioEnabled(audioEnabledFor(state.profile, state.child));
   return me;
 }
 
@@ -90,24 +102,75 @@ function navLink(item) {
     <span class="ico">${item.icon}</span><span>${item.label}</span></a>`;
 }
 
+function bottomNavLink(item) {
+  return `<a href="#${item.path}" data-nav="${item.path}" aria-label="${item.label}"><span class="ico" aria-hidden="true">${item.icon}</span><span class="label">${item.label}</span></a>`;
+}
+
+// Profilmenyn i övre högra hörnet. Konto, Premium och Föräldrar bor här i
+// stället för som egna menyval.
+function profileMenu(isAdmin) {
+  const name = state.child?.name || state.user?.name || 'Elev';
+  const meta = state.child
+    ? `Barnprofil · Årskurs ${esc(state.child.grade)}`
+    : state.profile?.accountType === 'parent'
+      ? 'Förälder'
+      : state.profile?.track === 'gym'
+        ? `${esc(state.profile.programName || state.profile.program || 'Gymnasiet')} · ${esc(state.profile.scope || '')}`
+        : `Årskurs ${esc(state.profile?.scope || '')}`;
+  return `
+    <div class="profile-wrap">
+      <button type="button" class="profile-btn" data-profile-btn aria-haspopup="menu" aria-expanded="false" aria-label="Profil, konto och inställningar">
+        <span class="avatar">${esc(initials(state.user?.name || state.user?.email))}</span>
+      </button>
+      <div class="profile-menu" data-profile-menu role="menu" hidden>
+        <div class="profile-menu-head">
+          <b>${esc(name)}</b>
+          <span>${meta}</span>
+        </div>
+        <a role="menuitem" href="#/konto">Konto och profil</a>
+        ${state.child ? '' : '<a role="menuitem" href="#/premium">Premium och prenumeration</a>'}
+        <a role="menuitem" href="#/foralder">Föräldrar</a>
+        ${isAdmin ? '<a role="menuitem" href="#/admin">Admin</a><a role="menuitem" href="#/admin/partner">Partneradmin</a>' : ''}
+        <button type="button" role="menuitem" class="profile-logout" data-profile-logout>Logga ut</button>
+      </div>
+    </div>`;
+}
+
+function closeProfileMenus() {
+  document.querySelectorAll('[data-profile-menu]').forEach((menu) => { menu.hidden = true; });
+  document.querySelectorAll('[data-profile-btn]').forEach((button) => button.setAttribute('aria-expanded', 'false'));
+}
+
+function bindProfileMenus() {
+  document.querySelectorAll('[data-profile-btn]').forEach((button) => {
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const menu = button.parentElement.querySelector('[data-profile-menu]');
+      const open = menu.hidden;
+      closeProfileMenus();
+      menu.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+    });
+  });
+  document.querySelectorAll('[data-profile-logout]').forEach((button) => {
+    button.addEventListener('click', () => doLogout());
+  });
+}
+
 function renderShell() {
   const isAdmin = state.user?.role === 'admin';
-  const audioGrade = audioGradeFor(state.profile, state.child);
-  const showAudio = audioGrade !== null && audioGrade >= 1 && audioGrade <= 3;
-  const nav = [
-    ...NAV.filter((item) => (!item.premiumOnly || state.subscription?.premium)
-      && (!item.audioOnly || showAudio)
-      && (!state.child || item.path !== '/premium')),
-    ...(isAdmin ? [
-      { path: '/admin', label: 'Admin', icon: '🛠️' },
-      { path: '/admin/partner', label: 'Partneradmin', icon: '🏬' },
-    ] : []),
-  ];
+  const showAudio = audioEnabledFor(state.profile, state.child);
+  ctx.shortcuts = showAudio ? STUDY_SHORTCUTS : [];
+  const adminNav = isAdmin ? [
+    { path: '/admin', label: 'Admin', icon: '🛠️' },
+    { path: '/admin/partner', label: 'Partneradmin', icon: '🏬' },
+  ] : [];
   app.innerHTML = `
     <div class="shell">
       <aside class="sidebar">
         <div class="brand"><a href="#/start"><img src="/assets/logo.png" alt="Study Reward"></a></div>
-        <nav class="side-nav">${nav.map(navLink).join('')}</nav>
+        <nav class="side-nav" aria-label="Huvudmeny">${NAV.map(navLink).join('')}</nav>
+        ${isAdmin ? `<div class="side-admin"><p class="eyebrow">Admin</p><nav class="side-nav">${adminNav.map(navLink).join('')}</nav></div>` : ''}
         <div class="side-bottom">
           <div class="points-pill">
             <span>⭐ Poäng</span>
@@ -131,12 +194,15 @@ function renderShell() {
           </div>
         </div>
       </aside>
-      <div>
+      <div class="main-col">
+        <header class="top-bar">
+          ${profileMenu(isAdmin)}
+        </header>
         <header class="mobile-head">
           <a href="#/start"><img src="/assets/logo.png" alt="Study Reward"></a>
           <div class="mobile-head-actions">
-            <div class="points-pill"><span>⭐</span><span data-balance>0</span></div>
-            <a class="mobile-account" href="#/konto" aria-label="Konto">👤</a>
+            <div class="points-pill"><span>⭐ Poäng</span><span data-balance>0</span></div>
+            ${profileMenu(isAdmin)}
           </div>
         </header>
         <main class="main">
@@ -149,13 +215,10 @@ function renderShell() {
       </div>
     </div>
     <nav class="bottom-nav" aria-label="Huvudnavigering">
-      ${nav.map((item) => `<a href="#${item.path}" data-nav="${item.path}" aria-label="${item.label}"><span class="ico" aria-hidden="true">${item.icon}</span><span class="label">${item.label}</span></a>`).join('')}
+      ${NAV.map(bottomNavLink).join('')}
     </nav>`;
 
-  document.getElementById('logout')?.addEventListener('click', (event) => {
-    event.preventDefault();
-    doLogout();
-  });
+  bindProfileMenus();
   document.getElementById('leave-child')?.addEventListener('click', async () => {
     // Att lämna barnläget ger full tillgång till vuxens konto och kräver därför
     // förälderns lösenord, som kontrolleras på servern.
@@ -205,6 +268,7 @@ async function route() {
   if (!viewEl) return;
   if (!state.user) { renderAuth(); return; }
   stopAudio();
+  closeProfileMenus();
   const { parts, query } = parseRoute();
   updateNav();
   try {
@@ -213,19 +277,29 @@ async function route() {
     else if (parts[0] === 'studie' && !ctx.state.child && ctx.state.profile?.track === 'gym' && !parts[1]) node = await gymView(ctx, ['gymnasiet'], query);
     else if (parts[0] === 'studie') node = await studyView(ctx, parts, query);
     else if (parts[0] === 'kapitel') node = await kapitelView(ctx, parts);
-    else if (parts[0] === 'lyssna') node = await lyssnaView(ctx, query);
+    else if (parts[0] === 'lyssna') {
+      // Ljudträning är bara för årskurs 1–3. En annan elev skickas till Studera.
+      if (!audioEnabledFor(state.profile, state.child)) {
+        toast('Lyssna och lär finns för årskurs 1–3.', 'error');
+        location.hash = '#/studie';
+        return;
+      }
+      node = await lyssnaView(ctx, query);
+    }
     else if (parts[0] === 'gymnasiet' && ctx.state.child) node = await studyView(ctx, ['studie'], query);
     else if (parts[0] === 'gymnasiet') node = await gymView(ctx, parts, query);
     else if (parts[0] === 'gymnasiequiz') node = await gymQuizView(ctx, query);
     else if (parts[0] === 'teori') node = await theoryView(ctx, parts, query);
     else if (parts[0] === 'quiz') node = await quizView(ctx, query);
     else if (parts[0] === 'prov') node = await provView(ctx, query);
+    else if (parts[0] === 'utveckling' && parts[1] === 'framsteg') node = await progressView(ctx);
     else if (parts[0] === 'utveckling') node = await utvecklingView(ctx);
     else if (parts[0] === 'foralder') node = await foralderView(ctx);
     else if (parts[0] === 'premium') node = await premiumView(ctx, query);
     else if (parts[0] === 'chatt') node = await chatView(ctx, query);
     else if (parts[0] === 'timer') node = await timerView(ctx);
-    else if (parts[0] === 'partner') node = await partnersView(ctx);
+    else if (parts[0] === 'belonningar') node = await partnersView(ctx);
+    else if (parts[0] === 'partner') { location.hash = '#/belonningar'; return; }
     else if (parts[0] === 'admin') node = parts[1] === 'partner' ? await adminMarketplaceView(ctx) : await adminView(ctx);
     // Konto- och premiumsidorna visar vuxens uppgifter. I barnläget finns de
     // inte; barnet har sin egen sida i stället.
@@ -273,6 +347,8 @@ async function boot() {
     state.ai = me.ai;
     state.child = me.child ?? null;
     state.subscription = me.subscription ?? null;
+    // Ljudfunktionen följer elevens sparade årskurs även vid första laddningen.
+    setAudioEnabled(audioEnabledFor(state.profile, state.child));
     if (!me.user) renderAuth();
     else renderShell();
   } catch (error) {
@@ -282,6 +358,10 @@ async function boot() {
     app.querySelector('#boot-reload')?.addEventListener('click', () => location.reload());
   }
 }
+
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.profile-wrap')) closeProfileMenus();
+});
 
 window.addEventListener('hashchange', () => {
   if (state.user) route();

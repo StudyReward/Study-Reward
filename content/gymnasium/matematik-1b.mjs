@@ -268,6 +268,7 @@ export const matematik1b = {
     intro: [
       'Procent betyder hundradelar, men de flesta fel uppstår inte i räkningen utan i tolkningen. Skillnaden mellan procent och procentenheter är avgörande för att förstå en förändring.',
       'Proportionella samband återkommer i allt från recept till densitet och hastighet. Kapitlet visar hur de kan beskrivas med en konstant och en rät linje genom origo.',
+      'Förändringsfaktorn är verktyget som gör en procentuell förändring till en enda multiplikation. Med den kan tre fall hanteras på samma sätt: en ökning (faktor större än 1), en minskning (faktor mellan 0 och 1) och ingen förändring alls (faktor exakt 1).',
     ],
     parts: [
       {
@@ -276,6 +277,24 @@ export const matematik1b = {
           'En ökning med 20 procent motsvarar förändringsfaktorn 1,20 och en minskning med 20 procent faktorn 0,80. Faktorerna gör det möjligt att kedja flera förändringar genom multiplikation.',
           'Upprepade förändringar multipliceras. Två höjningar på 10 procent ger 1,10 · 1,10 = 1,21, alltså 21 procents ökning och inte 20.',
           'Vid jämförelse bakåt divideras med förändringsfaktorn. Har priset efter en höjning blivit 120 kronor med faktorn 1,20 var ursprungspriset 120/1,20 = 100 kronor.',
+        ],
+      },
+      {
+        heading: 'Tre fall: ökning, minskning och ingen förändring',
+        paragraphs: [
+          'Fall 1: en ökning. Det nya värdet är större, så faktorn blir större än 1. En banan kostar 25 kronor och höjs till 30 kronor. Då är f = 30 / 25 = 1,2, vilket motsvarar (1,2 − 1) · 100 % = 20 % ökning. Ökningen är 5 kronor, och 5 / 25 = 0,2.',
+          'Fall 2: en minskning. Det nya värdet är mindre, så faktorn ligger mellan 0 och 1. En jacka kostar 800 kronor och sänks till 600 kronor. Då är f = 600 / 800 = 0,75, vilket motsvarar (1 − 0,75) · 100 % = 25 % minskning. Minskningen är 200 kronor, och 200 / 800 = 0,25.',
+          'Fall 3: ingen förändring. Om det nya värdet är lika stort som det gamla blir f = 1 och den procentuella förändringen 0 %. Faktorn 1 är neutral: att multiplicera med 1 ändrar inget värde.',
+          'Riktningen läses direkt ur faktorn: f > 1 ger ökning, 0 < f < 1 ger minskning och f = 1 ger oförändrat värde. Ett negativt f kan inte uppstå när båda värdena är icke-negativa, eftersom kvoten av två positiva tal är positiv. Faktorn 0 betyder att det nya värdet är 0.',
+          'Omvänt gäller att en procentsats först skrivs i decimalform: f = 1 + förändringen. En höjning med 20 % ger f = 1 + 0,20 = 1,20, och en sänkning med 25 % ger f = 1 − 0,25 = 0,75. Minustecknet hör till sänkningen, inte till faktorn.',
+        ],
+      },
+      {
+        heading: 'Baklängesräkning med faktor',
+        paragraphs: [
+          'När det nya värdet och faktorn är kända fås utgångsvärdet genom division: gammalt värde = nytt värde / f. Har priset efter en höjning med 20 % blivit 120 kronor är ursprungspriset 120 / 1,20 = 100 kronor.',
+          'Samma metod används efter en sänkning. Är priset 120 kronor efter en sänkning med 20 % är f = 0,80 och ursprungspriset 120 / 0,80 = 150 kronor. Kontroll: 150 · 0,80 = 120.',
+          'Baklängesräkning kräver att utgångsvärdet inte är 0 och att faktorn inte är 0. Division med 0 är inte definierad, och faktorn 0 betyder att det nya värdet är 0 oavsett utgångsvärde, så ursprungsvärdet kan då inte återskapas.',
         ],
       },
       {
@@ -297,14 +316,16 @@ export const matematik1b = {
     ],
     model: {
       title: 'Modell: förändringsfaktor och proportionalitet',
-      formula: 'nytt värde = gammalt värde · f        y = k · x',
+      formula: 'f = nytt värde / gammalt värde        nytt värde = gammalt värde · f        förändring i procent = (f − 1) · 100 %        y = k · x',
       symbols: [
-        { symbol: 'f', meaning: 'förändringsfaktor, till exempel 1,25 vid 25 procents ökning' },
+        { symbol: 'f', meaning: 'förändringsfaktor, till exempel 1,25 vid 25 procents ökning och 0,75 vid 25 procents minskning' },
+        { symbol: 'nytt värde', meaning: 'värdet efter förändringen' },
+        { symbol: 'gammalt värde', meaning: 'utgångsvärdet som förändringen räknas från; det får inte vara 0 vid division' },
         { symbol: 'k', meaning: 'proportionalitetskonstanten, kvoten y/x' },
         { symbol: 'x', meaning: 'den oberoende storheten' },
         { symbol: 'y', meaning: 'den beroende storheten' },
       ],
-      note: 'Procentenheter beskriver skillnaden mellan två andelar, medan procent beskriver den relativa förändringen. Båda behövs för en fullständig beskrivning.',
+      note: 'Procentenheter beskriver skillnaden mellan två andelar, medan procent beskriver den relativa förändringen. Båda behövs för en fullständig beskrivning. Faktorn 1 betyder ingen förändring, och för icke-negativa värden kan faktorn aldrig bli negativ.',
     },
     process: {
       title: 'Räkna med procent i flera steg',
@@ -326,11 +347,59 @@ export const matematik1b = {
         { label: '4. Kontrollera', text: '400 · 1,25 = 500 och 500 · 0,80 = 400. Slutpriset är alltså tillbaka på utgångsvärdet.' },
       ],
     },
+    examples: [
+      {
+        title: 'Exempel 1: faktor från två priser',
+        prompt: 'Ett pris höjs från 25 kronor till 30 kronor. Hur stor är den procentuella ökningen?',
+        steps: [
+          { label: '1. Bestäm utgångsvärdet', text: 'Det gamla priset är 25 kronor. Det är utgångsvärdet som förändringen räknas från.' },
+          { label: '2. Dividera', text: 'f = 30 / 25 = 1,2. Utgångsvärdet är inte 0, så divisionen är tillåten.' },
+          { label: '3. Omvandla till procent', text: '(1,2 − 1) · 100 % = 0,2 · 100 % = 20 %.' },
+          { label: '4. Kontrollera', text: '25 · 1,2 = 30, vilket stämmer. Ökningen är 5 kronor, och 5 / 25 = 0,2 = 20 %.' },
+        ],
+        answer: '30 / 25 = 1,2, alltså en ökning med 20 %.',
+        interpretation: 'Faktorn är större än 1, så värdet har ökat. De 20 procenten gäller det gamla priset, inte det nya.',
+      },
+      {
+        title: 'Exempel 2: minskning räknad framåt',
+        prompt: 'En jacka kostar 800 kronor och sänks med 25 %. Vad kostar jackan efter sänkningen?',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En sänkning med 25 % ger f = 1 − 0,25 = 0,75.' },
+          { label: '2. Multiplicera', text: '800 · 0,75 = 600. Priset blir 600 kronor.' },
+          { label: '3. Kontrollera med rabatten', text: '25 % av 800 kronor är 200 kronor. 800 − 200 = 600 kronor, vilket stämmer.' },
+          { label: '4. Läs av faktorn', text: '0 < 0,75 < 1, så värdet har minskat. Minskningen är (1 − 0,75) · 100 % = 25 %.' },
+        ],
+        answer: '800 · 0,75 = 600 kronor.',
+        interpretation: '600 kronor är 75 % av utgångspriset. Rabatten är 200 kronor, men det är inte samma sak som att det nya priset är 200 kronor.',
+      },
+      {
+        title: 'Exempel 3: två förändringar i följd',
+        prompt: 'En vara kostar 400 kronor. Priset höjs först med 25 % och sänks sedan med 20 %. Vad blir slutpriset?',
+        steps: [
+          { label: '1. Skriv båda faktorerna', text: 'Höjningen ger 1,25 och sänkningen ger 0,80. Sänkningen räknas på det höjda priset.' },
+          { label: '2. Multiplicera faktorerna', text: '1,25 · 0,80 = 1,00. Den sammanlagda faktorn är 1,00.' },
+          { label: '3. Beräkna slutpriset', text: '400 · 1,00 = 400 kronor.' },
+          { label: '4. Kontrollera steg för steg', text: '400 · 1,25 = 500 och 500 · 0,80 = 400. Slutpriset är tillbaka på utgångsvärdet.' },
+          { label: '5. Tolka', text: 'Den sammanlagda faktorn 1,00 betyder ingen förändring, trots två ändringar. Procentsatserna får inte adderas: 25 − 20 = 5 skulle ge fel svar.' },
+        ],
+        answer: '400 · 1,25 · 0,80 = 400 kronor.',
+        interpretation: 'Att faktorerna multipliceras beror på att varje förändring utgår från ett nytt värde. Därför kan två förändringar aldrig adderas som procenttal.',
+      },
+    ],
+    notes: [
+      'Utgångsvärdet får inte vara 0 när förändringsfaktorn beräknas med division, eftersom division med 0 inte är definierad.',
+      'För icke-negativa gamla och nya värden kan förändringsfaktorn inte bli negativ. En negativ faktor skulle kräva ett negativt värde.',
+      'Faktorn 0 betyder att det nya värdet är 0, vilket inträffar vid en sänkning med 100 %. Då kan ursprungsvärdet inte återskapas genom division.',
+      'Procent och procentenheter är olika mått. En ändring från 20 % till 25 % är 5 procentenheter men 25 % relativ ökning.',
+      'En höjning med 20 % följt av en sänkning med 20 % ger faktorn 1,20 · 0,80 = 0,96, alltså 4 % lägre än utgångsvärdet.',
+    ],
     misconceptions: [
       { myth: 'En höjning med 25 procent och en sänkning med 25 procent tar ut varandra.', correction: 'Faktorerna 1,25 och 0,75 ger produkten 0,9375, alltså en minskning med 6,25 procent. Utgångspunkten ändras mellan stegen.' },
       { myth: 'Procent och procentenheter är samma sak.', correction: 'Procentenheter anger skillnaden mellan två andelar. Procent anger den relativa förändringen, som är större när andelen är liten.' },
       { myth: 'Ett proportionellt samband kan ha en konstant term.', correction: 'Vid proportionalitet går grafen genom origo och kvoten y/x är konstant. En konstant term ger ett linjärt men inte proportionellt samband.' },
       { myth: 'Man kan räkna baklänges genom att dra av samma procent.', correction: 'Baklängesräkning kräver division med förändringsfaktorn. Att dra av 20 procent efter en höjning med 20 procent ger inte ursprungsvärdet.' },
+      { myth: 'Faktorn blir negativ när värdet minskar kraftigt.', correction: 'För icke-negativa värden ligger faktorn alltid mellan 0 och oändligheten. En sänkning med 100 procent ger faktorn 0, inte −1.' },
+      { myth: 'Man kan räkna ut ursprungsvärdet även när faktorn är 0.', correction: 'När faktorn är 0 är det nya värdet 0 oavsett utgångsvärde. Då finns ingen unik lösning, och division med 0 är inte definierad.' },
     ],
     exam: [
       'Kunna omvandla mellan procent, decimaltal och bråk.',
@@ -339,6 +408,8 @@ export const matematik1b = {
       'Kunna tolka och beräkna indexvärden.',
       'Kunna avgöra om ett samband är proportionellt.',
       'Kunna räkna baklänges från ett förändrat värde.',
+      'Kunna avgöra riktningen ur faktorn och förklara vad faktor 1 betyder.',
+      'Kunna förklara varför faktorer multipliceras vid upprepade förändringar.',
     ],
     inquiry: 'Jämför två varor som höjs med 10 respektive 20 procent och undersök hur slutpriserna förhåller sig efter ytterligare en höjning.',
     assessment:

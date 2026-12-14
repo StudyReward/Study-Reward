@@ -438,6 +438,7 @@ export const matematik1c = {
     intro: [
       'Procentuell förändring är grunden för ränta, inflation, befolkning och tillväxt. Skillnaden mellan att addera procent och multiplicera faktorer är avgörande.',
       'Kapitlet tränar faktorräkning, tolkning av index och hur upprepad procentuell förändring kan beskrivas med en potens.',
+      'Förändringsfaktorn f sammanfattar hela förändringen: f > 1 ger ökning, 0 < f < 1 ger minskning och f = 1 ger ingen förändring. Den procentuella förändringen är (f − 1) · 100 %, och ett positivt resultat betyder ökning medan ett negativt resultat betyder minskning.',
     ],
     parts: [
       {
@@ -449,11 +450,29 @@ export const matematik1c = {
         ],
       },
       {
+        heading: 'Tre fall och två räkneriktningar',
+        paragraphs: [
+          'Fall 1: ökning. Ett pris går från 250 kronor till 300 kronor. Faktorn är 300 / 250 = 1,2, alltså 20 % ökning eftersom (1,2 − 1) · 100 % = 20 %.',
+          'Fall 2: minskning. En jacka kostar 800 kronor och sänks till 600 kronor. Faktorn är 600 / 800 = 0,75, alltså 25 % minskning eftersom (1 − 0,75) · 100 % = 25 %. Faktorn ligger mellan 0 och 1.',
+          'Fall 3: ingen förändring. Om värdet är oförändrat blir faktorn exakt 1 och den procentuella förändringen 0 %. Faktorn 1 är neutral vid multiplikation.',
+          'Framåt räknas nytt värde = gammalt värde · f. Bakåt räknas gammalt värde = nytt värde / f. Är priset 600 kronor efter en sänkning med 25 % är utgångspriset 600 / 0,75 = 800 kronor. Kontroll: 800 · 0,75 = 600.',
+          'Baklängesräkning kräver att utgångsvärdet inte är 0 och att faktorn inte är 0. För icke-negativa värden kan faktorn aldrig bli negativ, och faktorn 0 betyder att det nya värdet är 0 – då går ursprungsvärdet inte att återskapa.',
+        ],
+      },
+      {
         heading: 'Procent, procentenheter och index',
         paragraphs: [
           'Procentenheter anger skillnaden mellan två andelar, medan procent anger den relativa förändringen. En ökning från 10 till 15 procent är 5 procentenheter men 50 procents relativ ökning.',
           'Index jämför värden över tid med ett basår. Basåret har index 100 och övriga år anges i förhållande till det.',
           'Vid tolkning av index måste basåret anges. Ett index på 120 betyder 20 procents ökning sedan basåret, inte sedan föregående år.',
+        ],
+      },
+      {
+        heading: 'Procentenheter skiljer sig från procent',
+        paragraphs: [
+          'Procentenheter är skillnaden mellan två andelar som redan anges i procent. Procent är den relativa förändringen i förhållande till utgångsvärdet. Går en andel från 20 % till 25 % är skillnaden 5 procentenheter, men den relativa ökningen är 5 / 20 = 0,25, alltså 25 %.',
+          'När andelen är liten blir den relativa förändringen stor av få procentenheter. En ökning från 2 % till 4 % är 2 procentenheter men 100 % relativt. Därför måste svaret alltid ange vilket mått som används.',
+          'Samma skillnad syns i index. Ett index på 130 jämfört med basåret 100 är en ökning med 30 indexenheter och 30 % – men bara om basåret är 100. Är basåret ett annat måste förändringen räknas i förhållande till det värdet.',
         ],
       },
       {
@@ -467,14 +486,15 @@ export const matematik1c = {
     ],
     model: {
       title: 'Modell: upprepad procentuell förändring',
-      formula: 'nytt värde = startvärde · f^n        N = N₀ · a^t',
+      formula: 'f = nytt värde / gammalt värde        förändring i procent = (f − 1) · 100 %        nytt värde = startvärde · f^n        N = N₀ · a^t',
       symbols: [
-        { symbol: 'f', meaning: 'förändringsfaktor per steg' },
+        { symbol: 'f', meaning: 'förändringsfaktor per steg; större än 1 vid ökning, mellan 0 och 1 vid minskning och exakt 1 vid oförändrat värde' },
         { symbol: 'n', meaning: 'antal steg eller perioder' },
         { symbol: 'N₀', meaning: 'startvärdet vid t = 0' },
-        { symbol: 'a', meaning: 'tillväxtfaktor per tidsenhet' },
+        { symbol: 'a', meaning: 'tillväxtfaktor per tidsenhet, alltså samma tal som f när steget är en tidsenhet' },
+        { symbol: 't', meaning: 'antal tidsenheter sedan starten' },
       ],
-      note: 'Vid minskning är faktorn mellan 0 och 1. Även då kan modellen skrivas som en potens, vilket gör beräkningen överskådlig.',
+      note: 'Vid minskning är faktorn mellan 0 och 1. Även då kan modellen skrivas som en potens, vilket gör beräkningen överskådlig. Startvärdet får inte vara 0 när faktorn beräknas med division.',
     },
     process: {
       title: 'Räkna med upprepad förändring',
@@ -496,11 +516,72 @@ export const matematik1c = {
         { label: '4. Kontroll', text: 'Tre år med cirka 80 kronor per år ger ungefär 240 kronor i ränta – rimligt.' },
       ],
     },
+    examples: [
+      {
+        title: 'Exempel 1: faktor från två priser',
+        prompt: 'Ett pris höjs från 250 kronor till 300 kronor. Hur stor är den procentuella ökningen?',
+        steps: [
+          { label: '1. Bestäm utgångsvärdet', text: 'Utgångsvärdet är 250 kronor, eftersom det är därifrån ökningen räknas.' },
+          { label: '2. Dividera', text: 'f = 300 / 250 = 1,2. Utgångsvärdet är inte 0.' },
+          { label: '3. Omvandla till procent', text: '(1,2 − 1) · 100 % = 20 %.' },
+          { label: '4. Kontrollera', text: '20 % av 250 kronor är 50 kronor, och 250 + 50 = 300. Faktorn 1,2 är större än 1, så det är en ökning.' },
+        ],
+        answer: '300 / 250 = 1,2, alltså 20 % ökning.',
+        interpretation: 'Svaret är en relativ förändring. Ökningen är 50 kronor, men 50 / 300 ≈ 16,7 %, så det är viktigt att dividera med det gamla värdet.',
+      },
+      {
+        title: 'Exempel 2: baklängesräkning efter en sänkning',
+        prompt: 'Efter en sänkning med 25 % kostar en jacka 600 kronor. Vad kostade den före sänkningen?',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En sänkning med 25 % ger f = 1 − 0,25 = 0,75.' },
+          { label: '2. Ställ upp sambandet', text: '600 = gammalt värde · 0,75.' },
+          { label: '3. Dividera', text: 'gammalt värde = 600 / 0,75 = 800 kronor. Faktorn är inte 0, så divisionen är tillåten.' },
+          { label: '4. Kontrollera', text: '800 · 0,75 = 600, vilket stämmer med det givna priset. Rabatten var 200 kronor, och 200 / 800 = 25 %.' },
+        ],
+        answer: '600 / 0,75 = 800 kronor.',
+        interpretation: 'Ett vanligt fel är att lägga till 25 % på 600 kronor. Det ger 750 kronor, men 750 · 0,75 = 562,50, alltså fel pris. Division med faktorn krävs.',
+      },
+      {
+        title: 'Exempel 3: upprepad procentuell förändring',
+        prompt: 'En lön är 28 000 kronor och höjs med 3,5 % varje år i sex år. Vad är lönen efter sex år?',
+        steps: [
+          { label: '1. Skriv faktorn', text: 'En höjning med 3,5 % ger f = 1 + 0,035 = 1,035.' },
+          { label: '2. Bestäm antalet steg', text: 'Höjningen sker en gång per år i sex år, så n = 6.' },
+          { label: '3. Beräkna potensen', text: '1,035^6 ≈ 1,2293. Den sammanlagda ökningen är alltså cirka 22,93 %, inte 6 · 3,5 % = 21 %.' },
+          { label: '4. Beräkna lönen', text: '28 000 · 1,035^6 ≈ 34 419 kronor (den avrundade faktorn 1,2293 ger 34 420 kronor).' },
+          { label: '5. Kontrollera', text: 'En ökning med knappt 2 300 kronor per år i sex år ger cirka 6 400 kronor. 28 000 + 6 400 = 34 400, vilket stämmer med avrundningen.' },
+        ],
+        answer: '28 000 · 1,035^6 ≈ 34 419 kronor.',
+        interpretation: 'Den sammanlagda faktorn 1,2293 motsvarar 22,93 % ökning. Procentsatserna får inte adderas, eftersom varje höjning räknas på ett större belopp än året före.',
+      },
+      {
+        title: 'Exempel 4: fördubblingstid vid tillväxt',
+        prompt: 'Ett värde växer med 5 % per år. Hur lång tid tar det innan värdet har fördubblats?',
+        steps: [
+          { label: '1. Ställ upp modellen', text: 'N = N₀ · 1,05^t. Fördubbling betyder N = 2 · N₀, alltså 1,05^t = 2.' },
+          { label: '2. Ta logaritmen', text: 't · log 1,05 = log 2.' },
+          { label: '3. Lös ut t', text: 't = log 2 / log 1,05 ≈ 0,3010 / 0,0212 ≈ 14,2 år.' },
+          { label: '4. Kontrollera', text: '1,05^14 ≈ 1,98 och 1,05^15 ≈ 2,08. Fördubblingen sker alltså mellan år 14 och år 15.' },
+        ],
+        answer: 'Cirka 14,2 år.',
+        interpretation: 'Fördubblingstiden beror på faktorn, inte på startvärdet. Vid 5 % årlig tillväxt fördubblas värdet på drygt 14 år.',
+      },
+    ],
+    notes: [
+      'Utgångsvärdet får inte vara 0 när förändringsfaktorn beräknas med division, eftersom division med 0 inte är definierad.',
+      'För icke-negativa värden kan förändringsfaktorn inte bli negativ. En sänkning med 100 % ger faktorn 0, inte −1.',
+      'Faktorn 0 betyder att det nya värdet är 0. Då kan ursprungsvärdet inte beräknas genom division.',
+      'Procent och procentenheter får inte blandas. En ändring från 20 % till 25 % är 5 procentenheter men 25 % relativ ökning.',
+      'En höjning med 20 % följt av en sänkning med 20 % ger 1,20 · 0,80 = 0,96, alltså 4 % lägre värde. Procentsatser adderas inte.',
+      'Exponentialmodellen förutsätter en konstant faktor per period. Vid ändrad ränta eller tillväxttakt måste faktorn bytas för respektive period.',
+    ],
     misconceptions: [
       { myth: 'Procentuella förändringar kan adderas.', correction: 'De ska multipliceras som faktorer. Två höjningar på 10 procent ger 21 procents ökning, inte 20.' },
       { myth: 'Index och procent är samma sak.', correction: 'Index är ett jämförelsetal med basår 100. Förändringen i procent beräknas ur indexförändringen.' },
       { myth: 'Exponentiell tillväxt är en snabb linjär ökning.', correction: 'Vid exponentiell tillväxt ökar värdet med en konstant faktor per period, vilket ger en allt brantare kurva.' },
       { myth: 'En modell med ränta på ränta kan användas för alla tidsperioder.', correction: 'Modellen förutsätter konstant ränta. Ändras räntan måste faktorn bytas för respektive period.' },
+      { myth: 'Man kan räkna baklänges genom att lägga till samma procent.', correction: 'Baklängesräkning kräver division med faktorn. Efter en sänkning med 25 % till 600 kronor är utgångspriset 600 / 0,75 = 800 kronor, inte 750.' },
+      { myth: 'Faktorn kan bli negativ när värdet minskar kraftigt.', correction: 'För icke-negativa värden ligger faktorn mellan 0 och oändligheten. Faktorn 0 betyder att det nya värdet är 0.' },
     ],
     exam: [
       'Kunna använda förändringsfaktor vid upprepad förändring.',
@@ -509,6 +590,8 @@ export const matematik1c = {
       'Kunna tolka indexvärden med basår.',
       'Kunna räkna baklänges till ett startvärde.',
       'Kunna bedöma en tillväxtmodells giltighet.',
+      'Kunna avgöra riktningen ur faktorn och förklara vad faktor 1 betyder.',
+      'Kunna beräkna en fördubblingstid med logaritm.',
     ],
     inquiry: 'Jämför hur ett sparande växer med enkel och sammansatt ränta under tio år.',
     assessment:
