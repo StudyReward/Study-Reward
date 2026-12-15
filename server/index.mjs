@@ -4077,6 +4077,27 @@ const handlers = {
 
   progress(ctx) {
     const user = requireUser(ctx);
+    // Föräldern kan följa ett barns utveckling utan att växla till barnläget.
+    // Barnet måste tillhöra kontot. I barnläget gäller alltid det aktiva barnet.
+    const requestedChildId = String(ctx.query?.get?.('childId') ?? '').trim();
+    if (requestedChildId && !activeChild(ctx)) {
+      const child = db.prepare('SELECT * FROM children WHERE id = ? AND parent_user_id = ?')
+        .get(requestedChildId, user.id);
+      if (!child) throw new HttpError(404, 'NO_CHILD', 'Barnprofilen hittades inte.');
+      const profile = {
+        track: 'grund', scope: String(child.grade), year: null,
+        child: { id: child.id, name: child.name, grade: child.grade },
+      };
+      const learner = { ...childLearner(child.id), child };
+      return {
+        body: {
+          ...progressOverview(profile, learner),
+          premium: isPremium(user.id),
+          profile,
+          child: { id: child.id, name: child.name, grade: child.grade },
+        },
+      };
+    }
     const profile = profileFor(ctx);
     const learner = learnerFor(ctx);
     return { body: { ...progressOverview(profile, learner), premium: isPremium(user.id), profile } };
@@ -4088,9 +4109,35 @@ const handlers = {
     const user = requireUser(ctx);
     const active = activeChild(ctx);
     const allChildren = db.prepare('SELECT * FROM children WHERE parent_user_id = ? ORDER BY created_at').all(user.id);
-    const children = (active ? allChildren.filter((row) => row.id === active.id) : allChildren).map((row) => ({
-      id: row.id, name: row.name, grade: row.grade, createdAt: row.created_at, points: childPoints(row.id),
-    }));
+    const children = (active ? allChildren.filter((row) => row.id === active.id) : allChildren).map((row) => {
+      const child = {
+        id: row.id, name: row.name, grade: row.grade, createdAt: row.created_at, points: childPoints(row.id),
+      };
+      // Förälderns startsida visar barnets aktivitet. I barnläget räcker barnets
+      // egen identitet, precis som tidigare, så sammanfattningen läggs bara till
+      // i föräldraläget.
+      if (!active) {
+        const stats = progressOverview(
+          { track: 'grund', scope: String(row.grade), year: null },
+          childLearner(row.id),
+        );
+        const lastActiveAt = db.prepare(`SELECT MAX(ts) AS last FROM (
+          SELECT MAX(created_at) AS ts FROM question_attempts WHERE learner_kind = 'child' AND learner_id = ?
+          UNION ALL SELECT MAX(submitted_at) FROM quiz_attempts WHERE learner_kind = 'child' AND learner_id = ? AND submitted_at IS NOT NULL
+          UNION ALL SELECT MAX(completed_at) FROM study_sessions WHERE learner_kind = 'child' AND learner_id = ? AND completed_at IS NOT NULL
+          UNION ALL SELECT MAX(submitted_at) FROM exam_attempts WHERE learner_kind = 'child' AND learner_id = ? AND submitted_at IS NOT NULL
+          UNION ALL SELECT MAX(updated_at) FROM theory_progress WHERE learner_kind = 'child' AND learner_id = ?
+        )`).get(row.id, row.id, row.id, row.id, row.id)?.last ?? null;
+        child.activity = {
+          answered: stats.answered,
+          correct: stats.correct,
+          percent: stats.percent,
+          exams: stats.exams.length,
+          lastActiveAt,
+        };
+      }
+      return child;
+    });
     const visibleIds = new Set(children.map((child) => child.id));
     const rewards = db.prepare('SELECT * FROM child_rewards WHERE parent_user_id = ? ORDER BY points_cost ASC').all(user.id)
       .filter((row) => visibleIds.has(row.child_id))

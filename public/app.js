@@ -16,7 +16,7 @@ import { gymQuizView } from './views/gym-quiz.js';
 import { premiumView } from './views/premium.js';
 import { provView } from './views/prov.js';
 import { utvecklingView, progressView } from './views/utveckling.js';
-import { foralderView } from './views/foralder.js';
+import { foralderView, parentHomeView, parentProgressView, parentRewardsView } from './views/foralder.js';
 import { theoryView } from './views/theory.js';
 import { lyssnaView } from './views/lyssna.js';
 import { kapitelView } from './views/kapitel.js';
@@ -34,6 +34,19 @@ const NAV = [
   { path: '/utveckling', label: 'Utveckling', icon: '📈' },
   { path: '/belonningar', label: 'Belöningar', icon: '🎁' },
 ];
+
+// Föräldrakontot har exakt tre delar: Hem, Utveckling och Belöningar.
+// Studera visas bara för elevkonton och för barn i barnläget.
+const PARENT_NAV = [
+  { path: '/start', label: 'Hem', icon: '🏠' },
+  { path: '/utveckling', label: 'Utveckling', icon: '📈' },
+  { path: '/belonningar', label: 'Belöningar', icon: '🎁' },
+];
+
+/** Sant när ett föräldrakonto är i föräldraläget, inte i ett barns profil. */
+function isParentAccount() {
+  return state.profile?.accountType === 'parent' && !state.child;
+}
 
 // Lyssna och lär är en genväg inuti Studera. Rutten finns kvar men posten
 // visas aldrig som ett eget menyval.
@@ -109,6 +122,7 @@ function bottomNavLink(item) {
 // Profilmenyn i övre högra hörnet. Konto, Premium och Föräldrar bor här i
 // stället för som egna menyval.
 function profileMenu(isAdmin) {
+  const parentMode = isParentAccount();
   const name = state.child?.name || state.user?.name || 'Elev';
   const meta = state.child
     ? `Barnprofil · Årskurs ${esc(state.child.grade)}`
@@ -129,7 +143,7 @@ function profileMenu(isAdmin) {
         </div>
         <a role="menuitem" href="#/konto">Konto och profil</a>
         ${state.child ? '' : '<a role="menuitem" href="#/premium">Premium och prenumeration</a>'}
-        <a role="menuitem" href="#/foralder">Föräldrar</a>
+        ${parentMode ? '' : '<a role="menuitem" href="#/foralder">Föräldrar</a>'}
         ${isAdmin ? '<a role="menuitem" href="#/admin">Admin</a><a role="menuitem" href="#/admin/partner">Partneradmin</a>' : ''}
         <button type="button" role="menuitem" class="profile-logout" data-profile-logout>Logga ut</button>
       </div>
@@ -159,7 +173,9 @@ function bindProfileMenus() {
 
 function renderShell() {
   const isAdmin = state.user?.role === 'admin';
-  const showAudio = audioEnabledFor(state.profile, state.child);
+  const parentMode = isParentAccount();
+  const nav = parentMode ? PARENT_NAV : NAV;
+  const showAudio = !parentMode && audioEnabledFor(state.profile, state.child);
   ctx.shortcuts = showAudio ? STUDY_SHORTCUTS : [];
   const adminNav = isAdmin ? [
     { path: '/admin', label: 'Admin', icon: '🛠️' },
@@ -169,21 +185,21 @@ function renderShell() {
     <div class="shell">
       <aside class="sidebar">
         <div class="brand"><a href="#/start"><img src="/assets/logo.png" alt="Study Reward"></a></div>
-        <nav class="side-nav" aria-label="Huvudmeny">${NAV.map(navLink).join('')}</nav>
+        <nav class="side-nav" aria-label="Huvudmeny">${nav.map(navLink).join('')}</nav>
         ${isAdmin ? `<div class="side-admin"><p class="eyebrow">Admin</p><nav class="side-nav">${adminNav.map(navLink).join('')}</nav></div>` : ''}
         <div class="side-bottom">
-          <div class="points-pill">
+          ${parentMode ? '' : `<div class="points-pill">
             <span>⭐ Poäng</span>
             <span data-balance>0</span>
-          </div>
+          </div>`}
           <div class="side-user">
             <div class="avatar">${esc(initials(state.user?.name || state.user?.email))}</div>
             <div class="meta">
               <b>${esc(state.user?.name || 'Elev')}</b>
               ${state.child
                 ? `<span>Barnprofil · Årskurs ${esc(state.child.grade)} · <a href="#/foralder">Byt</a></span>`
-                : state.profile?.accountType === 'parent'
-                  ? '<span>Förälder · <a href="#/foralder">Mina barn</a></span>'
+                : parentMode
+                  ? '<span>Förälder</span>'
                   : state.profile?.track === 'gym'
                   ? `<span>${esc(state.profile.program || 'Gymnasiet')} · ${esc(state.profile.scope || '')} · <a href="#/konto">Konto</a></span>`
                   : `<span>Årskurs ${esc(state.profile?.scope || '')} · <a href="#/konto">Konto</a></span>`}
@@ -201,7 +217,7 @@ function renderShell() {
         <header class="mobile-head">
           <a href="#/start"><img src="/assets/logo.png" alt="Study Reward"></a>
           <div class="mobile-head-actions">
-            <div class="points-pill"><span>⭐ Poäng</span><span data-balance>0</span></div>
+            ${parentMode ? '' : '<div class="points-pill"><span>⭐ Poäng</span><span data-balance>0</span></div>'}
             ${profileMenu(isAdmin)}
           </div>
         </header>
@@ -215,7 +231,7 @@ function renderShell() {
       </div>
     </div>
     <nav class="bottom-nav" aria-label="Huvudnavigering">
-      ${NAV.map(bottomNavLink).join('')}
+      ${nav.map(bottomNavLink).join('')}
     </nav>`;
 
   bindProfileMenus();
@@ -270,10 +286,21 @@ async function route() {
   stopAudio();
   closeProfileMenus();
   const { parts, query } = parseRoute();
+  const parentMode = isParentAccount();
   updateNav();
+  // Föräldrakontot kommer bara åt sina tre delar (samt konto, premium och
+  // administration via profilen). Studera och övriga elevvyer skickas till Hem.
+  if (parentMode) {
+    const section = parts[0] || 'start';
+    const allowed = new Set(['start', 'utveckling', 'belonningar', 'konto', 'premium', 'admin']);
+    if (!allowed.has(section)) {
+      location.hash = '#/start';
+      return;
+    }
+  }
   try {
     let node;
-    if (!parts.length || parts[0] === 'start') node = await startView(ctx);
+    if (!parts.length || parts[0] === 'start') node = parentMode ? await parentHomeView(ctx) : await startView(ctx);
     else if (parts[0] === 'studie' && !ctx.state.child && ctx.state.profile?.track === 'gym' && !parts[1]) node = await gymView(ctx, ['gymnasiet'], query);
     else if (parts[0] === 'studie') node = await studyView(ctx, parts, query);
     else if (parts[0] === 'kapitel') node = await kapitelView(ctx, parts);
@@ -292,13 +319,14 @@ async function route() {
     else if (parts[0] === 'teori') node = await theoryView(ctx, parts, query);
     else if (parts[0] === 'quiz') node = await quizView(ctx, query);
     else if (parts[0] === 'prov') node = await provView(ctx, query);
+    else if (parts[0] === 'utveckling' && parentMode) node = await parentProgressView(ctx, query);
     else if (parts[0] === 'utveckling' && parts[1] === 'framsteg') node = await progressView(ctx);
     else if (parts[0] === 'utveckling') node = await utvecklingView(ctx);
     else if (parts[0] === 'foralder') node = await foralderView(ctx);
     else if (parts[0] === 'premium') node = await premiumView(ctx, query);
     else if (parts[0] === 'chatt') node = await chatView(ctx, query);
     else if (parts[0] === 'timer') node = await timerView(ctx);
-    else if (parts[0] === 'belonningar') node = await partnersView(ctx);
+    else if (parts[0] === 'belonningar') node = parentMode ? await parentRewardsView(ctx, query) : await partnersView(ctx);
     else if (parts[0] === 'partner') { location.hash = '#/belonningar'; return; }
     else if (parts[0] === 'admin') node = parts[1] === 'partner' ? await adminMarketplaceView(ctx) : await adminView(ctx);
     // Konto- och premiumsidorna visar vuxens uppgifter. I barnläget finns de
@@ -321,9 +349,10 @@ async function route() {
 function renderAuth() {
   app.replaceChildren(authView(ctx, async () => {
     await loadMe();
-    // Föräldrakonton börjar på Förälder-sidan. En gymnasieelev som ännu inte
-    // valt program börjar i programväljaren i stället för på en tom startsida.
-    if (state.profile?.accountType === 'parent') location.hash = '#/foralder';
+    // Föräldrakonton börjar på startsidan med barnöversikten. En gymnasieelev
+    // som ännu inte valt program börjar i programväljaren i stället för på en
+    // tom startsida.
+    if (state.profile?.accountType === 'parent') location.hash = '#/start';
     else if (state.profile?.track === 'gym' && !state.profile.program) location.hash = '#/gymnasiet';
     renderShell();
   }));

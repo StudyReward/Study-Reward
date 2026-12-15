@@ -8,11 +8,12 @@ export async function accountView(ctx) {
   ctx.state.profile = profile;
 
   const el = document.createElement('div');
-  const schoolSection = profile.accountType === 'parent' ? `
+  const isParent = profile.accountType === 'parent';
+  const schoolSection = isParent ? `
       <section class="card account-card">
         <h2>Förälderkonto</h2>
-        <p class="muted small" style="margin-top:-4px">Du är registrerad som förälder. Skapa barnprofiler och hantera belöningar på Förälder-sidan.</p>
-        <a class="btn btn-primary" href="#/foralder" style="margin-top:12px">Till Förälder</a>
+        <p class="muted small" style="margin-top:-4px">Du är registrerad som förälder. På startsidan ser du dina barns konton, utveckling och belöningar.</p>
+        <a class="btn btn-primary" href="#/start" style="margin-top:12px">Till startsidan</a>
       </section>` : `
       <section class="card account-card">
         <h2>Skolnivå</h2>
@@ -51,11 +52,11 @@ export async function accountView(ctx) {
       ${schoolSection}
 
       <section class="card account-card">
-        <h2>Profil, Premium och Föräldrar</h2>
-        <p class="muted small" style="margin-top:-4px">Prenumerationen och föräldrafunktionen finns här i profilen.</p>
+        <h2>${isParent ? 'Profil och Premium' : 'Profil, Premium och Föräldrar'}</h2>
+        <p class="muted small" style="margin-top:-4px">${isParent ? 'Prenumerationen finns här i profilen.' : 'Prenumerationen och föräldrafunktionen finns här i profilen.'}</p>
         <div class="profile-links">
           <a class="profile-link" href="#/premium"><b>⭐ Premium</b><span>Prenumeration, kvitton och aktiveringskod.</span></a>
-          <a class="profile-link" href="#/foralder"><b>👨‍👩‍👧 Föräldrar</b><span>Barnprofiler, belöningar och godkännanden.</span></a>
+          ${isParent ? '' : '<a class="profile-link" href="#/foralder"><b>👨‍👩‍👧 Föräldrar</b><span>Barnprofiler, belöningar och godkännanden.</span></a>'}
         </div>
       </section>
 
