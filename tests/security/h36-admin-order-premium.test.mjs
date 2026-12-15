@@ -44,7 +44,7 @@ const premiumAudit = (orderId) => audit(orderId).filter((row) => row.action !== 
 
 try {
   const admin = await newAccount('H3.6 Admin');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const parent = await newAccount('Förälder');
   const other = await newAccount('Annan kund');
 

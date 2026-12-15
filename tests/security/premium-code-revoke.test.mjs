@@ -55,9 +55,9 @@ try {
 
   // ---------------------------------------------------------------- konton
   const admin = await newAccount(app, 'Administratören');
-  write(app, "UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
-  check('testkontot är administratör',
-    one(app, 'SELECT role FROM users WHERE id = ?', admin.userId)?.role === 'admin');
+  write(app, "UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
+  const adminMe = await admin.api.get('/api/auth/me');
+  check('testkontot är administratör', adminMe.body?.user?.isAdmin === true, adminMe.text);
 
   const normal = await newAccount(app, 'Vanlig användare');
   const usedUser = await newAccount(app, 'Inlösaren');

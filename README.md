@@ -145,19 +145,21 @@ Texten läses ur PDF, DOCX, PPTX, TXT och Markdown vid uppladdning. Bilder av an
 
 ## Administration
 
-Registrera ett konto i appen och gör det till administratör:
+Registrera ett konto i appen och sätt sedan miljövariabeln `ADMIN_EMAIL` till kontots e-postadress:
 
 ```bash
-npm run seed:admin -- namn@skola.se
+ADMIN_EMAIL=namn@skola.se npm start
 ```
 
-Logga sedan in och öppna **Admin** i menyn. Där finns **Betalningsavvikelser**; partner och belöningar hanteras under **Admin → Partneradmin**.
+Jämförelsen sker på servern och utan hänsyn till skiftläge. Kontot får `isAdmin: true` vid inloggning och i `/api/auth/me`. Alla `/api/admin/*`-rutter kräver samma adress; en databasroll ensam ger ingen åtkomst. Lämna `ADMIN_EMAIL` tom för att stänga av administration.
+
+Logga sedan in och öppna **Admin** i menyn. Där finns **Betalningsavvikelser**; partner, belöningar, poängkrav, koder och logotyper hanteras under **Admin → Partneradmin**.
 
 ### Betalningsavvikelser (stripe_incidents)
 
 Betalningar som kräver manuell granskning hamnar i `stripe_incidents` och granskas i Admin-vyn. Sidan visar typ, händelse, orderreferens, belopp, tidpunkt och status, och har filter för öppen/granskad/löst samt sidnumrering (högst 50 poster per sida). En post kan markeras som granskad eller löst, eller återöppnas – alltid med en kort anteckning. Posterna raderas aldrig: varje åtgärd sparas dessutom som en rad i `stripe_incident_events` med utförare och tidpunkt.
 
-API:t kräver administratörsroll och föräldraläge (en barnprofil får `403 CHILD_MODE`):
+API:t kräver `ADMIN_EMAIL` och föräldraläge (en barnprofil får `403 CHILD_MODE`):
 
 | Metod | Väg | Beskrivning |
 |---|---|---|

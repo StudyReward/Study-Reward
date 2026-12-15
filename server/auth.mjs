@@ -396,6 +396,18 @@ export function getUserById(id) {
   return row ?? null;
 }
 
+/** True när e-postadressen matchar ADMIN_EMAIL, utan hänsyn till skiftläge. */
+export function isAdminEmail(email, env = process.env) {
+  const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  if (!adminEmail) return false;
+  return String(email ?? '').trim().toLowerCase() === adminEmail;
+}
+
+/** True när kontots e-postadress är den konfigurerade administratören. */
+export function isAdminUser(user, env = process.env) {
+  return Boolean(user?.email && isAdminEmail(user.email, env));
+}
+
 export function isEmailVerified(userId) {
   const row = db.prepare('SELECT email_verified_at FROM users WHERE id = ?').get(userId);
   return Boolean(row?.email_verified_at);

@@ -400,7 +400,7 @@ try {
   // ================== 11. adminåtgärd → utföraren är administratören
   {
     const admin = await createPaidOrder('Adminutförare');
-    write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+    write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
     const response = await admin.api.post(`/api/admin/orders/${admin.orderId}/premium`,
       { action: 'revoke', reason: 'H3.6.4 admin kontroll' });
     check('admin: åtgärden svarar 200', response.status === 200, response.text);

@@ -74,8 +74,8 @@ export async function premiumView(ctx, query) {
         </form>
       </section>`}
 
-      ${ctx.state.user?.role === 'admin' ? adminCodes() : ''}
-      ${ctx.state.user?.role === 'admin' ? '<section class="card" style="margin-top:20px" id="admin-orders"><p class="muted small">Laddar ordrar …</p></section>' : ''}
+      ${ctx.state.user?.isAdmin === true ? adminCodes() : ''}
+      ${ctx.state.user?.isAdmin === true ? '<section class="card" style="margin-top:20px" id="admin-orders"><p class="muted small">Laddar ordrar …</p></section>' : ''}
     </div>`;
 
   if (checkout === 'success' && query.get('session_id')) {
@@ -156,8 +156,8 @@ export async function premiumView(ctx, query) {
   });
 
   if (premium) bindBank(el, ctx, profileData);
-  if (ctx.state.user?.role === 'admin') bindAdminCodeFilters(el, ctx);
-  if (ctx.state.user?.role === 'admin') loadAdminOrders(el, ctx);
+  if (ctx.state.user?.isAdmin === true) bindAdminCodeFilters(el, ctx);
+  if (ctx.state.user?.isAdmin === true) loadAdminOrders(el, ctx);
   return el;
 }
 

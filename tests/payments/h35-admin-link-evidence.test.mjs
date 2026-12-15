@@ -123,7 +123,7 @@ const historyOf = (eventId) => all('SELECT * FROM stripe_incident_events WHERE e
 try {
   // ============================================== admin + betald order
   const admin = await newPayer('Administratören');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const payerA = await newPayer('Verifierad kund');
   const orderA = await newOrder(payerA);
   setIntent('pi_verified', okIntent('ch_verified'));

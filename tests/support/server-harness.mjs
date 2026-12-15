@@ -154,16 +154,21 @@ export async function startServer({
       'COOKIE_SAMESITE', 'COOKIE_PARTITIONED', 'PAYMENT_RECONCILIATION',
       'PAYMENTS_ENABLED', 'PAYMENT_BANKGIRO', 'PAYMENT_SWISH', 'PAYMENT_EMAIL', 'PAYMENT_RECIPIENT',
       'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_API_BASE', 'REQUIRE_EMAIL_VERIFICATION',
+      'ADMIN_EMAIL',
       // E-postutskick ska aldrig gå till en riktig tjänst från testsviten.
       'RESEND_API_KEY', 'MAIL_FROM', 'RESEND_API_BASE',
       // Utgående webhooks ska aldrig gå till riktig Svix från testsviten.
       'SVIX_API_KEY', 'SVIX_SERVER_URL', 'OUTBOX_RETRY_BASE_MS']) {
       delete env[key];
     }
+    // Standard för testsviten. Ett test som prövar en annan administratör
+    // skickar ADMIN_EMAIL i overrides; undefined stänger av admin helt.
+    env.ADMIN_EMAIL = 'test-admin@example.test';
     Object.assign(env, overrides);
     for (const [key, value] of Object.entries(env)) {
       if (value === undefined) delete env[key];
     }
+    const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
 
     const command = spawnCommand ?? { path: process.execPath, args: ['server/index.mjs'] };
     child = spawn(command.path ?? process.execPath, command.args ?? ['server/index.mjs'], {
@@ -296,7 +301,8 @@ export async function startServer({
                 id: row.id,
                 email: row.email,
                 name: row.display_name,
-                role: row.role,
+                role: row.email.trim().toLowerCase() === adminEmail ? 'admin' : 'student',
+                isAdmin: Boolean(adminEmail) && row.email.trim().toLowerCase() === adminEmail,
                 createdAt: row.created_at,
                 emailVerified: Boolean(row.email_verified_at),
               };

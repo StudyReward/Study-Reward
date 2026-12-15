@@ -276,7 +276,7 @@ try {
   // A2: admin mark-paid – två atomiska rader, admin som utförare
   // ======================================================================
   const admin = await account('A2 admin');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const adminApi = admin.api;
 
   const p1 = await pendingOrder('A2 iade');

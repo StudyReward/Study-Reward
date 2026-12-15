@@ -112,7 +112,7 @@ try {
 
   // ------------------------------------------------- admin manuell betalning
   const admin = await app.register({ name: 'H3.7.26 Admin' });
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.result.body?.user?.id ?? '');
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.result.body?.user?.id ?? '');
   insertOrder({
     id: 'order-h3726-admin', userId: admin.result.body?.user?.id ?? '',
     reference: 'SR-H3726-ADMIN', method: 'invoice',

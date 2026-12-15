@@ -69,7 +69,7 @@ try {
   const adminRegistration = await app.register({ client: app.client(), name: 'Outboxadmin', password: PASSWORD });
   const adminApi = adminRegistration.api;
   const adminId = adminRegistration.result.body.user.id;
-  write("UPDATE users SET role = 'admin' WHERE id = ?", adminId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", adminId);
 
   const parentRegistration = await app.register({ client: app.client(), name: 'Vanlig igen', password: PASSWORD });
   const parentApi = parentRegistration.api;

@@ -17,6 +17,7 @@ import {
   hashPasswordAsync,
   rehashAfterLogin, createUser, EmailTakenError, resetPasswordWithToken,
   createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified, verifyEmailWithToken,
+  isAdminUser,
   sessionTokenHash, scryptQueueStats, scryptQueueDiagnostics, cleanupExpiredAuthTokens,
   cancelScryptWaiters,
 } from './auth.mjs';
@@ -629,21 +630,25 @@ const sameOrigin = (req) => {
 };
 
 
-const publicUser = (user) => ({
-  id: user.id,
-  email: user.email,
-  name: user.display_name,
-  role: user.role,
-  createdAt: user.created_at,
-  emailVerified: Boolean(user.email_verified_at),
-});
+const publicUser = (user) => {
+  const isAdmin = isAdminUser(user);
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.display_name,
+    role: isAdmin ? 'admin' : 'student',
+    isAdmin,
+    createdAt: user.created_at,
+    emailVerified: Boolean(user.email_verified_at),
+  };
+};
 
 /**
  * Kontouppgifterna som hör till den aktiva barnprofilen. I barnläget är det den
  * enda identiteten som lämnas ut: aldrig förälderns e-post, namn, roll eller
  * verifieringsstatus.
  */
-const childUser = (child) => ({ id: child.id, name: child.name, role: 'student' });
+const childUser = (child) => ({ id: child.id, name: child.name, role: 'student', isAdmin: false });
 
 // ---------------------------------------------------------------- auth-skydd
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -1428,7 +1433,7 @@ function withUpgradeCookie(cookies, upgradeCookie) {
 
 function requireAdmin(ctx) {
   const user = requireUser(ctx);
-  if (user.role !== 'admin') throw new HttpError(403, 'FORBIDDEN', 'Endast administratörer har åtkomst.');
+  if (!isAdminUser(user)) throw new HttpError(403, 'FORBIDDEN', 'Endast administratörer har åtkomst.');
   return user;
 }
 
@@ -5572,8 +5577,9 @@ const ROUTES = [
   ['PUT', '/api/admin/offers/:id', handlers.updateOffer, { parentOnly: true }],
   ['DELETE', '/api/admin/offers/:id', handlers.deleteOffer, { parentOnly: true }],
   // Partner- och belöningsmarknad. Läskedjan kräver inloggning; alla
-  // adminrutter kräver dessutom rollen admin (kontrolleras i handlern) och
-  // föräldraläge, så ett barn i barnläget aldrig når administrationen.
+  // adminrutter kräver dessutom ADMIN_EMAIL (kontrolleras i handlern och i
+  // ruttvakten) och föräldraläge, så ett barn i barnläget aldrig når
+  // administrationen.
   ['GET', '/api/marketplace', handlers.marketplace],
   ['POST', '/api/marketplace/rewards/:id/unlock', handlers.unlockMarketplaceReward, { parentOnly: true }],
   ['GET', '/api/partners/:id/logo', handlers.partnerLogo],
@@ -6738,6 +6744,11 @@ async function handleRequest(req, res) {
     // kunde ett barn radera eller ändra förälderns konto.
     if (route.opts?.parentOnly && activeChild(ctx)) {
       throw new HttpError(403, 'CHILD_MODE', 'Växla tillbaka till föräldraläget för att göra det här.');
+    }
+    // Alla adminrutter kräver ADMIN_EMAIL, även om en enskild handler skulle
+    // glömma kontrollen. Handlerns requireAdmin returnerar sedan admin-kontot.
+    if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+      if (!isAdminUser(ctx.user)) throw new HttpError(403, 'FORBIDDEN', 'Endast administratörer har åtkomst.');
     }
     // Intagskontrollen ligger nära handlern: kroppen är redan läst och
     // autentiseringen är klar, så en avvisad förfrågan lämnar ingen halvläst

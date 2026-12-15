@@ -250,9 +250,9 @@ Kontrollera att inga hemligheter finns i `git log` eller i loggarna:
 **Begränsning**
 1. Stoppa den misstänkta sessionen genom lösenordsåterställning för kontot
    (raderar alla sessioner) eller genom manuell radering enligt runbook 2.
-2. Dra in adminrättigheter: `role` sätts i databasen; använd
-   `node scripts/make-admin.mjs --help` för verktygets syntax och ändra inte
-   rollen utan backup.
+2. Dra in adminrättigheter: ändra eller ta bort `ADMIN_EMAIL` i serverns
+   miljö och starta om servern. Databasens `role`-kolumn styr inte längre
+   åtkomst till admin-API:t.
 3. Om en hemlighet kan ha läckt: runbook 3.
 
 **Utrotning**

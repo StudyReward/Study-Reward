@@ -169,7 +169,7 @@ const dueNow = (key) => write(
 
 try {
   const admin = await newAccount('H3.6 administratör');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const runRecon = async (body = {}) => admin.api.post('/api/admin/reconciliation/run', body);
 
   // ======================== 1. Ospårad full iade + Stripe nere → ingen ändring

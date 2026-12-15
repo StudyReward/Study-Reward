@@ -149,7 +149,7 @@ const readOne = (sql, ...params) => {
 
 try {
   const admin = await B.register({ client: B.client(), name: 'Discard Admin', password: 'Lösenord12345' });
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.result.body.user.id);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.result.body.user.id);
   const parent = await B.register({ client: B.client(), name: 'Discard Parent', password: 'Lösenord12345' });
   const parentId = parent.result.body.user.id;
   const adminId = admin.result.body.user.id;

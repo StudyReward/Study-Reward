@@ -16,7 +16,7 @@ const CODE_STATUS = {
 };
 
 export async function adminMarketplaceView(ctx) {
-  if (ctx.state.user?.role !== 'admin') {
+  if (ctx.state.user?.isAdmin !== true) {
     const denied = document.createElement('div');
     denied.innerHTML = '<div class="empty"><h3>Åtkomst nekad</h3><p>Bara administratörer kan öppna den här sidan.</p></div>';
     return denied;

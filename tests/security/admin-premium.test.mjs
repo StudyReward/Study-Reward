@@ -109,8 +109,9 @@ const subscriptionOf = (orderId) => one('SELECT * FROM subscriptions WHERE refer
 try {
   // ------------------------------------------------------------ konton
   const admin = await newAccount('Administratören');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
-  check('testkontot är administratör', one('SELECT role FROM users WHERE id = ?', admin.userId)?.role === 'admin');
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
+  const adminMe = await admin.api.get('/api/auth/me');
+  check('testkontot är administratör', adminMe.body?.user?.isAdmin === true, adminMe.text);
 
   const parent = await newAccount('Föräldern');
   const other = await newAccount('Andra föräldern');

@@ -49,9 +49,9 @@ const resolve = (api, eventId, body) => api.post(
 
 try {
   const admin = await newAccount('Administratören');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
-  const adminRole = one('SELECT role FROM users WHERE id = ?', admin.userId)?.role;
-  check('testkontot är administratör', adminRole === 'admin', String(adminRole));
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
+  const adminMe = await admin.api.get('/api/auth/me');
+  check('testkontot är administratör', adminMe.body?.user?.isAdmin === true, adminMe.text);
 
   const parent = await newAccount('Vanlig förälder');
   const child = (await parent.api.post('/api/parent/children', { name: 'Barnet', grade: 5 })).body?.child;

@@ -88,7 +88,7 @@ const waitFor = async (predicate, timeoutMs = 6000) => {
 try {
   const registered = await app.register({ client: app.client(), name: 'Resumeadmin', password: PASSWORD });
   const admin = registered.result.body.user;
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.id);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.id);
   const api = registered.api;
 
   const created = await api.post('/api/subscription/checkout', { planId: '1m', method: 'invoice' });

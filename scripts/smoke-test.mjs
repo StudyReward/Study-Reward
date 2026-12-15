@@ -91,6 +91,8 @@ async function req(urlPath, { method = 'GET', body } = {}) {
 }
 
 const email = `rokprov-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.test`;
+const adminEmail = String(process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+if (!adminEmail) failFast('ADMIN_EMAIL saknas. Sätt samma ADMIN_EMAIL som testservern använder.');
 
 // ------------------------------------------------------------------- tester
 const health = await req('/api/health');
@@ -179,8 +181,9 @@ check('poänghistoriken finns efter quizet', points.status === 200 && points.dat
 const adminDenied = await req('/api/admin/offers');
 check('admin nekas för en elev', adminDenied.status === 403, adminDenied.text);
 
-// Rollen läses från databasen vid varje anrop, så samma session blir admin.
-db.prepare("UPDATE users SET role = 'admin' WHERE email = ?").run(email);
+// Admin kontrolleras mot ADMIN_EMAIL vid varje anrop. Ge samma session den
+// adressen i testdatabasen, så att nästa anrop får isAdmin: true.
+db.prepare('UPDATE users SET email = ? WHERE email = ?').run(adminEmail, email);
 const adminOk = await req('/api/admin/offers');
 check('admin får lista erbjudanden', adminOk.status === 200 && adminOk.data?.offers?.length > 0, adminOk.text.slice(0, 200));
 const created = await req('/api/admin/offers', {

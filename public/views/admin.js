@@ -23,7 +23,7 @@ const orderLabel = (order) => (order ? order.reference : '–');
 const oreText = (ore, currency) => (Number.isInteger(ore) ? `${(ore / 100).toFixed(2)} ${String(currency || 'sek').toUpperCase()}` : '–');
 
 export async function adminView(ctx) {
-  if (ctx.state.user?.role !== 'admin') {
+  if (ctx.state.user?.isAdmin !== true) {
     const denied = document.createElement('div');
     denied.innerHTML = '<div class="empty"><h3>Åtkomst nekad</h3><p>Bara administratörer kan öppna den här sidan.</p></div>';
     return denied;

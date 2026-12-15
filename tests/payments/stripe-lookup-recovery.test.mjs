@@ -418,7 +418,7 @@ try {
 
   // ============================================== admin: behörighet
   const admin = await newOrder('Administratören');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const outsider = await newOrder('Utomstående');
   const child = (await admin.api.post('/api/parent/children', { name: 'Barnet', grade: 5 })).body?.child;
 

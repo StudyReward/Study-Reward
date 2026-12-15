@@ -7,7 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startServer, check, summary } from '../support/server-harness.mjs';
 
-const app = await startServer({ label: 'marketplace', env: { RATE_LIMIT_DISABLED: '1' } });
+const app = await startServer({
+  label: 'marketplace',
+  env: { RATE_LIMIT_DISABLED: '1', ADMIN_EMAIL: 'Admin@Example.TEST' },
+});
 
 const one = (sql, ...params) => {
   const db = app.openDb();
@@ -23,9 +26,11 @@ const write = (sql, ...params) => {
 };
 const count = (sql, ...params) => Number(one(sql, ...params)?.n ?? 0);
 
-const newAccount = async (name) => {
-  const api = app.client();
-  const registered = await app.register({ client: api, name, password: 'Lösenord12345' });
+const newAccount = async (name, options = {}) => {
+  const api = options.client ?? app.client();
+  const payload = { client: api, name, password: 'Lösenord12345' };
+  if (options.email) payload.email = options.email;
+  const registered = await app.register(payload);
   if (registered.result.status !== 201) throw new Error(`kontot ${name} kunde inte registreras: ${registered.result.text}`);
   return { api, userId: registered.result.body?.user?.id, email: registered.payload.email };
 };
@@ -39,13 +44,33 @@ const balanceOf = (userId) => Number(one('SELECT COALESCE(SUM(delta), 0) AS n FR
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 try {
-  const admin = await newAccount('Administratören');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
-  check('admin: kontot har adminroll', one('SELECT role FROM users WHERE id = ?', admin.userId)?.role === 'admin');
+  const admin = await newAccount('Administratören', { email: 'ADMIN@example.test' });
+  const adminMe = await admin.api.get('/api/auth/me');
+  check('admin: ADMIN_EMAIL ger isAdmin true utan hänsyn till skiftläge',
+    adminMe.status === 200 && adminMe.body?.user?.isAdmin === true, adminMe.text);
+  const adminLogin = await app.client().post('/api/auth/login', {
+    email: 'admin@example.test', password: 'Lösenord12345',
+  });
+  check('admin: inloggning returnerar isAdmin true',
+    adminLogin.status === 200 && adminLogin.body?.user?.isAdmin === true, adminLogin.text);
 
   const alice = await newAccount('Alice');
   const bob = await newAccount('Bob');
   const carol = await newAccount('Carol');
+  const aliceMe = await alice.api.get('/api/auth/me');
+  const aliceLogin = await app.client().post('/api/auth/login', {
+    email: alice.email, password: 'Lösenord12345',
+  });
+  check('auth: vanlig elev har isAdmin false',
+    aliceMe.body?.user?.isAdmin === false && aliceLogin.body?.user?.isAdmin === false,
+    `${aliceMe.text} ${aliceLogin.text}`);
+  const oldRoleAdmin = await newAccount('Gammal adminroll');
+  write("UPDATE users SET role = 'admin' WHERE id = ?", oldRoleAdmin.userId);
+  const oldRoleMe = await oldRoleAdmin.api.get('/api/auth/me');
+  check('auth: databasrollen admin ger varken isAdmin eller åtkomst',
+    oldRoleMe.body?.user?.isAdmin === false
+      && (await oldRoleAdmin.api.get('/api/admin/partners')).status === 403,
+    oldRoleMe.text);
   grant(bob.userId, 5000, 'bob-start');
   grant(carol.userId, 5000, 'carol-start');
 
@@ -56,6 +81,14 @@ try {
   check('auth: elev får 403 på historiken', (await alice.api.get('/api/admin/marketplace/redemptions')).status === 403);
   check('auth: anonym får 401 på elevmarknaden', (await app.client().get('/api/marketplace')).status === 401);
   check('auth: elev får 403 när den skapar företag', (await alice.api.post('/api/admin/partners', { name: 'X' })).status === 403);
+  check('auth: elev får 403 när den skapar belöning', (await alice.api.post('/api/admin/marketplace/rewards',
+    { partnerId: 'partner-scentique', title: 'X', pointsCost: 100 })).status === 403);
+  check('auth: elev får 403 när den laddar upp logotyp', (await alice.api.post('/api/admin/partners/partner-scentique/logo',
+    { dataUrl: png })).status === 403);
+  check('auth: elev får 403 när den ändrar en belöning', (await alice.api.put('/api/admin/marketplace/rewards/finns-inte',
+    { title: 'X' })).status === 403);
+  check('auth: elev får 403 när den anger koder', (await alice.api.post('/api/admin/marketplace/codes',
+    { rewardId: 'finns-inte', codes: ['X'] })).status === 403);
 
   // ---------------------------------------------------- företag (partner)
   check('partner: tomt namn avvisas', (await admin.api.post('/api/admin/partners', { description: 'x' })).status === 400);

@@ -94,7 +94,7 @@ const paidOrder = async (adminApi, name, paymentIntent) => {
 let appB2 = null;
 try {
   const admin = await account(appA, 'H3.6.2 admin');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.userId);
   const adminA = admin.api;
   const adminB = appB.client();
   adminB.cookie = adminA.cookie;

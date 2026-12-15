@@ -261,7 +261,7 @@ try {
   // ======================================================================
   const adminOrder = await pendingOrder('H3.6.6 admin marked');
   await refundBeforePayment(adminOrder);
-  write("UPDATE users SET role = 'admin' WHERE id = ?", adminOrder.userId);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", adminOrder.userId);
   const adminPaid = await adminOrder.api.post(`/api/admin/orders/${adminOrder.orderId}/paid`, {});
   check('F1: admin markerar ordern betald (200)', adminPaid.status === 200, adminPaid.text);
   check('F1: adminflödet återkallar Premium som förut',

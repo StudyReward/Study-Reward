@@ -72,7 +72,7 @@ try {
   const adminRegistration = await app.register({ client: app.client(), name: 'Auditadmin', password: PASSWORD });
   const adminApi = adminRegistration.api;
   const admin = adminRegistration.result.body.user;
-  write("UPDATE users SET role = 'admin' WHERE id = ?", admin.id);
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.id);
   write(`INSERT INTO subscriptions
     (id, user_id, plan_id, months, price_ore, source, status, starts_at, expires_at, created_at)
     VALUES ('sub_audit', ?, '1m', 1, 4900, 'stripe', 'paused', ?, ?, ?)`,

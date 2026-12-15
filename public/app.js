@@ -172,7 +172,7 @@ function bindProfileMenus() {
 }
 
 function renderShell() {
-  const isAdmin = state.user?.role === 'admin';
+  const isAdmin = state.user?.isAdmin === true;
   const parentMode = isParentAccount();
   const nav = parentMode ? PARENT_NAV : NAV;
   const showAudio = !parentMode && audioEnabledFor(state.profile, state.child);
