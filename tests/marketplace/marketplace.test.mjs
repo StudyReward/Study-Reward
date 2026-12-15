@@ -3,6 +3,8 @@
 // samtidighet och administration. Allt körs mot en tillfällig datakatalog och
 // rör aldrig den riktiga databasen eller någon betalningstjänst.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { startServer, check, summary } from '../support/server-harness.mjs';
 
 const app = await startServer({ label: 'marketplace', env: { RATE_LIMIT_DISABLED: '1' } });
@@ -79,12 +81,24 @@ try {
   check('logo: fejkad PNG avvisas', (await admin.api.post(`/api/admin/partners/${partnerId}/logo`,
     { dataUrl: 'data:image/png;base64,SGVsbG8=' })).status === 415);
   const logoUpload = await admin.api.post(`/api/admin/partners/${partnerId}/logo`, { dataUrl: png });
-  check('logo: giltig PNG sparas', logoUpload.status === 200, logoUpload.text);
+  const logoUrl = logoUpload.body?.logoUrl;
+  const logoFilename = typeof logoUrl === 'string' ? logoUrl.split('/').pop() : '';
+  check('logo: giltig PNG sparas', logoUpload.status === 200 && /^\/uploads\/logo-[a-f0-9]{32}\.png$/.test(logoUrl), logoUpload.text);
+  check('logo: filen sparas i DATA_DIR/uploads',
+    Boolean(logoFilename) && fs.existsSync(path.join(app.dataDir, 'uploads', logoFilename)), String(logoUrl));
+  const logoRow = one('SELECT logo_path, length(logo_data) AS n FROM partners WHERE id = ?', partnerId);
+  check('logo: databasen pekar på filen och sparar ingen blob',
+    logoRow?.logo_path === logoFilename && Number(logoRow?.n ?? 0) === 0, JSON.stringify(logoRow));
 
+  const publicLogo = await fetch(`${app.base}${logoUrl}`);
+  check('logo: nås via publik /uploads-url utan inloggning', publicLogo.status === 200
+    && publicLogo.headers.get('content-type') === 'image/png');
   const logoResponse = await alice.api.get(`/api/partners/${partnerId}/logo`);
   check('logo: serveras till inloggad elev', logoResponse.status === 200);
-  check('logo: anonym får 401', (await app.client().get(`/api/partners/${partnerId}/logo`)).status === 401);
-  check('logo: data ligger i databasen', Number(one('SELECT length(logo_data) AS n FROM partners WHERE id = ?', partnerId)?.n) > 0);
+  check('logo: anonym får 401 på den gamla api-rutten', (await app.client().get(`/api/partners/${partnerId}/logo`)).status === 401);
+  check('logo: bara giltiga logotypfiler exponeras via /uploads',
+    (await fetch(`${app.base}/uploads/not-a-logo.png`)).status === 404
+      && (await fetch(`${app.base}/uploads/logo-00000000000000000000000000000000.png`)).status === 404);
 
   // ------------------------------------------------------------ belöningar
   check('belöning: poäng 0 avvisas', (await admin.api.post('/api/admin/marketplace/rewards',
@@ -110,6 +124,8 @@ try {
     studentList.body.partners.some((p) => p.id === partnerId)
       && studentList.body.rewards.some((r) => r.id === reward.id)
       && studentList.body.rewards.some((r) => r.id === rewardNoDeduct.id));
+  check('elevvy: företagets logotyp har publik /uploads-url',
+    studentList.body.partners.find((p) => p.id === partnerId)?.logoUrl === logoUrl);
   check('elevvy: dold belöning visas inte', !studentList.body.rewards.some((r) => r.id === hiddenReward.id));
   check('elevvy: poängläget följer med', studentList.body.rewards.find((r) => r.id === rewardNoDeduct.id)?.pointsMode === 'none');
 
@@ -302,8 +318,10 @@ try {
   const scentiquePartner = scentiqueMarket.body.partners.find((p) => p.name === 'Scentique');
   check('scentique: företaget finns i elevvyn', Boolean(scentiquePartner), scentiqueMarket.text);
   const scentiqueReward = scentiqueMarket.body.rewards.find((r) => r.partnerId === scentiquePartner?.id);
-  check('scentique: erbjudandet kostar 500 poäng', scentiqueReward?.pointsCost === 500, JSON.stringify(scentiqueReward));
+  check('scentique: erbjudandet kostar 500 poäng', scentiqueReward?.pointsCost === 500 && scentiqueReward?.requiredPoints === 500, JSON.stringify(scentiqueReward));
   check('scentique: webbadressen är rätt', scentiquePartner?.website === 'https://scentique.se/');
+  check('scentique: har kategori och logotyp som Lunawear',
+    scentiquePartner?.category === 'Parfym / Skönhet' && Boolean(scentiquePartner?.logoUrl), JSON.stringify(scentiquePartner));
   check('scentique: koden syns inte i elevvyn före upplåsning',
     !JSON.stringify(scentiqueMarket.body).includes('TRAVEL'));
   check('scentique: koden syns inte i adminlistorna',
@@ -362,10 +380,82 @@ try {
     count('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE user_id = ?', low.userId) === 0);
   check('scentique: poängliggaren har en rad per upplåsning',
     count("SELECT COUNT(*) AS n FROM points_ledger WHERE reason = 'Inlöst partnerbelöning' AND delta = -500") === 2);
-  if (scentiquePartner?.logoUrl) {
-    check('scentique: logotypen serveras till inloggad elev',
-      (await exact.api.get(`/api/partners/${scentiquePartner.id}/logo`)).status === 200);
-  }
+  check('scentique: logotypen serveras till inloggad elev',
+    (await exact.api.get(`/api/partners/${scentiquePartner.id}/logo`)).status === 200);
+
+  // ------------------------------------------- Lunawear: 1000 poäng, låst kod
+  const lunaMarket = await alice.api.get('/api/marketplace');
+  const lunaPartner = lunaMarket.body.partners.find((p) => p.name === 'Lunawear');
+  check('lunawear: företaget finns i elevvyn', Boolean(lunaPartner), lunaMarket.text);
+  check('lunawear: ingen publik rabattkod skickas på partnern',
+    Boolean(lunaPartner) && !Object.prototype.hasOwnProperty.call(lunaPartner, 'discountCode'), JSON.stringify(lunaPartner));
+  const lunaReward = lunaMarket.body.rewards.find((r) => r.partnerId === lunaPartner?.id);
+  check('lunawear: belöningen kräver 1000 poäng', lunaReward?.requiredPoints === 1000, JSON.stringify(lunaReward));
+  check('lunawear: låst belöning har låst status och saknar kod',
+    lunaReward?.locked === true && lunaReward?.canUnlock === false && lunaReward?.claimed === false
+      && !Object.prototype.hasOwnProperty.call(lunaReward ?? {}, 'code'), JSON.stringify(lunaReward));
+  check('lunawear: koden STUDY15 syns inte före upplåsning',
+    !JSON.stringify(lunaMarket.body).includes('STUDY15'), lunaMarket.text);
+  check('lunawear: koden syns inte i adminlistorna',
+    !JSON.stringify((await admin.api.get('/api/admin/partners')).body).includes('STUDY15')
+      && !JSON.stringify((await admin.api.get('/api/admin/marketplace/rewards')).body).includes('STUDY15'));
+
+  const lunaLow = await newAccount('LunaLåg');
+  grant(lunaLow.userId, 999, 'luna-low-start');
+  const lunaLowMarket = await lunaLow.api.get('/api/marketplace');
+  const lunaLowReward = lunaLowMarket.body.rewards.find((r) => r.id === lunaReward.id);
+  check('lunawear: 999 poäng ger låst belöning med kvarvarande poäng',
+    lunaLowReward?.locked === true && lunaLowReward?.pointsNeeded === 1
+      && lunaLowReward?.canUnlock === false, JSON.stringify(lunaLowReward));
+  check('lunawear: koden skickas inte till elev med 999 poäng',
+    !JSON.stringify(lunaLowMarket.body).includes('STUDY15'), lunaLowMarket.text);
+  const lunaLowUnlock = await lunaLow.api.post(`/api/marketplace/rewards/${lunaReward.id}/unlock`, {});
+  check('lunawear: 999 poäng kan inte låsa upp', lunaLowUnlock.status === 400
+    && lunaLowUnlock.body.error.code === 'NOT_ENOUGH_POINTS', lunaLowUnlock.text);
+  check('lunawear: felsvaret innehåller inte koden', !lunaLowUnlock.text.includes('STUDY15'), lunaLowUnlock.text);
+  check('lunawear: 999 poäng drogs inte', balanceOf(lunaLow.userId) === 999);
+
+  const lunaExact = await newAccount('LunaExakt');
+  grant(lunaExact.userId, 1000, 'luna-exact-start');
+  const lunaBefore = await lunaExact.api.get('/api/marketplace');
+  check('lunawear: koden syns inte innan eleven har låst upp trots 1000 poäng',
+    !JSON.stringify(lunaBefore.body).includes('STUDY15'), lunaBefore.text);
+  const lunaUnlock = await lunaExact.api.post(`/api/marketplace/rewards/${lunaReward.id}/unlock`, {});
+  check('lunawear: elev med 1000 poäng kan låsa upp', lunaUnlock.status === 201, lunaUnlock.text);
+  check('lunawear: koden STUDY15 lämnas ut efter upplåsning',
+    lunaUnlock.body?.redemption?.code === 'STUDY15', lunaUnlock.text);
+  check('lunawear: 1000 poäng drogs', balanceOf(lunaExact.userId) === 0, String(balanceOf(lunaExact.userId)));
+  const lunaAfter = (await lunaExact.api.get('/api/marketplace')).body;
+  const lunaAfterReward = lunaAfter.rewards.find((r) => r.id === lunaReward.id);
+  check('lunawear: elevvyn visar koden efter upplåsning',
+    lunaAfterReward?.claimed === true && lunaAfterReward?.locked === false
+      && lunaAfterReward?.redemption?.code === 'STUDY15', JSON.stringify(lunaAfterReward));
+  check('lunawear: andra elever ser fortfarande ingen kod',
+    !JSON.stringify((await lunaLow.api.get('/api/marketplace')).body).includes('STUDY15'));
+
+  // -------------------------------------- dynamiskt poängkrav per belöning
+  const dynamicReward = (await admin.api.post('/api/admin/marketplace/rewards', {
+    partnerId, title: 'Dynamisk rabatt', description: 'Eget krav.', requiredPoints: 750,
+  })).body.reward;
+  check('dynamiskt: requiredPoints sparas och returneras',
+    dynamicReward?.requiredPoints === 750 && dynamicReward?.pointsCost === 750, JSON.stringify(dynamicReward));
+  await admin.api.post('/api/admin/marketplace/codes', { rewardId: dynamicReward.id, codes: ['DYN-1'] });
+  const dynLow = await newAccount('DynLåg');
+  grant(dynLow.userId, 749, 'dyn-low-start');
+  const dynLowMarket = await dynLow.api.get('/api/marketplace');
+  const dynLowReward = dynLowMarket.body.rewards.find((r) => r.id === dynamicReward.id);
+  check('dynamiskt: 749 poäng ger låst belöning och koden skickas inte',
+    dynLowReward?.locked === true && dynLowReward?.pointsNeeded === 1
+      && !JSON.stringify(dynLowMarket.body).includes('DYN-1'), JSON.stringify(dynLowReward));
+  const dynLowUnlock = await dynLow.api.post(`/api/marketplace/rewards/${dynamicReward.id}/unlock`, {});
+  check('dynamiskt: 749 poäng kan inte låsa upp', dynLowUnlock.status === 400
+    && dynLowUnlock.body.error.code === 'NOT_ENOUGH_POINTS'
+    && !dynLowUnlock.text.includes('DYN-1'), dynLowUnlock.text);
+  const dynExact = await newAccount('DynExakt');
+  grant(dynExact.userId, 750, 'dyn-exact-start');
+  const dynUnlock = await dynExact.api.post(`/api/marketplace/rewards/${dynamicReward.id}/unlock`, {});
+  check('dynamiskt: 750 poäng låser upp och ger koden', dynUnlock.status === 201
+    && dynUnlock.body?.redemption?.code === 'DYN-1', dynUnlock.text);
 
   // ------------------------------------------------------- databasintegritet
   const integrity = one('PRAGMA integrity_check')?.integrity_check;

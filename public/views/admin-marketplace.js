@@ -55,6 +55,18 @@ export async function adminMarketplaceView(ctx) {
     if (!state.codeRewardId && state.rewards.length) state.codeRewardId = state.rewards[0].id;
   };
 
+  const uploadPartnerLogo = async (partnerId, file) => {
+    if (!file) throw new Error('Välj en bild först.');
+    if (file.size > 256 * 1024) throw new Error('Logotypen är större än 256 kB.');
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Filen kunde inte läsas.'));
+      reader.readAsDataURL(file);
+    });
+    return ctx.api.post(`/api/admin/partners/${encodeURIComponent(partnerId)}/logo`, { dataUrl });
+  };
+
   const partnerForm = () => {
     const editing = state.editingPartner;
     return `
@@ -73,6 +85,11 @@ export async function adminMarketplaceView(ctx) {
               <option value="false" ${editing?.active === false ? 'selected' : ''}>Inaktiv</option>
             </select>
           </div>
+          ${editing ? '' : `<div class="field" style="grid-column:1/-1">
+            <label for="partner-logo-file">Logotyp (valfritt)</label>
+            <input id="partner-logo-file" name="logo" type="file" accept="image/*">
+            <span class="muted tiny">PNG, JPEG, WebP eller GIF, högst 256 kB. Laddas upp direkt efter att företaget har skapats.</span>
+          </div>`}
           <div class="row" style="grid-column:1/-1">
             <button class="btn btn-primary" type="submit">${editing ? 'Spara ändringar' : 'Skapa företag'}</button>
             ${editing ? '<button class="btn btn-ghost" type="button" id="cancel-partner">Avbryt</button>' : ''}
@@ -92,12 +109,12 @@ export async function adminMarketplaceView(ctx) {
             ? `<img class="partner-logo" src="${esc(editing.logoUrl)}" alt="${esc(editing.name)}">`
             : '<div class="partner-logo partner-logo-fallback" aria-hidden="true">?</div>'}
           <div class="stack" style="gap:8px">
-            <input id="logo-file" type="file" accept="image/png,image/jpeg">
+            <input id="logo-file" type="file" accept="image/*">
             <div class="row" style="gap:6px">
               <button class="btn btn-ghost btn-sm" type="button" id="logo-upload">Ladda upp logotyp</button>
               ${editing.logoUrl ? '<button class="btn btn-ghost btn-sm" type="button" id="logo-remove">Ta bort logotyp</button>' : ''}
             </div>
-            <p class="muted tiny" style="margin:0">PNG eller JPEG, högst 256 kB.</p>
+            <p class="muted tiny" style="margin:0">PNG, JPEG, WebP eller GIF, högst 256 kB. Filen sparas i den persistenta uploads-katalogen.</p>
           </div>
         </div>
       </section>`;
@@ -142,7 +159,7 @@ export async function adminMarketplaceView(ctx) {
             </select>
           </div>
           <div class="field"><label for="r-title">Namn</label><input id="r-title" name="title" value="${esc(editing?.title || '')}" required maxlength="100"></div>
-          <div class="field"><label for="r-points">Poängkrav</label><input id="r-points" name="pointsCost" type="number" min="1" max="1000000" value="${esc(editing?.pointsCost ?? 1000)}" required></div>
+          <div class="field"><label for="r-points">Poängkrav</label><input id="r-points" name="requiredPoints" type="number" min="1" max="1000000" value="${esc(editing?.requiredPoints ?? editing?.pointsCost ?? 1000)}" required></div>
           <div class="field"><label for="r-mode">Poäng vid upplåsning</label>
             <select id="r-mode" name="pointsMode">
               <option value="deduct" ${editing?.pointsMode !== 'none' ? 'selected' : ''}>Dra poängen</option>
@@ -169,7 +186,7 @@ export async function adminMarketplaceView(ctx) {
           <tbody>${state.rewards.map((reward) => `<tr>
             <td><b>${esc(reward.partnerName)}</b></td>
             <td>${esc(reward.title)}<div class="muted tiny">${reward.pointsMode === 'none' ? 'Behåller poäng' : 'Drar poäng'}</div></td>
-            <td>${reward.pointsCost}</td>
+            <td>${reward.requiredPoints ?? reward.pointsCost}</td>
             <td class="small">${reward.codeCounts.available} lediga · ${reward.codeCounts.assigned} tilldelade</td>
             <td><span class="badge ${reward.active ? 'green' : 'gray'}">${reward.active ? 'Aktiv' : 'Inaktiv'}</span></td>
             <td><div class="row" style="gap:6px">
@@ -192,7 +209,7 @@ export async function adminMarketplaceView(ctx) {
         ${state.rewards.length ? `<div class="form-grid">
           <div class="field"><label for="c-reward">Belöning</label>
             <select id="c-reward">
-              ${state.rewards.map((reward) => `<option value="${esc(reward.id)}" ${state.codeRewardId === reward.id ? 'selected' : ''}>${esc(reward.partnerName)} · ${esc(reward.title)} (${reward.pointsCost} p)</option>`).join('')}
+              ${state.rewards.map((reward) => `<option value="${esc(reward.id)}" ${state.codeRewardId === reward.id ? 'selected' : ''}>${esc(reward.partnerName)} · ${esc(reward.title)} (${reward.requiredPoints ?? reward.pointsCost} p)</option>`).join('')}
             </select>
           </div>
           <div class="field"><label for="c-file">CSV-fil</label><input id="c-file" type="file" accept=".csv,text/csv,text/plain"></div>
@@ -305,9 +322,17 @@ export async function adminMarketplaceView(ctx) {
         active: form.active.value === 'true',
       };
       try {
-        if (state.editingPartner) await ctx.api.put(`/api/admin/partners/${encodeURIComponent(state.editingPartner.id)}`, payload);
-        else await ctx.api.post('/api/admin/partners', payload);
-        toast(state.editingPartner ? 'Företaget är uppdaterat.' : 'Företaget är skapat.', 'success');
+        const logoFile = form.querySelector('#partner-logo-file')?.files?.[0] ?? null;
+        const result = state.editingPartner
+          ? await ctx.api.put(`/api/admin/partners/${encodeURIComponent(state.editingPartner.id)}`, payload)
+          : await ctx.api.post('/api/admin/partners', payload);
+        const partnerId = result?.partner?.id ?? state.editingPartner?.id;
+        let logoError = null;
+        if (logoFile && partnerId) {
+          try { await uploadPartnerLogo(partnerId, logoFile); } catch (error) { logoError = error; }
+        }
+        if (logoError) toast(`Företaget sparades, men logotypen kunde inte laddas upp: ${logoError.message}`, 'error');
+        else toast(state.editingPartner ? 'Företaget är uppdaterat.' : 'Företaget är skapat.', 'success');
         state.editingPartner = null;
         await refresh();
       } catch (error) { toast(error.message, 'error'); }
@@ -346,16 +371,8 @@ export async function adminMarketplaceView(ctx) {
 
     el.querySelector('#logo-upload')?.addEventListener('click', async () => {
       const file = el.querySelector('#logo-file')?.files?.[0];
-      if (!file) { toast('Välj en bild först.', 'error'); return; }
-      if (file.size > 256 * 1024) { toast('Logotypen är större än 256 kB.', 'error'); return; }
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('Filen kunde inte läsas.'));
-        reader.readAsDataURL(file);
-      });
       try {
-        await ctx.api.post(`/api/admin/partners/${encodeURIComponent(state.editingPartner.id)}/logo`, { dataUrl });
+        await uploadPartnerLogo(state.editingPartner.id, file);
         toast('Logotypen är uppladdad.', 'success');
         await refresh();
       } catch (error) { toast(error.message, 'error'); }
@@ -375,7 +392,7 @@ export async function adminMarketplaceView(ctx) {
       const payload = {
         title: form.title.value.trim(),
         description: form.description.value.trim(),
-        pointsCost: Number(form.pointsCost.value),
+        requiredPoints: Number(form.requiredPoints.value),
         pointsMode: form.pointsMode.value,
         active: form.active.value === 'true',
       };

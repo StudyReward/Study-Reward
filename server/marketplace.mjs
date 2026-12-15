@@ -10,7 +10,9 @@
 // återställd äldre kod köra mot samma databas utan att någon befintlig rad
 // ändras, och H3.5:s versionsvakt (och dess tester) är oförändrad.
 import fs from 'node:fs';
+import path from 'node:path';
 import { db, newId, nowIso } from './db.mjs';
+import { isInside } from './db-guard.mjs';
 import { award, balance } from './points.mjs';
 import { withTransaction } from './learning.mjs';
 
@@ -34,9 +36,10 @@ CREATE TABLE IF NOT EXISTS partners (
   website TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
-  -- Logotypen ligger i databasen i stället för på disk så att en säkerhetskopia
-  -- och en återställning alltid tar med den. Den serveras bara via en
-  -- autentiserad rutt och storleken kontrolleras vid uppladdning.
+  -- Uppladdade logotyper ligger som filer i DATA_DIR/uploads och nås via
+  -- /uploads/<filnamn>. logo_path innehåller filnamnet. De gamla kolumnerna
+  -- logo_mime/logo_data finns kvar för medföljande logotyper och äldre rader.
+  logo_path TEXT,
   logo_mime TEXT,
   logo_data BLOB,
   created_at TEXT NOT NULL,
@@ -131,9 +134,9 @@ if (!rewardColumns.includes('shared_code')) {
   db.exec('ALTER TABLE partner_rewards ADD COLUMN shared_code TEXT');
 }
 
-// Additiva kolumner för samarbeten som visar en kategori och en publik
-// rabattkod direkt i partnerkortet. Koden kräver ingen upplåsning och ligger
-// därför på partnern, inte i en belöning. Äldre servrar ignorerar kolumnerna.
+// Additiv kolumn för kategori på partnerkortet. discount_code finns bara kvar
+// som äldre schemafält och läses eller skickas aldrig till elevvyn; alla
+// rabattkoder ligger på belöningar och kräver upplåsning.
 const partnerColumns = db.prepare('PRAGMA table_info(partners)').all().map((row) => String(row.name));
 if (!partnerColumns.includes('category')) {
   db.exec("ALTER TABLE partners ADD COLUMN category TEXT NOT NULL DEFAULT ''");
@@ -141,14 +144,77 @@ if (!partnerColumns.includes('category')) {
 if (!partnerColumns.includes('discount_code')) {
   db.exec('ALTER TABLE partners ADD COLUMN discount_code TEXT');
 }
+if (!partnerColumns.includes('logo_path')) {
+  db.exec('ALTER TABLE partners ADD COLUMN logo_path TEXT');
+}
 
 const pointsModeDefault = () => (String(process.env.MARKETPLACE_POINTS_MODE || '').toLowerCase() === 'none' ? 'none' : 'deduct');
 
 const MAX_LOGO_BYTES = 256 * 1024;
+const LOGO_FILE_RE = /^logo-[a-f0-9]{32}\.(png|jpg|webp|gif)$/;
+const LOGO_MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 const LOGO_TYPES = new Map([
-  ['image/png', [0x89, 0x50, 0x4e, 0x47]],
-  ['image/jpeg', [0xff, 0xd8, 0xff]],
+  ['image/png', { ext: 'png', signature: (buffer) => buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) }],
+  ['image/jpeg', { ext: 'jpg', signature: (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff }],
+  ['image/webp', { ext: 'webp', signature: (buffer) => buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP' }],
+  ['image/gif', { ext: 'gif', signature: (buffer) => buffer.length >= 6 && /^GIF8[79]a$/.test(buffer.toString('ascii', 0, 6)) }],
 ]);
+
+function defaultLogoDir() {
+  return path.join(path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data')), 'uploads');
+}
+
+/** @param {string|null} [storageDir] */
+function resolveLogoDir(storageDir = null) {
+  return path.resolve(storageDir || defaultLogoDir());
+}
+
+/** @param {string|null} storageDir @param {unknown} logoPath */
+function logoFilePath(storageDir, logoPath) {
+  const filename = String(logoPath ?? '');
+  if (!LOGO_FILE_RE.test(filename)) return null;
+  const dir = resolveLogoDir(storageDir);
+  const file = path.join(dir, filename);
+  return isInside(dir, file) ? file : null;
+}
+
+/** @param {string|null} storageDir @param {unknown} logoPath */
+function removeLogoFile(storageDir, logoPath) {
+  const file = logoFilePath(storageDir, logoPath);
+  if (!file) return;
+  try { fs.unlinkSync(file); } catch { /* filen finns redan inte */ }
+}
+
+/** @param {string|null} storageDir @param {string} filename @param {Buffer} buffer */
+function writeLogoFile(storageDir, filename, buffer) {
+  if (!LOGO_FILE_RE.test(filename)) throw new MarketplaceError(400, 'BAD_LOGO_NAME', 'Ogiltigt logotypfilnamn.');
+  const dir = resolveLogoDir(storageDir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const finalPath = path.join(dir, filename);
+  if (!isInside(dir, finalPath)) throw new MarketplaceError(400, 'BAD_LOGO_NAME', 'Ogiltig logotypsökväg.');
+  const tempPath = path.join(dir, `.${filename}.${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.part`);
+  /** @type {number|null} */
+  let fd = null;
+  try {
+    fd = fs.openSync(tempPath, 'wx', 0o600);
+    fs.writeFileSync(fd, buffer);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tempPath, finalPath);
+  } catch (error) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* redan stängd */ } }
+    try { fs.unlinkSync(tempPath); } catch { /* redan borta */ }
+    throw error;
+  }
+  return finalPath;
+}
+
+function logoUrlFor(row) {
+  if (row.logo_path) return `/uploads/${encodeURIComponent(String(row.logo_path))}`;
+  if (row.logo_mime) return `/api/partners/${encodeURIComponent(String(row.id))}/logo?t=${encodeURIComponent(String(row.updated_at))}`;
+  return null;
+}
 
 function text(value, max) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
@@ -205,15 +271,16 @@ function validatePartner(input, existing = null) {
 function validateReward(input, existing = null) {
   const title = text(input.title ?? existing?.title, 100);
   const description = text(input.description ?? existing?.description, 600);
-  const pointsCost = int(input.pointsCost ?? existing?.points_cost, 1, 1_000_000);
+  const requiredPoints = int(input.requiredPoints ?? input.pointsCost ?? existing?.points_cost, 1, 1_000_000);
   if (!title) throw new MarketplaceError(400, 'BAD_TITLE', 'Ange belöningens namn.');
-  if (pointsCost === null) throw new MarketplaceError(400, 'BAD_POINTS', 'Poängkravet måste vara ett heltal mellan 1 och 1 000 000.');
+  if (requiredPoints === null) throw new MarketplaceError(400, 'BAD_POINTS', 'Poängkravet måste vara ett heltal mellan 1 och 1 000 000.');
   const mode = String(input.pointsMode ?? existing?.points_mode ?? pointsModeDefault()).trim();
   if (!POINTS_MODES.includes(mode)) throw new MarketplaceError(400, 'BAD_POINTS_MODE', 'Poängläget måste vara deduct eller none.');
   return {
     title,
     description,
-    pointsCost,
+    pointsCost: requiredPoints,
+    requiredPoints,
     pointsMode: mode,
     active: boolean(input.active, existing ? Boolean(existing.active) : true),
   };
@@ -225,9 +292,21 @@ function normalizeCode(value) {
 
 // ------------------------------------------------------------------ student
 
-export function partnerLogo(partnerId) {
-  const row = db.prepare('SELECT logo_mime, logo_data FROM partners WHERE id = ?').get(partnerId);
-  if (!row?.logo_data || !row.logo_mime) return null;
+/** @param {string} partnerId @param {string|null} [storageDir] */
+export function partnerLogo(partnerId, storageDir = null) {
+  const row = db.prepare('SELECT logo_path, logo_mime, logo_data FROM partners WHERE id = ?').get(partnerId);
+  if (!row) return null;
+  if (row.logo_path) {
+    const file = logoFilePath(storageDir, row.logo_path);
+    if (file && fs.existsSync(file)) {
+      const ext = String(row.logo_path).split('.').pop();
+      return {
+        mime: String(row.logo_mime || LOGO_MIME_BY_EXT[ext] || 'application/octet-stream'),
+        data: fs.readFileSync(file),
+      };
+    }
+  }
+  if (!row.logo_data || !row.logo_mime) return null;
   return {
     mime: String(row.logo_mime),
     data: Buffer.from(/** @type {Uint8Array} */ (row.logo_data)),
@@ -265,28 +344,30 @@ export function studentMarketplace(userId) {
       description: partner.description,
       offer: partner.offer,
       category: partner.category ?? '',
-      discountCode: partner.discount_code ?? null,
       website: partner.website,
-      logoUrl: partner.logo_mime
-        ? `/api/partners/${encodeURIComponent(String(partner.id))}/logo?t=${encodeURIComponent(String(partner.updated_at))}`
-        : null,
+      logoUrl: logoUrlFor(partner),
     })),
     rewards: rewards.map((reward) => {
       const codesLeft = Number(available.get(reward.id) ?? 0);
       const redemption = claimed.get(reward.id) ?? null;
+      const requiredPoints = Number(reward.points_cost);
       // Delade koder har ingen kodpool. shared_code skickas aldrig med här.
       const shared = Boolean(reward.shared_code);
+      const locked = !redemption;
       return {
         id: reward.id,
         partnerId: reward.partner_id,
         partnerName: reward.partner_name,
         title: reward.title,
         description: reward.description,
-        pointsCost: reward.points_cost,
+        requiredPoints,
+        pointsCost: requiredPoints,
         pointsMode: reward.points_mode,
-        pointsSpent: redemption?.pointsSpent ?? (reward.points_mode === 'deduct' ? Number(reward.points_cost) : 0),
+        pointsSpent: redemption?.pointsSpent ?? (reward.points_mode === 'deduct' ? requiredPoints : 0),
         availableCodes: shared ? 1 : codesLeft,
-        canUnlock: !redemption && total >= Number(reward.points_cost) && (shared || codesLeft > 0),
+        locked,
+        pointsNeeded: locked ? Math.max(0, requiredPoints - total) : 0,
+        canUnlock: locked && total >= requiredPoints && (shared || codesLeft > 0),
         claimed: Boolean(redemption),
         redemption,
       };
@@ -304,6 +385,7 @@ function redemptionPayload(row) {
     partnerName: row.partner_name,
     rewardTitle: row.reward_title,
     code: row.code,
+    requiredPoints: row.points_cost,
     pointsCost: row.points_cost,
     pointsSpent: row.points_spent,
     createdAt: row.created_at,
@@ -319,6 +401,7 @@ function sharedRedemptionPayload(row) {
     partnerName: row.partner_name,
     rewardTitle: row.reward_title,
     code: row.code,
+    requiredPoints: row.points_cost,
     pointsCost: row.points_cost,
     pointsSpent: row.points_spent,
     createdAt: row.created_at,
@@ -355,19 +438,19 @@ export function activateReward(user, rewardId) {
     }
 
     const total = Number(balance(user.id) ?? 0);
-    const pointsCost = Number(reward.points_cost);
-    if (total < pointsCost) {
-      throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', `Du behöver ${pointsCost - total} poäng till för att låsa upp den här belöningen.`);
+    const requiredPoints = Number(reward.points_cost);
+    if (total < requiredPoints) {
+      throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', `Du behöver ${requiredPoints - total} poäng till för att låsa upp den här belöningen.`);
     }
 
     // Poängen dras på samma sätt i båda lägena. Avdraget ligger i en egen
     // funktion så att den delade koden och kodpoolen delar exakt samma regel.
     const spend = () => {
       if (reward.points_mode !== 'deduct') return 0;
-      const deduction = award(user.id, -pointsCost, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
+      const deduction = award(user.id, -requiredPoints, 'Inlöst partnerbelöning', `${reward.partner_name}: ${reward.title}`, `marketplace:${user.id}:${rewardId}`);
       if (!deduction.awarded) throw new MarketplaceError(409, 'UNLOCK_FAILED', 'Upplåsningen kunde inte genomföras. Försök igen.');
       if (Number(balance(user.id)) < 0) throw new MarketplaceError(400, 'NOT_ENOUGH_POINTS', 'Du har inte tillräckligt med poäng.');
-      return pointsCost;
+      return requiredPoints;
     };
 
     // En delad kod har ingen kodpool: koden ligger på belöningen och lämnas
@@ -380,7 +463,7 @@ export function activateReward(user, rewardId) {
         (id, user_id, partner_id, reward_id, partner_name, reward_title, code, points_cost, points_spent, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, user.id, reward.partner_id, reward.id, reward.partner_name, reward.title,
-          String(reward.shared_code), pointsCost, pointsSpent, ts);
+          String(reward.shared_code), requiredPoints, pointsSpent, ts);
       const row = db.prepare('SELECT * FROM reward_shared_unlocks WHERE id = ?').get(id);
       return { redemption: sharedRedemptionPayload(row), balance: balance(user.id), alreadyClaimed: false };
     }
@@ -406,7 +489,7 @@ export function activateReward(user, rewardId) {
       (id, user_id, partner_id, reward_id, code_id, partner_name, reward_title, code, points_cost, points_spent, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, user.id, reward.partner_id, reward.id, candidate.id, reward.partner_name, reward.title,
-        candidate.code, pointsCost, pointsSpent, ts);
+        candidate.code, requiredPoints, pointsSpent, ts);
 
     const row = db.prepare('SELECT * FROM reward_redemptions WHERE id = ?').get(id);
     return { redemption: redemptionPayload(row), balance: balance(user.id), alreadyClaimed: false };
@@ -426,13 +509,10 @@ function partnerPayload(row, stats = null) {
     description: row.description,
     offer: row.offer,
     category: row.category ?? '',
-    discountCode: row.discount_code ?? null,
     website: row.website,
     active: Boolean(row.active),
     sortOrder: row.sort_order,
-    logoUrl: row.logo_mime
-      ? `/api/partners/${encodeURIComponent(String(row.id))}/logo?t=${encodeURIComponent(String(row.updated_at))}`
-      : null,
+    logoUrl: logoUrlFor(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(stats ? { rewardCount: stats.rewardCount, codeCounts: stats.codeCounts } : {}),
@@ -488,8 +568,9 @@ export function updatePartner(id, input) {
   (db.prepare('SELECT * FROM partners WHERE id = ?').get(id)));
 }
 
-export function deletePartner(id) {
-  const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
+/** @param {string} id @param {string|null} [storageDir] */
+export function deletePartner(id, storageDir = null) {
+  const existing = db.prepare('SELECT id, logo_path FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
   const history = Number(db.prepare('SELECT COUNT(*) AS n FROM reward_redemptions WHERE partner_id = ?').get(id)?.n ?? 0)
     + Number(db.prepare('SELECT COUNT(*) AS n FROM reward_shared_unlocks WHERE partner_id = ?').get(id)?.n ?? 0);
@@ -498,28 +579,45 @@ export function deletePartner(id) {
       'Företaget har inlösta belöningar och kan inte tas bort. Stäng av det i stället så att historiken finns kvar.');
   }
   db.prepare('DELETE FROM partners WHERE id = ?').run(id);
+  removeLogoFile(storageDir, existing.logo_path);
   return { ok: true };
 }
 
-export function setPartnerLogo(id, mime, buffer) {
-  const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
+/** @param {string} id @param {string} mime @param {Buffer} buffer @param {string|null} [storageDir] */
+export function setPartnerLogo(id, mime, buffer, storageDir = null) {
+  const existing = db.prepare('SELECT id, logo_path FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
-  if (!LOGO_TYPES.has(mime)) throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Logotypen måste vara PNG eller JPEG.');
+  const type = LOGO_TYPES.get(mime);
+  if (!type) throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Logotypen måste vara PNG, JPEG, WebP eller GIF.');
   if (!buffer.length) throw new MarketplaceError(400, 'EMPTY_LOGO', 'Logotypfilen är tom.');
   if (buffer.length > MAX_LOGO_BYTES) throw new MarketplaceError(413, 'LOGO_TOO_LARGE', 'Logotypen är större än 256 kB.');
-  const signature = /** @type {readonly number[]} */ (LOGO_TYPES.get(mime));
-  if (!signature.every((byte, index) => buffer[index] === byte)) {
-    throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Filen är inte en giltig PNG- eller JPEG-bild.');
+  if (!type.signature(buffer)) {
+    throw new MarketplaceError(415, 'BAD_LOGO_TYPE', 'Filen är inte en giltig PNG-, JPEG-, WebP- eller GIF-bild.');
   }
-  db.prepare('UPDATE partners SET logo_mime = ?, logo_data = ?, updated_at = ? WHERE id = ?')
-    .run(mime, buffer, nowIso(), id);
-  return { ok: true };
+  const filename = `logo-${newId().replace(/-/g, '')}.${type.ext}`;
+  writeLogoFile(storageDir, filename, buffer);
+  let updated;
+  try {
+    updated = db.prepare('UPDATE partners SET logo_path = ?, logo_mime = ?, logo_data = NULL, updated_at = ? WHERE id = ?')
+      .run(filename, mime, nowIso(), id);
+  } catch (error) {
+    removeLogoFile(storageDir, filename);
+    throw error;
+  }
+  if (updated.changes !== 1) {
+    removeLogoFile(storageDir, filename);
+    throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
+  }
+  if (existing.logo_path && existing.logo_path !== filename) removeLogoFile(storageDir, existing.logo_path);
+  return { ok: true, logoUrl: `/uploads/${encodeURIComponent(filename)}` };
 }
 
-export function clearPartnerLogo(id) {
-  const existing = db.prepare('SELECT id FROM partners WHERE id = ?').get(id);
+/** @param {string} id @param {string|null} [storageDir] */
+export function clearPartnerLogo(id, storageDir = null) {
+  const existing = db.prepare('SELECT id, logo_path FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
-  db.prepare('UPDATE partners SET logo_mime = NULL, logo_data = NULL, updated_at = ? WHERE id = ?').run(nowIso(), id);
+  db.prepare('UPDATE partners SET logo_path = NULL, logo_mime = NULL, logo_data = NULL, updated_at = ? WHERE id = ?').run(nowIso(), id);
+  removeLogoFile(storageDir, existing.logo_path);
   return { ok: true };
 }
 
@@ -530,6 +628,7 @@ function rewardPayload(row) {
     partnerName: row.partner_name ?? null,
     title: row.title,
     description: row.description,
+    requiredPoints: row.points_cost,
     pointsCost: row.points_cost,
     pointsMode: row.points_mode,
     active: Boolean(row.active),
@@ -744,6 +843,7 @@ const SCENTIQUE = {
   partnerId: 'partner-scentique',
   rewardId: 'reward-scentique-travel',
   name: 'Scentique',
+  category: 'Parfym / Skönhet',
   description: 'Scentique är en svensk parfymbutik på nätet med designer- och nischparfymer till några av Sveriges lägsta priser. Hos Scentique kan du också sälja eller byta in parfymer du inte längre använder.',
   offer: 'Få en påfyllningsbar reseflaska på köpet vid köp över 499 kr.',
   website: 'https://scentique.se/',
@@ -767,9 +867,9 @@ function seedBundledLogo(partnerId, candidates) {
       continue;
     }
     if (!buffer.length || buffer.length > MAX_LOGO_BYTES) continue;
-    const signature = LOGO_TYPES.get(mime);
-    if (!signature || !signature.every((byte, index) => buffer[index] === byte)) continue;
-    db.prepare('UPDATE partners SET logo_mime = ?, logo_data = ?, updated_at = ? WHERE id = ? AND logo_data IS NULL')
+    const type = LOGO_TYPES.get(mime);
+    if (!type || !type.signature(buffer)) continue;
+    db.prepare('UPDATE partners SET logo_mime = ?, logo_data = ?, updated_at = ? WHERE id = ? AND logo_data IS NULL AND logo_path IS NULL')
       .run(mime, buffer, nowIso(), partnerId);
     return;
   }
@@ -785,10 +885,14 @@ function seedScentiqueLogo() {
 function seedScentique() {
   const ts = nowIso();
   db.prepare(`INSERT OR IGNORE INTO partners
-    (id, name, description, offer, website, active, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)`)
+    (id, name, description, offer, website, category, active, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`)
     .run(SCENTIQUE.partnerId, SCENTIQUE.name, SCENTIQUE.description, SCENTIQUE.offer,
-      SCENTIQUE.website, ts, ts);
+      SCENTIQUE.website, SCENTIQUE.category, ts, ts);
+  // Äldre databaser saknar kategori på Scentique. Fyll bara i när den är tom,
+  // så en kategori som administratören har ändrat aldrig skrivs över.
+  db.prepare("UPDATE partners SET category = ?, updated_at = ? WHERE id = ? AND (category IS NULL OR category = '')")
+    .run(SCENTIQUE.category, ts, SCENTIQUE.partnerId);
   db.prepare(`INSERT OR IGNORE INTO partner_rewards
     (id, partner_id, title, description, points_cost, points_mode, active, shared_code, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 'deduct', 1, ?, ?, ?)`)
@@ -800,27 +904,39 @@ function seedScentique() {
   seedScentiqueLogo();
 }
 
-// Lunawear är ett samarbete med en publik rabattkod. Koden kräver ingen
-// upplåsning och visas därför direkt i partnerkortet. Den ligger på partnern
-// och inte i en belöning, så den påverkar inte poäng eller kodpooler.
+// Lunawear är en vanlig partner med en belöning som har eget poängkrav och en
+// delad rabattkod. Koden lämnas ut först när eleven har låst upp belöningen.
 const LUNAWEAR = {
   partnerId: 'partner-lunawear',
+  rewardId: 'reward-lunawear',
   name: 'Lunawear',
   category: 'Träningskläder / Sportmode',
   description: 'Lunawear säljer träningskläder och sportmode för träning och vardag. Hos Lunawear hittar du plagg som fungerar både på gymmet och till vardags.',
   offer: '15% rabatt på hela sortimentet.',
   website: 'https://lunawear.se',
-  discountCode: 'STUDY15',
+  rewardTitle: '15 % rabatt',
+  rewardDescription: 'Få 15 % rabatt på hela sortimentet hos Lunawear när du låser upp belöningen.',
+  requiredPoints: 1000,
+  sharedCode: 'STUDY15',
   sortOrder: -1,
 };
 
 function seedLunawear() {
   const ts = nowIso();
   db.prepare(`INSERT OR IGNORE INTO partners
-    (id, name, description, offer, website, category, discount_code, active, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`)
+    (id, name, description, offer, website, category, active, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`)
     .run(LUNAWEAR.partnerId, LUNAWEAR.name, LUNAWEAR.description, LUNAWEAR.offer,
-      LUNAWEAR.website, LUNAWEAR.category, LUNAWEAR.discountCode, LUNAWEAR.sortOrder, ts, ts);
+      LUNAWEAR.website, LUNAWEAR.category, LUNAWEAR.sortOrder, ts, ts);
+  db.prepare(`INSERT OR IGNORE INTO partner_rewards
+    (id, partner_id, title, description, points_cost, points_mode, active, shared_code, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'deduct', 1, ?, ?, ?)`)
+    .run(LUNAWEAR.rewardId, LUNAWEAR.partnerId, LUNAWEAR.rewardTitle,
+      LUNAWEAR.rewardDescription, LUNAWEAR.requiredPoints, LUNAWEAR.sharedCode, ts, ts);
+  // En äldre databas kan ha sparat koden som en publik partnerkod. Koden
+  // ligger nu på belöningen och ska aldrig skickas från partnern.
+  db.prepare('UPDATE partners SET discount_code = NULL WHERE id = ? AND discount_code IS NOT NULL')
+    .run(LUNAWEAR.partnerId);
   seedBundledLogo(LUNAWEAR.partnerId, [
     ['lunawear-logo.png', 'image/png'],
     ['lunawear-logo.jpg', 'image/jpeg'],

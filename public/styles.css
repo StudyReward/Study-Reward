@@ -285,11 +285,13 @@ textarea{resize:vertical;min-height:90px}
 .partner-site{white-space:nowrap}
 .partner-offer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border-radius:12px;background:var(--blush);border:1px solid rgba(201,39,80,.16)}
 .partner-offer .small{font-weight:600}
-.partner-code{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
-.partner-code .code-box{flex:1;min-width:140px;margin:0}
 .partner-rewards{margin-top:12px}
 .reward-card{padding:14px}
 .reward-card .discount{font-size:17px}
+.reward-card .company{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.reward-logo{height:24px;max-width:56px;width:auto;object-fit:contain;border-radius:6px;flex:none}
+.reward-locked{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px dashed var(--line);border-radius:12px;background:var(--blush);font-size:13px;font-weight:700;color:var(--plum)}
+.lock-icon{font-size:15px;line-height:1}
 
 /* ---------- admin ---------- */
 .table{width:100%;border-collapse:collapse;font-size:13.5px}

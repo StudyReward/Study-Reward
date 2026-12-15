@@ -70,7 +70,7 @@ export async function partnersView(ctx) {
         <div>
           <p class="eyebrow">Belöningar</p>
           <h1>Belöningar</h1>
-          <p class="muted">Samla poäng och lås upp erbjudanden från våra partner. Vissa samarbeten har en rabattkod som du kan använda direkt.</p>
+          <p class="muted">Samla poäng och lås upp erbjudanden från våra partner. Varje belöning har sitt eget poängkrav.</p>
         </div>
         <div class="card" style="padding:14px 20px;text-align:right">
           <div class="muted tiny">Ditt saldo</div>
@@ -94,46 +94,44 @@ export async function partnersView(ctx) {
                 ${partner.website ? `<a class="partner-site muted tiny" href="${esc(partner.website)}" target="_blank" rel="noopener noreferrer">Webbplats</a>` : ''}
               </div>
               <p class="muted small">${esc(partner.description)}</p>
-              ${partner.category || partner.discountCode ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
-                ${partner.category ? `<span class="badge gray">${esc(partner.category)}</span>` : ''}
-                ${partner.discountCode ? '<span class="badge green">Samarbete</span>' : ''}
+              ${partner.category ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+                <span class="badge gray">${esc(partner.category)}</span>
               </div>` : ''}
             </div>
           </div>
           ${partner.offer ? `<div class="partner-offer"><span class="badge">Erbjudande</span><span class="small">${esc(partner.offer)}</span></div>` : ''}
-          ${partner.discountCode ? `<div class="partner-code">
-            <div class="code-box" style="flex:1;min-width:140px;margin:0">${esc(partner.discountCode)}</div>
-            <button class="btn btn-secondary btn-sm" type="button" data-copy-code="${esc(partner.discountCode)}">Kopiera kod</button>
-          </div>
-          <p class="muted tiny" style="margin:0">Ange koden i kassan${partner.website ? ` hos <a href="${esc(partner.website)}" target="_blank" rel="noopener noreferrer">${esc(partner.name)}</a>` : ''}. Ingen poäng krävs.</p>` : ''}
           ${list.length ? `<div class="grid offers partner-rewards">
             ${list.map((reward) => {
               const demo = isDemo(partner.name, partner.description, reward.title, reward.description);
+              const required = Number(reward.requiredPoints ?? reward.pointsCost);
+              const enough = balance >= required;
+              const remaining = Math.max(0, required - balance);
               return `
-              <div class="card offer-card reward-card">
+              <div class="card offer-card reward-card" data-reward-id="${esc(reward.id)}">
                 <div class="between">
-                  <span class="company">${esc(partner.name)} ${demo ? '<span class="badge gray">DEMO</span>' : ''}</span>
-                  <span class="badge ${balance >= reward.pointsCost ? 'green' : 'gray'}">${fmtPoints(reward.pointsCost)} poäng</span>
+                  <span class="company">${partner.logoUrl ? `<img class="reward-logo" src="${esc(partner.logoUrl)}" alt="" loading="lazy">` : ''}<span>${esc(partner.name)} ${demo ? '<span class="badge gray">DEMO</span>' : ''}</span></span>
+                  <span class="badge ${reward.claimed ? 'green' : 'gray'}">${reward.claimed ? 'Upplåst' : `🔒 ${fmtPoints(required)} poäng krävs`}</span>
                 </div>
                 <div class="discount">${esc(reward.title)}</div>
                 <div class="muted tiny">${esc(reward.description)}</div>
                 ${reward.claimed
                   ? `<div class="code-box">${esc(reward.redemption.code)}</div>
                      <p class="muted tiny" style="margin:0">Använd koden när du handlar${partner.website ? ` hos <a href="${esc(partner.website)}" target="_blank" rel="noopener noreferrer">${esc(partner.name)}</a>` : ''}.</p>`
-                  : demo
-                    ? '<button class="btn btn-ghost btn-block" disabled>DEMO – kan inte lösas in</button>'
-                    : reward.availableCodes === 0
-                      ? '<button class="btn btn-ghost btn-block" disabled>Slut på koder</button>'
-                      : balance < reward.pointsCost
-                        ? `<button class="btn btn-ghost btn-block" disabled>Lås upp för ${fmtPoints(reward.pointsCost)} poäng</button>
-                           <p class="muted tiny" style="margin:0">Du har ${fmtPoints(balance)} poäng. Du behöver ${fmtPoints(reward.pointsCost - balance)} poäng till.</p>`
-                        : `<button class="btn btn-primary btn-block" data-unlock="${esc(reward.id)}">Lås upp för ${fmtPoints(reward.pointsCost)} poäng</button>`}
+                  : `<div class="reward-locked"><span class="lock-icon" aria-hidden="true">🔒</span><span><b>Låst</b> – ${fmtPoints(required)} poäng krävs</span></div>
+                     ${demo
+                       ? '<button class="btn btn-ghost btn-block" disabled>DEMO – kan inte lösas in</button>'
+                       : reward.availableCodes === 0
+                         ? '<button class="btn btn-ghost btn-block" disabled>Slut på koder</button>'
+                         : !enough
+                           ? `<button class="btn btn-ghost btn-block" disabled>🔒 Lås upp för ${fmtPoints(required)} poäng</button>
+                              <p class="muted tiny" style="margin:0">Du har ${fmtPoints(balance)} poäng. Du behöver ${fmtPoints(remaining)} poäng till.</p>`
+                           : `<button class="btn btn-primary btn-block" data-unlock="${esc(reward.id)}">🔒 Lås upp för ${fmtPoints(required)} poäng</button>`}`}
                 <div class="muted tiny" style="border-top:1px solid var(--line);padding-top:8px">
                   ${reward.pointsMode === 'deduct' ? 'Poängen dras en gång vid upplåsning. Koden sparas på ditt konto.' : 'Poängen behålls – kravet är en tröskel.'}
                 </div>
               </div>`;
             }).join('')}
-          </div>` : (partner.discountCode ? '' : '<p class="muted small" style="margin:12px 0 0">Inga belöningar från det här företaget ännu.</p>')}
+          </div>` : '<p class="muted small" style="margin:12px 0 0">Inga belöningar från det här företaget ännu.</p>'}
         </section>`;
       }).join('') : '<div class="empty"><h3>Inga partnererbjudanden ännu</h3><p>Kom tillbaka snart – nya partner och belöningar dyker upp här.</p></div>'}
 
@@ -151,7 +149,7 @@ export async function partnersView(ctx) {
                 <b>${esc(reward.partnerName)} · ${esc(reward.title)} ${isDemo(reward.partnerName, reward.title) ? '<span class="badge gray">DEMO</span>' : ''}</b>
                 <div class="muted small">${esc(reward.description)}</div>
               </div>
-              <span class="badge gray">${fmtPoints(reward.pointsCost)} p · slut på koder</span>
+              <span class="badge gray">🔒 ${fmtPoints(reward.requiredPoints ?? reward.pointsCost)} poäng krävs · slut på koder</span>
             </div>`).join('')}
         </div>
       </section>` : ''}
@@ -159,10 +157,10 @@ export async function partnersView(ctx) {
       <section class="card" style="margin-bottom:18px">
         <h2>Så fungerar belöningarna</h2>
         <ul class="check-list">
-          <li>Varje erbjudande visar hur många poäng som krävs.</li>
+          <li>Varje belöning har sitt eget poängkrav och visar hur många poäng som krävs.</li>
+          <li>Rabattkoden är låst och visas först när du har låst upp belöningen.</li>
           <li>Poängen dras en gång när du låser upp erbjudandet.</li>
-          <li>Koden visas direkt efter upplåsning och sparas under Mina belöningar.</li>
-          <li>Vissa samarbeten har en rabattkod som gäller direkt utan poäng.</li>
+          <li>Koden sparas under Mina belöningar efter upplåsning.</li>
           <li>Vissa erbjudanden har ett begränsat antal koder.</li>
         </ul>
       </section>

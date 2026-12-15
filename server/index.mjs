@@ -5218,11 +5218,11 @@ const handlers = {
     return { status: result.alreadyClaimed ? 200 : 201, body: result };
   },
 
-  // Logotypen ligger i databasen och serveras bara till inloggade konton. Ett
-  // <img>-element skickar samma sessionscookie, så ingen publik URL behövs.
+  // Behålls för äldre logotyper i databasen och för bakåtkompatibilitet.
+  // Uppladdade logotyper nås publikt via /uploads/<filnamn>.
   partnerLogo(ctx) {
     requireUser(ctx);
-    const logo = marketplacePartnerLogo(ctx.params.id);
+    const logo = marketplacePartnerLogo(ctx.params.id, STORAGE_DIR);
     if (!logo) throw new HttpError(404, 'NO_LOGO', 'Företaget har ingen logotyp.');
     return {
       raw: true,
@@ -5252,23 +5252,22 @@ const handlers = {
 
   deletePartner(ctx) {
     requireAdmin(ctx);
-    return { body: deletePartner(ctx.params.id) };
+    return { body: deletePartner(ctx.params.id, STORAGE_DIR) };
   },
 
   setPartnerLogo(ctx) {
     requireAdmin(ctx);
     const raw = String(ctx.body.dataUrl ?? '');
-    const match = /^data:(image\/(?:png|jpe?g));base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
-    if (!match) throw new HttpError(415, 'BAD_LOGO_TYPE', 'Välj en PNG- eller JPEG-bild.');
+    const match = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+    if (!match) throw new HttpError(415, 'BAD_LOGO_TYPE', 'Välj en PNG-, JPEG-, WebP- eller GIF-bild.');
     const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-    setPartnerLogo(ctx.params.id, mime, buffer);
-    return { body: { ok: true } };
+    return { body: setPartnerLogo(ctx.params.id, mime, buffer, STORAGE_DIR) };
   },
 
   clearPartnerLogo(ctx) {
     requireAdmin(ctx);
-    return { body: clearPartnerLogo(ctx.params.id) };
+    return { body: clearPartnerLogo(ctx.params.id, STORAGE_DIR) };
   },
 
   adminRewards(ctx) {
@@ -5626,6 +5625,51 @@ function matchRoute(method, pathname) {
 // "Starta appen" öppnade marknadssidan i stället för appen. Mappningen gäller
 // bara dessa två exakta sökvägar; den publika sidan och appen förblir separata.
 const APP_ENTRY_PATHS = new Set(['/app', '/app/']);
+
+// Publika logotyper ligger direkt i DATA_DIR/uploads med ett slumpat namn.
+// Bara filer med exakt det namnmönstret får serveras, så privata
+// användaruppladdningar i underkataloger aldrig blir publika.
+const PUBLIC_LOGO_RE = /^\/uploads\/(logo-[a-f0-9]{32}\.(png|jpg|webp|gif))$/;
+const PUBLIC_LOGO_MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+
+function servePublicLogo(req, res, pathname) {
+  const match = PUBLIC_LOGO_RE.exec(pathname);
+  if (!match) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+    return;
+  }
+  const filename = match[1];
+  const filePath = path.join(STORAGE_DIR, filename);
+  if (!isInside(STORAGE_DIR, filePath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+    return;
+  }
+  fs.lstat(filePath, (err, stat) => {
+    if (err || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    const ext = path.extname(filename).slice(1).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': PUBLIC_LOGO_MIME[ext] || 'application/octet-stream',
+      'Content-Length': String(stat.size),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Disposition': 'inline',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+    });
+    if (req.method === 'HEAD') { res.end(); return; }
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end();
+    });
+    stream.pipe(res);
+  });
+}
 
 function serveStatic(req, res, pathname) {
   const relative = pathname === '/'
@@ -6594,6 +6638,10 @@ async function handleRequest(req, res) {
 
   if (!pathname.startsWith('/api/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
+    if (pathname.startsWith('/uploads/')) {
+      servePublicLogo(req, res, pathname);
+      return;
+    }
     serveStatic(req, res, pathname);
     return;
   }

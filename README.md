@@ -205,17 +205,18 @@ Elevrutter kräver inloggning. Adminrutterna kräver dessutom rollen `admin` och
 
 | Metod | Väg | Beskrivning |
 |---|---|---|
-| `GET` | `/api/marketplace` | Elevens partner, belöningar, saldo och inlösta koder |
+| `GET` | `/api/marketplace` | Elevens partner, belöningar med `requiredPoints`, saldo och egna inlösta koder. Koder för låsta belöningar skickas aldrig. |
 | `POST` | `/api/marketplace/rewards/:id/unlock` | Lås upp en belöning och få en unik kod |
-| `GET` | `/api/partners/:id/logo` | Företagets logotyp (PNG/JPEG) |
+| `GET` | `/uploads/:filename` | Publik logotyp från `DATA_DIR/uploads` (PNG/JPEG/WebP/GIF) |
+| `GET` | `/api/partners/:id/logo` | Äldre autentiserad logotypväg för bakåtkompatibilitet |
 | `GET` | `/api/admin/partners` | Företag med belönings- och kodstatistik |
 | `POST` | `/api/admin/partners` | `{ name, description, offer?, website?, sortOrder?, active? }` |
 | `PUT` | `/api/admin/partners/:id` | Redigera företag (endast angivna fält ändras) |
 | `DELETE` | `/api/admin/partners/:id` | Ta bort företag utan inlösenhistorik |
-| `POST` | `/api/admin/partners/:id/logo` | `{ dataUrl }` – PNG/JPEG, högst 256 kB |
+| `POST` | `/api/admin/partners/:id/logo` | `{ dataUrl }` – PNG/JPEG/WebP/GIF, högst 256 kB. Sparas i `DATA_DIR/uploads` och returnerar `logoUrl`. |
 | `DELETE` | `/api/admin/partners/:id/logo` | Ta bort logotypen |
 | `GET` | `/api/admin/marketplace/rewards?partnerId=` | Alla belöningar |
-| `POST` | `/api/admin/marketplace/rewards` | `{ partnerId, title, description?, pointsCost, pointsMode?, active? }` |
+| `POST` | `/api/admin/marketplace/rewards` | `{ partnerId, title, description?, requiredPoints (eller pointsCost), pointsMode?, active? }` |
 | `PUT` | `/api/admin/marketplace/rewards/:id` | Redigera belöning |
 | `DELETE` | `/api/admin/marketplace/rewards/:id` | Ta bort belöning utan utdelade koder |
 | `GET` | `/api/admin/marketplace/codes?rewardId=&status=&limit=&offset=` | Kodpool med statusräknare |
