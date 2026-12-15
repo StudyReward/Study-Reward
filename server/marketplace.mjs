@@ -131,6 +131,17 @@ if (!rewardColumns.includes('shared_code')) {
   db.exec('ALTER TABLE partner_rewards ADD COLUMN shared_code TEXT');
 }
 
+// Additiva kolumner för samarbeten som visar en kategori och en publik
+// rabattkod direkt i partnerkortet. Koden kräver ingen upplåsning och ligger
+// därför på partnern, inte i en belöning. Äldre servrar ignorerar kolumnerna.
+const partnerColumns = db.prepare('PRAGMA table_info(partners)').all().map((row) => String(row.name));
+if (!partnerColumns.includes('category')) {
+  db.exec("ALTER TABLE partners ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+}
+if (!partnerColumns.includes('discount_code')) {
+  db.exec('ALTER TABLE partners ADD COLUMN discount_code TEXT');
+}
+
 const pointsModeDefault = () => (String(process.env.MARKETPLACE_POINTS_MODE || '').toLowerCase() === 'none' ? 'none' : 'deduct');
 
 const MAX_LOGO_BYTES = 256 * 1024;
@@ -171,6 +182,7 @@ function validatePartner(input, existing = null) {
   const name = text(input.name ?? existing?.name, 80);
   const description = text(input.description ?? existing?.description, 600);
   const offer = text(input.offer ?? existing?.offer, 400);
+  const category = text(input.category ?? existing?.category, 80);
   if (!name) throw new MarketplaceError(400, 'BAD_NAME', 'Ange företagets namn.');
   if (!description) throw new MarketplaceError(400, 'BAD_DESCRIPTION', 'Beskriv företaget kort.');
   const sortOrder = int(input.sortOrder ?? existing?.sort_order ?? 0, -1000, 1000);
@@ -179,6 +191,7 @@ function validatePartner(input, existing = null) {
     name,
     description,
     offer,
+    category,
     website: input.website === undefined ? (existing?.website ?? null) : normalizeWebsite(input.website),
     active: boolean(input.active, existing ? Boolean(existing.active) : true),
     sortOrder,
@@ -251,6 +264,8 @@ export function studentMarketplace(userId) {
       name: partner.name,
       description: partner.description,
       offer: partner.offer,
+      category: partner.category ?? '',
+      discountCode: partner.discount_code ?? null,
       website: partner.website,
       logoUrl: partner.logo_mime
         ? `/api/partners/${encodeURIComponent(String(partner.id))}/logo?t=${encodeURIComponent(String(partner.updated_at))}`
@@ -410,6 +425,8 @@ function partnerPayload(row, stats = null) {
     name: row.name,
     description: row.description,
     offer: row.offer,
+    category: row.category ?? '',
+    discountCode: row.discount_code ?? null,
     website: row.website,
     active: Boolean(row.active),
     sortOrder: row.sort_order,
@@ -450,9 +467,9 @@ export function createPartner(input) {
   const data = validatePartner(input);
   const id = newId();
   const ts = nowIso();
-  db.prepare(`INSERT INTO partners (id, name, description, offer, website, active, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, data.name, data.description, data.offer, data.website, data.active ? 1 : 0, data.sortOrder, ts, ts);
+  db.prepare(`INSERT INTO partners (id, name, description, offer, category, website, active, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, data.name, data.description, data.offer, data.category, data.website, data.active ? 1 : 0, data.sortOrder, ts, ts);
   return partnerPayload(/** @type {Record<string, import('node:sqlite').SQLOutputValue>} */
   (db.prepare('SELECT * FROM partners WHERE id = ?').get(id)), {
     rewardCount: 0,
@@ -464,9 +481,9 @@ export function updatePartner(id, input) {
   const existing = db.prepare('SELECT * FROM partners WHERE id = ?').get(id);
   if (!existing) throw new MarketplaceError(404, 'NO_PARTNER', 'Företaget hittades inte.');
   const data = validatePartner(input, existing);
-  db.prepare(`UPDATE partners SET name = ?, description = ?, offer = ?, website = ?, active = ?, sort_order = ?, updated_at = ?
+  db.prepare(`UPDATE partners SET name = ?, description = ?, offer = ?, category = ?, website = ?, active = ?, sort_order = ?, updated_at = ?
     WHERE id = ?`)
-    .run(data.name, data.description, data.offer, data.website, data.active ? 1 : 0, data.sortOrder, nowIso(), id);
+    .run(data.name, data.description, data.offer, data.category, data.website, data.active ? 1 : 0, data.sortOrder, nowIso(), id);
   return partnerPayload(/** @type {Record<string, import('node:sqlite').SQLOutputValue>} */
   (db.prepare('SELECT * FROM partners WHERE id = ?').get(id)));
 }
@@ -741,11 +758,7 @@ const SCENTIQUE = {
  * en del av repot och samma kontroll av filtyp och storlek som vid en
  * uppladdning görs här. En administratör kan byta logotypen senare.
  */
-function seedScentiqueLogo() {
-  const candidates = [
-    ['scentique-logo.png', 'image/png'],
-    ['scentique-logo.jpg', 'image/jpeg'],
-  ];
+function seedBundledLogo(partnerId, candidates) {
   for (const [file, mime] of candidates) {
     let buffer;
     try {
@@ -757,9 +770,16 @@ function seedScentiqueLogo() {
     const signature = LOGO_TYPES.get(mime);
     if (!signature || !signature.every((byte, index) => buffer[index] === byte)) continue;
     db.prepare('UPDATE partners SET logo_mime = ?, logo_data = ?, updated_at = ? WHERE id = ? AND logo_data IS NULL')
-      .run(mime, buffer, nowIso(), SCENTIQUE.partnerId);
+      .run(mime, buffer, nowIso(), partnerId);
     return;
   }
+}
+
+function seedScentiqueLogo() {
+  seedBundledLogo(SCENTIQUE.partnerId, [
+    ['scentique-logo.png', 'image/png'],
+    ['scentique-logo.jpg', 'image/jpeg'],
+  ]);
 }
 
 function seedScentique() {
@@ -780,4 +800,32 @@ function seedScentique() {
   seedScentiqueLogo();
 }
 
+// Lunawear är ett samarbete med en publik rabattkod. Koden kräver ingen
+// upplåsning och visas därför direkt i partnerkortet. Den ligger på partnern
+// och inte i en belöning, så den påverkar inte poäng eller kodpooler.
+const LUNAWEAR = {
+  partnerId: 'partner-lunawear',
+  name: 'Lunawear',
+  category: 'Träningskläder / Sportmode',
+  description: 'Lunawear säljer träningskläder och sportmode för träning och vardag. Hos Lunawear hittar du plagg som fungerar både på gymmet och till vardags.',
+  offer: '15% rabatt på hela sortimentet.',
+  website: 'https://lunawear.se',
+  discountCode: 'STUDY15',
+  sortOrder: -1,
+};
+
+function seedLunawear() {
+  const ts = nowIso();
+  db.prepare(`INSERT OR IGNORE INTO partners
+    (id, name, description, offer, website, category, discount_code, active, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`)
+    .run(LUNAWEAR.partnerId, LUNAWEAR.name, LUNAWEAR.description, LUNAWEAR.offer,
+      LUNAWEAR.website, LUNAWEAR.category, LUNAWEAR.discountCode, LUNAWEAR.sortOrder, ts, ts);
+  seedBundledLogo(LUNAWEAR.partnerId, [
+    ['lunawear-logo.png', 'image/png'],
+    ['lunawear-logo.jpg', 'image/jpeg'],
+  ]);
+}
+
 seedScentique();
+seedLunawear();
