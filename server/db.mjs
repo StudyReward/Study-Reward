@@ -120,7 +120,64 @@ if (fs.existsSync(DATA_DIR) && !fs.statSync(DATA_DIR).isDirectory()) {
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const DB_PATH = path.join(DATA_DIR, 'studyreward.db');
+/**
+ * Databasfilens sökväg. DATA_DIR är den dokumenterade katalogen och standarden
+ * är <DATA_DIR>/studyreward.db, som säkerhetskopieringen, återställningen och
+ * testerna letar efter. DB_PATH kan peka ut filen uttryckligen (t.ex.
+ * DB_PATH=/data/app.db i en container), men filen måste ligga i DATA_DIR:
+ * isoleringskontrollerna, rättighetsstädningen och Docker-imagen arbetar mot
+ * den katalogen, och en databas utanför den skulle kringgå dem.
+ */
+function resolveDbPath() {
+  const raw = process.env.DB_PATH;
+  if (raw !== undefined && !String(raw).trim()) {
+    throw new Error('DB_PATH är satt men tom. Sätt DB_PATH till en uttrycklig filsökväg eller ta bort variabeln. Servern startar inte.');
+  }
+  if (raw === undefined) return path.join(DATA_DIR, 'studyreward.db');
+
+  const resolved = path.resolve(String(raw));
+  if (resolved === DATA_DIR || !isInside(DATA_DIR, resolved)) {
+    throw new Error(`DB_PATH (${resolved}) ligger utanför DATA_DIR (${DATA_DIR}). Databasfilen måste ligga i datakatalogen. Servern startar inte.`);
+  }
+  return resolved;
+}
+
+export const DB_PATH = resolveDbPath();
+
+// Filens katalog måste finnas innan SQLite öppnar den. DATA_DIR skapades ovan,
+// men DB_PATH kan ligga i en underkatalog som ännu inte finns.
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+
+/**
+ * Startdiagnostik för databasfilen. Skriver till stderr, aldrig till stdout,
+ * eftersom tester läser modulens stdout för att hitta DB_PATH.
+ *
+ * Utan den här raden blir ett fel i volymen bara "SQLITE_CANTOPEN (errcode
+ * 14)" utan förklaring. En katalog som root har monterat men som processen
+ * (uid 1000, USER node) inte får skriva i ger exakt det felet.
+ */
+function describeAccess(target, mode) {
+  try {
+    fs.accessSync(target, mode);
+    return 'ok';
+  } catch (error) {
+    const info = /** @type {{ code?: string, message?: string }} */ (error);
+    return String(info?.code ?? info?.message ?? 'fel');
+  }
+}
+
+function logDatabaseTarget() {
+  const dir = path.dirname(DB_PATH);
+  const rw = fs.constants.R_OK | fs.constants.W_OK;
+  const dirExists = fs.existsSync(dir);
+  const fileExists = fs.existsSync(DB_PATH);
+  process.stderr.write(
+    `[db] DB_PATH=${DB_PATH} DATA_DIR=${DATA_DIR}`
+    + ` katalog=${dir} katalogFinns=${dirExists}`
+    + ` katalogAtkomst=${dirExists ? describeAccess(dir, rw | fs.constants.X_OK) : 'saknas'}`
+    + ` filFinns=${fileExists} filAtkomst=${fileExists ? describeAccess(DB_PATH, rw) : 'skapas'}\n`,
+  );
+}
 
 /**
  * H3.6.17/H3.6.18: en katalog som ligger under TMPDIR är inte isolerad om
@@ -236,6 +293,7 @@ function readStoredSchemaVersion(connection) {
   return version;
 }
 
+logDatabaseTarget();
 export const db = new DatabaseSync(DB_PATH);
 
 // H3.6.18: sökvägen kan ha bytts ut mellan kontrollen och öppningen. Kontrollen
