@@ -48,6 +48,11 @@ try {
   const adminMe = await admin.api.get('/api/auth/me');
   check('admin: ADMIN_EMAIL ger isAdmin true utan hänsyn till skiftläge',
     adminMe.status === 200 && adminMe.body?.user?.isAdmin === true, adminMe.text);
+  check('admin: ADMIN_EMAIL ger automatiskt rollen admin i databasen',
+    one('SELECT role FROM users WHERE id = ?', admin.userId)?.role === 'admin', adminMe.text);
+  check('admin: ADMIN_EMAIL ger aktiv Premium med källa admin',
+    adminMe.body?.premium === true && adminMe.body?.subscription?.premium === true
+      && adminMe.body?.subscription?.source === 'admin', adminMe.text);
   const adminLogin = await app.client().post('/api/auth/login', {
     email: 'admin@example.test', password: 'Lösenord12345',
   });
@@ -61,16 +66,26 @@ try {
   const aliceLogin = await app.client().post('/api/auth/login', {
     email: alice.email, password: 'Lösenord12345',
   });
-  check('auth: vanlig elev har isAdmin false',
-    aliceMe.body?.user?.isAdmin === false && aliceLogin.body?.user?.isAdmin === false,
+  check('auth: vanlig elev har isAdmin false och ingen Premium',
+    aliceMe.body?.user?.isAdmin === false && aliceLogin.body?.user?.isAdmin === false
+      && aliceMe.body?.premium === false && aliceMe.body?.subscription?.premium === false,
     `${aliceMe.text} ${aliceLogin.text}`);
-  const oldRoleAdmin = await newAccount('Gammal adminroll');
-  write("UPDATE users SET role = 'admin' WHERE id = ?", oldRoleAdmin.userId);
-  const oldRoleMe = await oldRoleAdmin.api.get('/api/auth/me');
-  check('auth: databasrollen admin ger varken isAdmin eller åtkomst',
-    oldRoleMe.body?.user?.isAdmin === false
-      && (await oldRoleAdmin.api.get('/api/admin/partners')).status === 403,
-    oldRoleMe.text);
+  const roleAdmin = await newAccount('Databasadmin');
+  write("UPDATE users SET role = 'admin' WHERE id = ?", roleAdmin.userId);
+  const roleAdminMe = await roleAdmin.api.get('/api/auth/me');
+  const roleAdminPartners = await roleAdmin.api.get('/api/admin/partners');
+  check('auth: databasrollen admin ger isAdmin, adminåtkomst och Premium',
+    roleAdminMe.body?.user?.isAdmin === true && roleAdminMe.body?.user?.role === 'admin'
+      && roleAdminPartners.status === 200
+      && roleAdminMe.body?.premium === true && roleAdminMe.body?.subscription?.premium === true
+      && roleAdminMe.body?.subscription?.source === 'admin',
+    `${roleAdminMe.text} ${roleAdminPartners.status}`);
+  write("UPDATE users SET role = 'student' WHERE id = ?", roleAdmin.userId);
+  const roleRevokedMe = await roleAdmin.api.get('/api/auth/me');
+  check('auth: borttagen adminroll tar bort både admin och Premium',
+    roleRevokedMe.body?.user?.isAdmin === false && roleRevokedMe.body?.premium === false
+      && (await roleAdmin.api.get('/api/admin/partners')).status === 403,
+    roleRevokedMe.text);
   grant(bob.userId, 5000, 'bob-start');
   grant(carol.userId, 5000, 'carol-start');
 

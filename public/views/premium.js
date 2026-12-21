@@ -263,6 +263,19 @@ async function loadAdminOrders(el, ctx) {
 }
 
 function premiumStatus(subscription) {
+  if (subscription.source === 'admin' && !subscription.expiresAt) {
+    return `
+    <section class="card" style="margin-bottom:20px">
+      <div class="between">
+        <div>
+          <p class="eyebrow">Aktivt abonnemang</p>
+          <h2 style="margin:0">${esc(subscription.plan?.label || 'Administratör')}</h2>
+          <p class="muted small" style="margin:4px 0 0">Premium ingår i administratörsrollen så länge kontot är administratör.</p>
+        </div>
+        <span class="badge green">Premium</span>
+      </div>
+    </section>`;
+  }
   const until = new Date(subscription.expiresAt).toLocaleDateString('sv-SE', { year: 'numeric', month: 'long', day: 'numeric' });
   return `
     <section class="card" style="margin-bottom:20px">

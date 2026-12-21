@@ -151,7 +151,9 @@ Registrera ett konto i appen och sätt sedan miljövariabeln `ADMIN_EMAIL` till 
 ADMIN_EMAIL=namn@skola.se npm start
 ```
 
-Jämförelsen sker på servern och utan hänsyn till skiftläge. Kontot får `isAdmin: true` vid inloggning och i `/api/auth/me`. Alla `/api/admin/*`-rutter kräver samma adress; en databasroll ensam ger ingen åtkomst. Lämna `ADMIN_EMAIL` tom för att stänga av administration.
+Jämförelsen sker på servern och utan hänsyn till skiftläge. Ett konto är administratör när databasens `role` är `admin` eller när e-postadressen matchar `ADMIN_EMAIL`. Servern sätter automatiskt `role = 'admin'` för konton som matchar `ADMIN_EMAIL` (vid start, registrering och inloggning). Ett konto med rollen `admin` kan också skapas direkt i databasen, t.ex. `UPDATE users SET role = 'admin' WHERE email = 'namn@skola.se';` eller med `npm run seed:admin -- namn@skola.se`.
+
+Alla `/api/admin/*`-rutter kräver adminroll. Administratörer har dessutom Premium automatiskt så länge kontot är administratör (svaret har `source: 'admin'` och ingen period sparas i `subscriptions`). För att ta bort behörigheten: sätt `role = 'student'` i databasen och ta bort adressen från `ADMIN_EMAIL`. Lämna `ADMIN_EMAIL` tom för att inte automatiskt tilldela rollen `admin`.
 
 Logga sedan in och öppna **Admin** i menyn. Där finns **Betalningsavvikelser**; partner, belöningar, poängkrav, koder och logotyper hanteras under **Admin → Partneradmin**.
 

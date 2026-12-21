@@ -86,12 +86,11 @@ const waitFor = async (predicate, timeoutMs = 6000) => {
 };
 
 try {
-  const registered = await app.register({ client: app.client(), name: 'Resumeadmin', password: PASSWORD });
-  const admin = registered.result.body.user;
-  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.id);
-  const api = registered.api;
-
-  const created = await api.post('/api/subscription/checkout', { planId: '1m', method: 'invoice' });
+  // Kunden skapar och betalar ordern. Admin är ett eget konto: en
+  // administratör har redan Premium via adminrollen och kan inte checka ut.
+  const customerReg = await app.register({ client: app.client(), name: 'Resumekund', password: PASSWORD });
+  const customerApi = customerReg.api;
+  const created = await customerApi.post('/api/subscription/checkout', { planId: '1m', method: 'invoice' });
   const order = created.body.order;
   const paid = await sendWebhook({
     id: `evt_paid_${order.id}`,
@@ -121,6 +120,11 @@ try {
     new Date(Date.now() - 86_400_000).toISOString(), subscription.id);
   write('UPDATE subscriptions SET expires_at = ? WHERE id = ?',
     new Date(Date.now() - 3_600_000).toISOString(), subscription.id);
+
+  const registered = await app.register({ client: app.client(), name: 'Resumeadmin', password: PASSWORD });
+  const admin = registered.result.body.user;
+  write("UPDATE users SET email = 'test-admin@example.test' WHERE id = ?", admin.id);
+  const api = registered.api;
 
   const resume = (reason) => api.post(
     '/api/admin/stripe-incidents/evt_resume_1/premium', { action: 'resume', reason },

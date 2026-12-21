@@ -134,10 +134,13 @@ try {
     one('SELECT status FROM payment_orders WHERE id = ?', 'order-h3726-admin')?.status === 'pending');
   check('admin mark-paid skrev ingen granskningsrad',
     one('SELECT COUNT(*) AS n FROM payment_admin_actions')?.n === 0);
-  check('admin har fortfarande ingen Premium',
-    (await admin.api.get('/api/subscription')).body?.subscription?.premium === false);
+  const adminSubscription = await admin.api.get('/api/subscription');
+  check('admin har Premium via adminrollen, inte via ordern',
+    adminSubscription.body?.subscription?.premium === true
+      && adminSubscription.body?.subscription?.source === 'admin', adminSubscription.text);
 
-  // Inga ordrar eller perioder har skapats av något försök.
+  // Inga ordrar eller perioder har skapats av något försök. Adminens Premium
+  // är kopplad till adminrollen och sparas därför inte som en period.
   check('inga prenumerationer finns i databasen',
     one('SELECT COUNT(*) AS n FROM subscriptions')?.n === 0);
 } finally {

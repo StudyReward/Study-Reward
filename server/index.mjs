@@ -17,7 +17,7 @@ import {
   hashPasswordAsync,
   rehashAfterLogin, createUser, EmailTakenError, resetPasswordWithToken,
   createAuthToken, consumeAuthToken, revokeAuthTokens, markEmailVerified, isEmailVerified, verifyEmailWithToken,
-  isAdminUser,
+  isAdminUser, syncAdminRole, syncAdminRoles,
   sessionTokenHash, scryptQueueStats, scryptQueueDiagnostics, cleanupExpiredAuthTokens,
   cancelScryptWaiters,
 } from './auth.mjs';
@@ -1793,6 +1793,8 @@ const handlers = {
       }
       throw error;
     }
+    // ADMIN_EMAIL: ett konto som registreras med adminadressen får rollen admin.
+    syncAdminRole(user);
     saveProfile(user.id, selection);
     if (accountRole === 'parent') {
       db.prepare("UPDATE profiles SET account_type = 'parent' WHERE user_id = ?").run(user.id);
@@ -1883,6 +1885,8 @@ const handlers = {
     if (emailVerificationRequired() && !isEmailVerified(user.id)) {
       throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
     }
+    // ADMIN_EMAIL: kontot får rollen admin i databasen automatiskt.
+    syncAdminRole(user);
     // H3.7.12: rätt lösenord nollställer den kontoanknutna felräknaren, så
     // att en tidigare ägare av enheten inte lämnar kvar en fördröjning.
     resetLimit(failureKey);
@@ -5577,9 +5581,9 @@ const ROUTES = [
   ['PUT', '/api/admin/offers/:id', handlers.updateOffer, { parentOnly: true }],
   ['DELETE', '/api/admin/offers/:id', handlers.deleteOffer, { parentOnly: true }],
   // Partner- och belöningsmarknad. Läskedjan kräver inloggning; alla
-  // adminrutter kräver dessutom ADMIN_EMAIL (kontrolleras i handlern och i
-  // ruttvakten) och föräldraläge, så ett barn i barnläget aldrig når
-  // administrationen.
+  // adminrutter kräver dessutom adminroll (role = 'admin' eller ADMIN_EMAIL;
+  // kontrolleras i handlern och i ruttvakten) och föräldraläge, så ett barn i
+  // barnläget aldrig når administrationen.
   ['GET', '/api/marketplace', handlers.marketplace],
   ['POST', '/api/marketplace/rewards/:id/unlock', handlers.unlockMarketplaceReward, { parentOnly: true }],
   ['GET', '/api/partners/:id/logo', handlers.partnerLogo],
@@ -6721,13 +6725,15 @@ async function handleRequest(req, res) {
     // tom kropp; arrayer lämnas orörda för routrar som uttryckligen läser dem.
     const body = parsedBody && typeof parsedBody === 'object' ? parsedBody : {};
     const auth = userFromRequest(req);
+    // ADMIN_EMAIL: ett konto som matchar får rollen admin i databasen automatiskt.
+    const currentUser = auth?.user ? syncAdminRole(auth.user) : null;
     // H3.7.03: en session som kom via det gamla cookienamnet flyttas till
     // __Host-namnet redan på nästa autentiserade svar. Det sker utan ny
     // inloggning och utan att någon session skapas.
     const upgradeCookie = sessionCookieUpgrade(req, auth?.token ?? null);
     const ctx = {
       req, res, body, params: route.params, query: url.searchParams,
-      user: auth?.user ?? null, token: auth?.token ?? sessionTokenFromCookies(parseCookies(req.headers.cookie || '')),
+      user: currentUser, token: auth?.token ?? sessionTokenFromCookies(parseCookies(req.headers.cookie || '')),
       // H3.7.13: en handler som är klar med sitt dyra arbete kan lämna tillbaka
       // sin intagsplats innan den väntar (t.ex. inloggningsfördröjningen). Utan
       // det höll fyra väntande fel på ett konto kontots alla fyra platser i upp
@@ -6745,8 +6751,9 @@ async function handleRequest(req, res) {
     if (route.opts?.parentOnly && activeChild(ctx)) {
       throw new HttpError(403, 'CHILD_MODE', 'Växla tillbaka till föräldraläget för att göra det här.');
     }
-    // Alla adminrutter kräver ADMIN_EMAIL, även om en enskild handler skulle
-    // glömma kontrollen. Handlerns requireAdmin returnerar sedan admin-kontot.
+    // Alla adminrutter kräver adminroll (role = 'admin' eller ADMIN_EMAIL), även
+    // om en enskild handler skulle glömma kontrollen. Handlerns requireAdmin
+    // returnerar sedan admin-kontot.
     if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
       if (!isAdminUser(ctx.user)) throw new HttpError(403, 'FORBIDDEN', 'Endast administratörer har åtkomst.');
     }
@@ -6904,6 +6911,15 @@ function cleanupExpiredSessions() {
 }
 cleanupExpiredSessions();
 backgroundTimers.push(setInterval(cleanupExpiredSessions, 6 * 3600_000).unref());
+
+// ADMIN_EMAIL: ge redan registrerade konton med samma adress rollen admin.
+// Premium följer sedan adminrollen automatiskt (se plans.mjs).
+try {
+  const syncedAdmins = syncAdminRoles();
+  if (syncedAdmins) console.log(`Admin: ${syncedAdmins} konto(n) fick rollen admin via ADMIN_EMAIL.`);
+} catch (caught) {
+  console.error('Adminroll:', asThrown(caught).message);
+}
 
 /**
  * M-02: när kravet på verifierad e-post slås på får befintliga konton inte

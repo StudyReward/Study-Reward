@@ -295,14 +295,16 @@ export async function startServer({
           const db = openDb();
           try {
             const row = db.prepare('SELECT id, email, display_name, role, created_at, email_verified_at FROM users WHERE email = ?')
-              .get(payload.email);
+              .get(String(payload.email).trim().toLowerCase());
             if (row && result.body && typeof result.body === 'object' && !result.body.user) {
+              const isAdminRow = row.role === 'admin'
+                || (Boolean(adminEmail) && row.email.trim().toLowerCase() === adminEmail);
               result.body.user = {
                 id: row.id,
                 email: row.email,
                 name: row.display_name,
-                role: row.email.trim().toLowerCase() === adminEmail ? 'admin' : 'student',
-                isAdmin: Boolean(adminEmail) && row.email.trim().toLowerCase() === adminEmail,
+                role: isAdminRow ? 'admin' : 'student',
+                isAdmin: isAdminRow,
                 createdAt: row.created_at,
                 emailVerified: Boolean(row.email_verified_at),
               };

@@ -403,9 +403,44 @@ export function isAdminEmail(email, env = process.env) {
   return String(email ?? '').trim().toLowerCase() === adminEmail;
 }
 
-/** True när kontots e-postadress är den konfigurerade administratören. */
+/**
+ * True för ett administratörskonto: databasrollen 'admin' eller en e-postadress
+ * som matchar ADMIN_EMAIL (utan hänsyn till skiftläge).
+ */
 export function isAdminUser(user, env = process.env) {
-  return Boolean(user?.email && isAdminEmail(user.email, env));
+  if (!user) return false;
+  if (String(user.role ?? '').trim().toLowerCase() === 'admin') return true;
+  return Boolean(user.email && isAdminEmail(user.email, env));
+}
+
+/**
+ * Sätter rollen 'admin' i databasen när kontots e-postadress matchar
+ * ADMIN_EMAIL men rollen inte redan är admin. Ett fel loggas och får aldrig
+ * kosta användaren förfrågan: e-postmatchningen ger ändå adminbehörighet.
+ */
+export function syncAdminRole(user, env = process.env) {
+  if (!user?.id || !user?.email) return user;
+  if (String(user.role ?? '').trim().toLowerCase() === 'admin') return user;
+  if (!isAdminEmail(user.email, env)) return user;
+  try {
+    const changed = db.prepare("UPDATE users SET role = 'admin' WHERE id = ? AND role <> 'admin'")
+      .run(user.id).changes;
+    if (changed) return { ...user, role: 'admin' };
+  } catch (error) {
+    console.error('Adminroll kunde inte sparas:', /** @type {{ message?: string }} */ (error)?.message || error);
+  }
+  return { ...user, role: 'admin' };
+}
+
+/**
+ * Startmigrering: ger befintliga konton med ADMIN_EMAIL-adressen rollen admin.
+ * Returnerar antalet uppdaterade rader. Tomt ADMIN_EMAIL ändrar ingenting.
+ */
+export function syncAdminRoles(env = process.env) {
+  const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  if (!adminEmail) return 0;
+  return db.prepare("UPDATE users SET role = 'admin' WHERE lower(trim(email)) = ? AND role <> 'admin'")
+    .run(adminEmail).changes;
 }
 
 export function isEmailVerified(userId) {

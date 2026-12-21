@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { db, newId, nowIso } from './db.mjs';
 import { withTransaction } from './learning.mjs';
 import { enqueueSubscriptionEvent } from './outbox.mjs';
+import { isAdminUser } from './auth.mjs';
 
 /**
  * Priserna är desamma som i produktbeskrivningen. Beloppen lagras i öre för att
@@ -91,9 +92,31 @@ export function subscriptionRow(userId) {
     ORDER BY expires_at DESC LIMIT 1`).get(userId, nowIso()) ?? null;
 }
 
+// Administratörer har Premium så länge kontot är administratör (rollen 'admin'
+// eller ADMIN_EMAIL). Det visas som en period med källa 'admin' och sparas inte
+// i subscriptions: behörigheten försvinner automatiskt när adminrollen tas bort.
+const ADMIN_PLAN = Object.freeze({
+  id: 'admin', months: 0, label: 'Administratör', totalOre: 0, totalKr: 0,
+  perMonthOre: 0, perMonthKr: 0, savingOre: 0, savingKr: 0, autoRenew: false,
+});
+
+function adminSubscriptionFor(userId) {
+  const account = db.prepare('SELECT email, role FROM users WHERE id = ?').get(userId);
+  if (!account || !isAdminUser(account)) return null;
+  return {
+    premium: true,
+    plan: ADMIN_PLAN,
+    source: 'admin',
+    startedAt: null,
+    expiresAt: null,
+    daysLeft: null,
+    autoRenew: false,
+  };
+}
+
 export function subscriptionFor(userId) {
   const row = subscriptionRow(userId);
-  if (!row) return { premium: false, plan: null, expiresAt: null, daysLeft: 0 };
+  if (!row) return adminSubscriptionFor(userId) ?? { premium: false, plan: null, expiresAt: null, daysLeft: 0 };
   const msLeft = new Date(String(row.expires_at)).getTime() - Date.now();
   return {
     premium: true,
@@ -106,7 +129,7 @@ export function subscriptionFor(userId) {
   };
 }
 
-export const isPremium = (userId) => Boolean(subscriptionRow(userId));
+export const isPremium = (userId) => Boolean(subscriptionRow(userId)) || Boolean(adminSubscriptionFor(userId));
 
 /**
  * Normaliserar ett Stripe-id som kan komma som sträng eller som ett expanderat
