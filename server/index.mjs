@@ -1794,7 +1794,7 @@ const handlers = {
       throw error;
     }
     // ADMIN_EMAIL: ett konto som registreras med adminadressen får rollen admin.
-    syncAdminRole(user);
+    user = syncAdminRole(user);
     saveProfile(user.id, selection);
     if (accountRole === 'parent') {
       db.prepare("UPDATE profiles SET account_type = 'parent' WHERE user_id = ?").run(user.id);
@@ -1886,7 +1886,7 @@ const handlers = {
       throw new HttpError(403, 'EMAIL_NOT_VERIFIED', 'Verifiera din e-postadress innan du loggar in. Kontrollera inkorgen och skräpposten.');
     }
     // ADMIN_EMAIL: kontot får rollen admin i databasen automatiskt.
-    syncAdminRole(user);
+    const account = syncAdminRole(user);
     // H3.7.12: rätt lösenord nollställer den kontoanknutna felräknaren, så
     // att en tidigare ägare av enheten inte lämnar kvar en fördröjning.
     resetLimit(failureKey);
@@ -1918,7 +1918,6 @@ const handlers = {
     }
     // En session som klienten hade före inloggningen ska inte kunna leva vidare.
     const prior = sessionTokenFromCookies(parseCookies(ctx.req.headers.cookie || ''));
-    if (prior) destroySession(prior);
     // Sessionen skapas i samma transaktion som en ny kontroll av hashen. Därmed
     // kan en samtidig återställning inte lämna kvar en session som skapades med
     // det gamla lösenordet efter att alla andra sessioner raderats.
@@ -1931,9 +1930,13 @@ const handlers = {
       session = createSessionIfPasswordUnchanged(user.id, fresh);
     }
     if (!session) throw new HttpError(401, 'BAD_LOGIN', 'Fel e-postadress eller lösenord.');
+    // Den gamla sessionen tas bort först när den nya finns. Misslyckas
+    // inloggningen i en samtidig lösenordsändring behåller klienten sin
+    // tidigare giltiga session i stället för att bli utloggad.
+    if (prior) destroySession(prior);
     return {
       body: {
-        user: publicUser(user),
+        user: publicUser(account),
         profile: getProfile(user.id),
         emailVerification: { required: emailVerificationRequired(), delivery: mailConfigured() ? 'email' : 'unconfigured' },
       },
@@ -4211,7 +4214,7 @@ const handlers = {
       'exam_attempts', 'progress', 'theory_progress', 'question_attempts', 'question_rewards'];
     // Hela raderingen är en transaktion: antingen försvinner profilen med alla
     // sina aktiviteter, eller så ändras ingenting.
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
       // Sessioner som sitter i barnläget avslutas i stället för att släppas
       // tillbaka till föräldern. Den gamla token blir ogiltig direkt, så en

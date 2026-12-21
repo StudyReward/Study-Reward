@@ -18,7 +18,9 @@ if (!wantsFree && !plan) {
   console.error(`Okänd period "${planId}". Använd ${PLANS.map((item) => item.id).join(', ')}, free.`);
   process.exit(1);
 }
-const user = db.prepare('SELECT id, email FROM users WHERE email = ?').get(email);
+const user = db.prepare(`SELECT id, email FROM users
+  WHERE lower(trim(email)) = ?
+  ORDER BY CASE WHEN email = ? THEN 0 ELSE 1 END, created_at ASC, rowid ASC LIMIT 1`).get(email, email);
 if (!user) {
   console.error(`Hittade inget konto med ${email}. Registrera kontot i appen först.`);
   process.exit(1);

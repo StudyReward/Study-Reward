@@ -1305,6 +1305,19 @@ rebuildPaymentDisputesForUserForeignKey();
 const userAuthColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!userAuthColumns.includes('email_verified_at')) db.exec('ALTER TABLE users ADD COLUMN email_verified_at TEXT');
 
+// E-postadresser jämförs utan skiftläge och blanksteg i koden. Ett unikt index
+// på den normaliserade formen hindrar två konton som bara skiljer sig i
+// skiftläge. Finns redan sådana dubbletter lämnas databasen orörd och en
+// varning skrivs, så att starten inte stoppas av äldre data.
+const duplicateNormalizedEmails = Number(db.prepare(`SELECT COUNT(*) AS n FROM (
+  SELECT 1 FROM users GROUP BY lower(trim(email)) HAVING COUNT(*) > 1
+)`).get()?.n ?? 0);
+if (duplicateNormalizedEmails === 0) {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_normalized ON users(lower(trim(email)))');
+} else {
+  console.warn(`users: ${duplicateNormalizedEmails} e-postadress(er) skiljer sig bara i skiftläge eller blanksteg – unikt normaliserat index skapades inte.`);
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS auth_tokens (
   id TEXT PRIMARY KEY,
@@ -1426,6 +1439,15 @@ if (sessionsMigrated) {
     console.error('Kunde inte städa efter sessionsmigreringen:', /** @type {{ message?: string }} */ (error)?.message);
   }
 }
+
+// Sessionsfrågorna söker på konto (taket per konto) och på utgångstid
+// (städningen). Utan index blir båda fulla tabellsökningar när tabellen växer.
+// Indexen skapas efter en eventuell migrering, så att en ombyggd tabell också
+// får dem.
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_login_sessions_user ON sessions(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_login_sessions_expiry ON sessions(expires_at);
+`);
 
 // ---------------------------------------------------------------- schema-vakt
 // Elevdata kräver att varje tabell har rätt learner-kolumner och att

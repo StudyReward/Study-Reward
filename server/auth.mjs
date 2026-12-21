@@ -359,6 +359,11 @@ export class EmailTakenError extends Error {
   }
 }
 
+/** Normaliserar en e-postadress för lagring och jämförelse. */
+export function normalizeEmail(email) {
+  return String(email ?? '').trim().toLowerCase();
+}
+
 /**
  * Skapar ett konto. Hashen beräknas asynkront innan något skrivs; först när den
  * finns sparas användare och profil i samma transaktion. En dubblett eller ett
@@ -366,7 +371,7 @@ export class EmailTakenError extends Error {
  * En samtidig registrering av samma adress fångas av UNIQUE-villkoret.
  */
 export async function createUser(email, password, displayName) {
-  const normalized = String(email).trim().toLowerCase();
+  const normalized = normalizeEmail(email);
   const hash = await hashPasswordAsync(password);
   const id = randomUUID();
   const ts = nowIso();
@@ -379,7 +384,9 @@ export async function createUser(email, password, displayName) {
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
-    if (String(/** @type {{ message?: string }} */ (error)?.message || '').includes('UNIQUE constraint failed: users.email')) {
+    const message = String(/** @type {{ message?: string }} */ (error)?.message || '');
+    if (message.includes('UNIQUE constraint failed: users.email')
+      || message.includes('idx_users_email_normalized')) {
       throw new EmailTakenError();
     }
     throw error;
@@ -388,7 +395,15 @@ export async function createUser(email, password, displayName) {
 }
 
 export function getUserByEmail(email) {
-  return db.prepare('SELECT * FROM users WHERE email = ?').get(String(email).trim().toLowerCase()) ?? null;
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+  // Nya konton lagras normaliserade. Äldre eller manuellt skapade rader kan
+  // ha versaler eller blanksteg; de ska ändå kunna logga in, återställa
+  // lösenordet och hindra en dubblettregistrering med samma adress.
+  const exact = db.prepare('SELECT * FROM users WHERE email = ?').get(normalized);
+  if (exact) return exact;
+  return db.prepare(`SELECT * FROM users WHERE lower(trim(email)) = ?
+    ORDER BY created_at ASC, rowid ASC LIMIT 1`).get(normalized) ?? null;
 }
 
 export function getUserById(id) {
@@ -398,9 +413,9 @@ export function getUserById(id) {
 
 /** True när e-postadressen matchar ADMIN_EMAIL, utan hänsyn till skiftläge. */
 export function isAdminEmail(email, env = process.env) {
-  const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
   if (!adminEmail) return false;
-  return String(email ?? '').trim().toLowerCase() === adminEmail;
+  return normalizeEmail(email) === adminEmail;
 }
 
 /**
@@ -423,9 +438,11 @@ export function syncAdminRole(user, env = process.env) {
   if (String(user.role ?? '').trim().toLowerCase() === 'admin') return user;
   if (!isAdminEmail(user.email, env)) return user;
   try {
-    const changed = db.prepare("UPDATE users SET role = 'admin' WHERE id = ? AND role <> 'admin'")
-      .run(user.id).changes;
-    if (changed) return { ...user, role: 'admin' };
+    // COALESCE: en äldre rad med role = NULL matchade inte `role <> 'admin'`
+    // och fick därför aldrig rollen sparad. Jämförelsen tål även versaler och
+    // blanksteg så att raden normaliseras en gång.
+    db.prepare(`UPDATE users SET role = 'admin'
+      WHERE id = ? AND lower(trim(COALESCE(role, ''))) <> 'admin'`).run(user.id);
   } catch (error) {
     console.error('Adminroll kunde inte sparas:', /** @type {{ message?: string }} */ (error)?.message || error);
   }
@@ -437,9 +454,10 @@ export function syncAdminRole(user, env = process.env) {
  * Returnerar antalet uppdaterade rader. Tomt ADMIN_EMAIL ändrar ingenting.
  */
 export function syncAdminRoles(env = process.env) {
-  const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
   if (!adminEmail) return 0;
-  return db.prepare("UPDATE users SET role = 'admin' WHERE lower(trim(email)) = ? AND role <> 'admin'")
+  return db.prepare(`UPDATE users SET role = 'admin'
+    WHERE lower(trim(email)) = ? AND lower(trim(COALESCE(role, ''))) <> 'admin'`)
     .run(adminEmail).changes;
 }
 
@@ -588,7 +606,13 @@ function sessionFromToken(token) {
   }
   touchSession(hash, session, nowMs, createdMs);
   const user = getUserById(session.user_id);
-  return user ? { user, token } : null;
+  if (!user) {
+    // En session utan konto är alltid ogiltig. Städa bort den så att en
+    // gammal rad inte blir liggande kvar (t.ex. efter en manuell radering).
+    try { db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash); } catch { /* redan borta */ }
+    return null;
+  }
+  return { user, token };
 }
 
 export function userFromRequest(req) {
@@ -684,9 +708,12 @@ export function requestIsHttps(req) {
   return false;
 }
 
-/** Tar bort alla sessioner som redan gått ut. */
-export function deleteExpiredSessions() {
-  return db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso()).changes;
+/** Tar bort alla sessioner som redan gått ut, inklusive det absoluta 30-dagarstaket. */
+export function deleteExpiredSessions(nowMs = Date.now()) {
+  const nowText = new Date(nowMs).toISOString();
+  const absoluteCutoff = new Date(nowMs - SESSION_ABSOLUTE_MS).toISOString();
+  return db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR created_at <= ?')
+    .run(nowText, absoluteCutoff).changes;
 }
 
 /**
@@ -696,19 +723,28 @@ export function deleteExpiredSessions() {
  * @param {{ activeChildId?: string|null }} [options]
  */
 export function rotateSession(token, userId, { activeChildId = null } = {}) {
-  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
-  const session = createSession(userId);
-  if (activeChildId) {
-    db.prepare('UPDATE sessions SET active_child_id = ? WHERE token_hash = ?').run(activeChildId, hashSessionToken(session.token));
+  // Bytet sker i en transaktion: om den nya sessionen inte kan skapas behåller
+  // användaren sin gamla giltiga session i stället för att bli utloggad.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+    const session = createSession(userId);
+    if (activeChildId) {
+      db.prepare('UPDATE sessions SET active_child_id = ? WHERE token_hash = ?').run(activeChildId, hashSessionToken(session.token));
+    }
+    db.exec('COMMIT');
+    return session;
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* transaktionen är redan avbruten */ }
+    throw error;
   }
-  return session;
 }
 
 export function deleteAccount(userId) {
   // question_rewards saknar foreign key till users (nyckeln är learner), så
   // raderna måste tas bort explicit. Annars blir de kvar som orphan-data efter
   // en kontoradering. Andra användares belöningar rörs inte.
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare("DELETE FROM question_rewards WHERE learner_kind = 'user' AND learner_id = ?").run(userId);
     db.prepare(`DELETE FROM question_rewards
