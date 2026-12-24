@@ -411,11 +411,25 @@ export function getUserById(id) {
   return row ?? null;
 }
 
-/** True när e-postadressen matchar ADMIN_EMAIL, utan hänsyn till skiftläge. */
+/**
+ * Inbyggt ägarkonto som alltid har adminbehörighet. ADMIN_EMAIL kan användas
+ * för att ge ytterligare ett konto samma behörighet.
+ */
+export const OWNER_ADMIN_EMAILS = Object.freeze(['nareaybar@gmail.com']);
+
+/** Alla e-postadresser som automatiskt ska ha adminroll, normaliserade. */
+export function adminEmails(env = process.env) {
+  const configured = normalizeEmail(env.ADMIN_EMAIL);
+  const emails = [...OWNER_ADMIN_EMAILS];
+  if (configured && !emails.includes(configured)) emails.push(configured);
+  return emails;
+}
+
+/** True när e-postadressen är ägarkontot eller matchar ADMIN_EMAIL, utan hänsyn till skiftläge. */
 export function isAdminEmail(email, env = process.env) {
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (!adminEmail) return false;
-  return normalizeEmail(email) === adminEmail;
+  const normalized = normalizeEmail(email);
+  if (!normalized) return false;
+  return adminEmails(env).includes(normalized);
 }
 
 /**
@@ -450,15 +464,16 @@ export function syncAdminRole(user, env = process.env) {
 }
 
 /**
- * Startmigrering: ger befintliga konton med ADMIN_EMAIL-adressen rollen admin.
- * Returnerar antalet uppdaterade rader. Tomt ADMIN_EMAIL ändrar ingenting.
+ * Startmigrering: ger befintliga konton med ägar- eller ADMIN_EMAIL-adressen
+ * rollen admin. Returnerar antalet uppdaterade rader.
  */
 export function syncAdminRoles(env = process.env) {
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (!adminEmail) return 0;
+  const emails = adminEmails(env);
+  if (!emails.length) return 0;
+  const placeholders = emails.map(() => '?').join(', ');
   return db.prepare(`UPDATE users SET role = 'admin'
-    WHERE lower(trim(email)) = ? AND lower(trim(COALESCE(role, ''))) <> 'admin'`)
-    .run(adminEmail).changes;
+    WHERE lower(trim(email)) IN (${placeholders}) AND lower(trim(COALESCE(role, ''))) <> 'admin'`)
+    .run(...emails).changes;
 }
 
 export function isEmailVerified(userId) {

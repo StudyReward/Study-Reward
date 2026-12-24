@@ -252,8 +252,9 @@ Kontrollera att inga hemligheter finns i `git log` eller i loggarna:
    (raderar alla sessioner) eller genom manuell radering enligt runbook 2.
 2. Dra in adminrättigheter: sätt `role = 'student'` i databasen för kontot
    och ändra eller ta bort `ADMIN_EMAIL` i serverns miljö. Starta om servern.
-   Adminåtkomst och admin-Premium kräver rollen `admin` eller matchande
-   `ADMIN_EMAIL`; en auto-tilldelad roll ligger kvar tills den tas bort.
+   Adminåtkomst och admin-Premium kräver rollen `admin`, ägarkontot eller
+   matchande `ADMIN_EMAIL`; en auto-tilldelad roll ligger kvar tills den tas
+   bort.
 3. Om en hemlighet kan ha läckt: runbook 3.
 
 **Utrotning**
