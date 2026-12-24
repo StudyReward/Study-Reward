@@ -6,6 +6,7 @@ import { gymPrograms, programTypes, getProgram } from './programs.mjs';
 import { gymSubjects, getGymSubject, getGymLevel } from './subjects.mjs';
 import { createConceptIndex, explainConcepts } from './concepts.mjs';
 import { getFigure } from '../theory/figures.mjs';
+import { standardizeGymLesson } from '../teaching/standard.mjs';
 import { biologi1 } from './biologi-1.mjs';
 import { kemi1 } from './kemi-1.mjs';
 import { fysik1b } from './fysik-1b.mjs';
@@ -398,19 +399,45 @@ export function buildGymLesson(subjectId, levelId, slug) {
   const level = getGymLevel(subjectId, levelId);
   if (!chapter || !subject || !level) return null;
   const concepts = chapter.concepts ?? [];
-  return {
+  const resolveFigure = (value) => {
+    if (!value) return null;
+    if (typeof value === 'string') return getFigure(value);
+    return value.svg ? value : null;
+  };
+  // Nya genomgångar (standard gy25-v2) placerar granskade figurer inne i
+  // den fördjupade förklaringen, direkt efter stycket de hör till.
+  const parts = (chapter.parts ?? []).map((part) => ({
+    ...part,
+    figure: resolveFigure(part.figure),
+    figures: (part.figures ?? []).map((entry) => ({
+      id: entry.id ?? '',
+      afterParagraph: Number.isInteger(entry.afterParagraph) ? entry.afterParagraph : null,
+      figure: resolveFigure(entry.id ?? entry.figure),
+    })),
+  }));
+  const lesson = {
     source: `Gy25 · ${subject.name} · ${level.label}`,
     subject: { id: subject.id, name: subject.name, icon: subject.icon },
     level: { id: level.id, name: level.label, points: level.points },
     slug,
     title: chapter.title,
     summary: chapter.summary,
+    standard: chapter.standard ?? null,
     concepts,
-    conceptExplanations: explainConcepts(concepts, gymConceptIndex(), { chapter, subjectId }),
+    // Nya genomgångar har handskrivna begreppsförklaringar i keyConcepts. De
+    // används först; äldre kapitel faller tillbaka på den automatiska analysen.
+    conceptExplanations: (() => {
+      const explained = explainConcepts(concepts, gymConceptIndex(), { chapter, subjectId });
+      const keyed = chapter.keyConcepts ?? [];
+      return concepts.map((term, index) =>
+        keyed.find((entry) => entry.term === term)?.meaning ?? explained[index] ?? '');
+    })(),
     // Endast granskade figurer som kapitlet själv pekar ut.
     figures: (chapter.figures ?? []).map((id) => getFigure(id)).filter(Boolean),
     intro: chapter.intro ?? [],
-    parts: chapter.parts ?? [],
+    coreIdea: chapter.coreIdea ?? [],
+    keyConcepts: chapter.keyConcepts ?? [],
+    parts,
     model: chapter.model ?? null,
     process: chapter.process ?? null,
     example: chapter.example ?? null,
@@ -423,6 +450,9 @@ export function buildGymLesson(subjectId, levelId, slug) {
     inquiry: chapter.inquiry ?? '',
     assessment: chapter.assessment ?? '',
   };
+  // Alla kapitel får den sexdelade standarden. Handskrivna kapitel som redan
+  // följer gy25-v2 behålls oförändrade; övriga får nivåanpassad fördjupning.
+  return standardizeGymLesson(lesson, { subjectId, levelId });
 }
 
 /** Kontroll att ett kapitel finns i ämnet och på nivån. */

@@ -686,6 +686,27 @@ textarea{resize:vertical;min-height:90px}
 .gym-myth { border-left:3px solid var(--rose, #d86a8a); padding:2px 0 2px 12px; margin:12px 0; }
 .gym-myth p { margin:4px 0; }
 .gym-note { border-left:3px solid var(--rose, #d86a8a); }
+/* Gy25-standard: fördjupad genomgång med begreppskort, tabeller och exempel */
+.gym-standard-section h4 { margin:16px 0 6px; }
+.gym-part { margin-top:18px; }
+.gym-part:first-of-type { margin-top:0; }
+.gym-concepts { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px; margin-top:10px; }
+.gym-concept { border:1px solid var(--line, #f0dfe6); border-radius:12px; padding:12px 14px; background:#fff; }
+.gym-concept p { margin:4px 0 0; font-size:.92rem; line-height:1.55; }
+.gym-concept-impact { padding-top:6px; border-top:1px dashed var(--line, #f0dfe6); color:#5c4a6e; }
+.gym-table { margin-top:14px; }
+.gym-table-title { margin:0 0 6px; }
+.gym-table .table { min-width:560px; }
+.gym-model { margin-top:20px; padding-top:14px; border-top:1px solid var(--line, #f0dfe6); }
+.gym-checklist { margin-top:12px; padding:10px 14px; border:1px solid var(--line, #f0dfe6); border-radius:12px; background:#fffafc; }
+.gym-checklist p { margin:0 0 4px; }
+.gym-checklist .lesson-bullets { list-style:none; padding-left:0; margin:0; }
+.gym-checklist .lesson-bullets li::before { content:'☐ '; color:var(--rose, #d86a8a); font-weight:700; }
+.gym-example { margin-top:14px; padding:14px 16px; border:1px solid var(--line, #f0dfe6); border-radius:12px; background:#fffdfd; }
+.gym-example:first-of-type { margin-top:0; }
+.gym-example h4 { margin:0 0 8px; }
+.gym-example-prompt { padding:8px 10px; border-radius:8px; background:#f4f8fb; }
+.gym-example-answer { margin-top:10px; padding:8px 10px; border-left:3px solid var(--rose, #d86a8a); background:#fff7fa; }
 
 /* Gymnasiet: mina ämnen, ämnesval och favoriter */
 .gym-pick-list { display:grid; gap:8px; }

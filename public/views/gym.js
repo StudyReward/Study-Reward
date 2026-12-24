@@ -342,11 +342,152 @@ function renderFigure(figure) {
     </figure>`;
 }
 
+function renderTable(table) {
+  if (!table?.head?.length || !table?.rows?.length) return '';
+  const head = table.head.map((cell) => `<th>${esc(cell)}</th>`).join('');
+  const rows = table.rows
+    .map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`)
+    .join('');
+  return `<div class="theory-table gym-table">
+    ${table.title ? `<p class="gym-table-title"><b>${esc(table.title)}</b></p>` : ''}
+    <table class="table">
+      <thead><tr>${head}</tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    ${table.note ? `<p class="muted small">${esc(table.note)}</p>` : ''}
+  </div>`;
+}
+
+function renderPart(part) {
+  const figures = part.figures ?? [];
+  const paragraphs = part.paragraphs ?? [];
+  let html = `<div class="gym-part"><h4>${esc(part.heading)}</h4>`;
+  paragraphs.forEach((paragraph, index) => {
+    html += `<p>${esc(paragraph)}</p>`;
+    for (const entry of figures) {
+      if (entry.afterParagraph === index && entry.figure) html += renderFigure(entry.figure);
+    }
+  });
+  for (const entry of figures) {
+    if (entry.afterParagraph == null && entry.figure) html += renderFigure(entry.figure);
+  }
+  if (part.figure) html += renderFigure(part.figure);
+  if ((part.bullets ?? []).length) {
+    html += `<ul class="lesson-bullets">${part.bullets.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
+  }
+  html += renderTable(part.table);
+  return `${html}</div>`;
+}
+
+function renderKeyConcepts(items) {
+  if (!items?.length) return '';
+  return `<div class="gym-concepts">
+    ${items.map((item) => `<div class="gym-concept">
+      <b>${esc(item.term)}</b>
+      <p>${esc(item.meaning)}</p>
+      ${item.impact ? `<p class="gym-concept-impact"><b>Så påverkar det svaret:</b> ${esc(item.impact)}</p>` : ''}
+    </div>`).join('')}
+  </div>`;
+}
+
+// Stegen numreras av <ol> i vyn. Etiketter i innehållet inleds ofta med "1."
+// för läsbarhet i källkoden; ta bort den siffran så att den inte visas dubbelt.
+const stripStepNumber = (label) => String(label ?? '').replace(/^\s*\d+\.\s*/, '');
+
+function renderExampleBlock(example) {
+  if (!example?.steps?.length) return '';
+  return `<div class="gym-example">
+    <h4>${esc(example.title || 'Genomräknat exempel')}</h4>
+    ${example.prompt ? `<p class="gym-example-prompt"><b>Uppgift:</b> ${esc(example.prompt)}</p>` : ''}
+    <ol class="lesson-bullets">${example.steps.map((step) => `<li><b>${esc(stripStepNumber(step.label))}</b> – ${esc(step.text)}</li>`).join('')}</ol>
+    ${example.answer ? `<p class="gym-example-answer"><b>Svar:</b> ${esc(example.answer)}</p>` : ''}
+    ${example.interpretation ? `<p class="muted small"><b>Tolkning:</b> ${esc(example.interpretation)}</p>` : ''}
+  </div>`;
+}
+
+function standardChapterPage(lesson, { programCode, subjectId, chapterSlug, query, back }) {
+  const level = query.get('level') || '';
+  const examples = [lesson.example, ...(lesson.examples ?? [])].filter((example) => example?.steps?.length);
+  const quizHref = `#/gymnasiequiz?subject=${encodeURIComponent(subjectId)}&level=${encodeURIComponent(level)}&chapter=${encodeURIComponent(chapterSlug)}&program=${encodeURIComponent(programCode)}&inriktning=${encodeURIComponent(query.get('inriktning') || '')}&year=${encodeURIComponent(query.get('year') || '')}`;
+  return `
+    <div class="page">
+      <p class="eyebrow"><a href="#/gymnasiet">Gymnasiet</a> / <a href="${back}">${esc(lesson.subject.name)} ${esc(lesson.level.name)}</a> / Kapitel</p>
+      <header class="page-head">
+        <div>
+          <h1>${esc(lesson.title)}</h1>
+          <p class="muted">${esc(lesson.source)} · ${lesson.level.points} p ${lesson.depth ? `· <span class="badge ${lesson.depth.tier === 'avancerad' ? 'gold' : lesson.depth.tier === 'fordjupad' ? 'green' : 'gray'}">${esc(lesson.depth.tierLabel)}</span>` : ''}</p>
+        </div>
+        <div class="row" style="gap:8px">
+          <a class="btn btn-ghost" href="${back}">Alla kapitel</a>
+        </div>
+      </header>
+
+      <section class="card lesson-section gym-standard-section">
+        <h3>1. Kärnidé och mål</h3>
+        ${(lesson.coreIdea ?? []).map((paragraph) => `<p>${esc(paragraph)}</p>`).join('')}
+        ${lesson.depth?.note ? `<p class="muted small gym-depth-note"><b>Nivå:</b> ${esc(lesson.depth.note)}</p>` : ''}
+      </section>
+
+      <section class="card lesson-section gym-standard-section">
+        <h3>2. Nyckelbegrepp med betydelse</h3>
+        <p class="muted small">Varje begrepp förklaras med vad det betyder och hur det påverkar svaret i en uppgift.</p>
+        ${renderKeyConcepts(lesson.keyConcepts)}
+      </section>
+
+      <section class="card lesson-section gym-standard-section">
+        <h3>3. Fördjupad förklaring</h3>
+        ${(lesson.parts ?? []).map(renderPart).join('')}
+        ${renderTable(lesson.conceptTable)}
+        ${lesson.model ? `<div class="gym-model">
+          <h4>${esc(lesson.model.title)}</h4>
+          <p class="gym-formula">${esc(lesson.model.formula)}</p>
+          <ul class="lesson-bullets">${(lesson.model.symbols ?? []).map((item) => `<li><b>${esc(item.symbol)}</b> – ${esc(item.meaning)}</li>`).join('')}</ul>
+          <p class="muted small">${esc(lesson.model.note)}</p>
+        </div>` : ''}
+      </section>
+
+      ${lesson.process ? `<section class="card lesson-section gym-standard-section">
+        <h3>4. Arbetsgång / checklista</h3>
+        <h4>${esc(lesson.process.title)}</h4>
+        <ol class="lesson-bullets">${(lesson.process.steps ?? []).map((step) => `<li><b>${esc(stripStepNumber(step.label))}</b> – ${esc(step.text)}</li>`).join('')}</ol>
+        ${(lesson.process.checklist ?? []).length ? `<div class="gym-checklist">
+          <p><b>Checklista innan du lämnar svaret:</b></p>
+          <ul class="lesson-bullets">${lesson.process.checklist.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>
+        </div>` : ''}
+        ${lesson.process.note ? `<p class="muted small"><b>Kom ihåg:</b> ${esc(lesson.process.note)}</p>` : ''}
+      </section>` : ''}
+
+      ${examples.length ? `<section class="card lesson-section gym-standard-section">
+        <h3>5. Genomräknat exempel</h3>
+        ${examples.map(renderExampleBlock).join('')}
+      </section>` : ''}
+
+      ${(lesson.misconceptions ?? []).length ? `<section class="card lesson-section gym-standard-section">
+        <h3>6. Vanliga missuppfattningar (Fel vs. Rätt)</h3>
+        ${lesson.misconceptions.map((item) => `<div class="gym-myth"><p><b>Fel:</b> ${esc(item.myth)}</p><p class="muted"><b>Rätt:</b> ${esc(item.correction)}</p></div>`).join('')}
+      </section>` : ''}
+
+      <section class="card lesson-section gym-standard-section">
+        <h3>Träna inför provet</h3>
+        <p>${esc(lesson.summary)}</p>
+        <p class="muted small">${esc(lesson.assessment)}</p>
+        ${lesson.inquiry ? `<p><b>Undersök:</b> ${esc(lesson.inquiry)}</p>` : ''}
+        ${(lesson.exam ?? []).length ? `<h4>Provpunkter</h4>
+        <ul class="lesson-bullets">${lesson.exam.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+        <a class="btn btn-primary" href="${quizHref}" style="margin-top:10px">Träna med quiz (30 frågor)</a>
+      </section>
+    </div>`;
+}
+
 async function chapterPage(ctx, programCode, subjectId, chapterSlug, query) {
   const params = new URLSearchParams({ subject: subjectId, level: query.get('level') || '', chapter: chapterSlug });
   const { lesson } = await ctx.api.get(`/api/gym/chapter?${params}`);
   const back = `#/gymnasiet/${esc(programCode)}/${esc(subjectId)}?level=${encodeURIComponent(query.get('level') || '')}&inriktning=${encodeURIComponent(query.get('inriktning') || '')}&year=${encodeURIComponent(query.get('year') || '')}`;
   const el = document.createElement('div');
+  if (lesson.standard === 'gy25-v2') {
+    el.innerHTML = standardChapterPage(lesson, { programCode, subjectId, chapterSlug, query, back });
+    return el;
+  }
   el.innerHTML = `
     <div class="page">
       <p class="eyebrow"><a href="#/gymnasiet">Gymnasiet</a> / <a href="${back}">${esc(lesson.subject.name)} ${esc(lesson.level.name)}</a> / Kapitel</p>

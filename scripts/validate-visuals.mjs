@@ -19,7 +19,7 @@ import { bandSubjectsFor } from '../content/band-subjects.mjs';
 import { buildLesson } from '../content/lessons.mjs';
 import { CHAPTERS } from '../content/theory/index.mjs';
 import { FIGURES, getFigure } from '../content/theory/figures.mjs';
-import { gymSubjects, getGymChapters, buildGymLesson } from '../content/gymnasium/index.mjs';
+import { gymSubjects, getGymChapters, getGymChapter, buildGymLesson } from '../content/gymnasium/index.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const errors = [];
@@ -111,10 +111,28 @@ for (const [subjectId, subject] of Object.entries(gymSubjects)) {
       const lesson = buildGymLesson(subjectId, level.id, chapter.slug ?? chapter.id);
       gymLessons += 1;
       if (!lesson) continue;
-      for (const figure of lesson.figures ?? []) {
-        check(Boolean(figure.id), `Gymnasiet ${subjectId}/${level.id}/${chapter.slug} visar en bild som inte är en granskad figur.`);
+      // Gy25-standard: figurer kan ligga både i kapitlet och inne i en
+      // fördjupad del (part.figures). Alla måste vara granskade figurer.
+      const rawChapter = getGymChapter(subjectId, level.id, chapter.slug ?? chapter.id);
+      for (const part of rawChapter?.parts ?? []) {
+        const ids = [
+          ...(part.figure ? [part.figure] : []),
+          ...(part.figures ?? []).map((entry) => entry?.id ?? entry).filter(Boolean),
+        ];
+        for (const id of ids) {
+          check(Boolean(getFigure(id)), `Gymnasiet ${subjectId}/${level.id}/${chapter.slug} pekar på figuren "${id}" som inte finns.`);
+        }
       }
-      if ((lesson.figures ?? []).length) gymWithFigure += 1;
+      const inlineFigures = (lesson.parts ?? []).flatMap((part) => [
+        ...(part.figure ? [part.figure] : []),
+        ...(part.figures ?? []).map((entry) => entry.figure).filter(Boolean),
+      ]);
+      const figures = [...(lesson.figures ?? []), ...inlineFigures];
+      for (const figure of figures) {
+        check(Boolean(figure.id), `Gymnasiet ${subjectId}/${level.id}/${chapter.slug} visar en bild som inte är en granskad figur.`);
+        check(Boolean(figure.caption) && Boolean(figure.svg), `Gymnasiet ${subjectId}/${level.id}/${chapter.slug} visar en figur utan bildtext eller SVG.`);
+      }
+      if (figures.length) gymWithFigure += 1;
     }
   }
 }

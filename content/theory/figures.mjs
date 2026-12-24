@@ -3770,6 +3770,308 @@ const procentFaktorBar = {
   ],
 };
 
+function svgBox(width, height, label, inner) {
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${label}" ${FONT} xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block">${inner}</svg>`;
+}
+
+const funktionellaGrupperPolaritet = {
+  title: 'Funktionella grupper och polaritet',
+  svg: svgBox(
+    420,
+    260,
+    'Sex funktionella grupper med formel, polaritet och typisk reaktion',
+    `<rect x="4" y="4" width="412" height="252" rx="12" fill="#fbf8ff" stroke="#e2d5f0"/>
+     <text x="210" y="23" text-anchor="middle" font-size="10" fill="#4b3b6b">Var elektronerna sitter avgör var reaktionen sker</text>
+     <rect x="14" y="34" width="190" height="56" rx="8" fill="#eaf7ea" stroke="#7fb069"/>
+     <text x="24" y="49" font-size="9.5" fill="#23543c">–OH  hydroxylgrupp</text>
+     <text x="24" y="63" font-size="8.5" fill="#2c5e45">etanol: CH₃–CH₂–OH</text>
+     <text x="24" y="75" font-size="8" fill="#2c5e45">δ− på syret ger vätebindningar</text>
+     <text x="24" y="86" font-size="8" fill="#2c5e45">reagerar: oxidation, substitution</text>
+     <rect x="216" y="34" width="190" height="56" rx="8" fill="#eaf3fb" stroke="#5b8fd6"/>
+     <text x="226" y="49" font-size="9.5" fill="#274f7c">–COOH  karboxylgrupp</text>
+     <text x="226" y="63" font-size="8.5" fill="#2f5684">ättiksyra: CH₃–COOH</text>
+     <text x="226" y="75" font-size="8" fill="#2f5684">sur: avger H⁺ till baser</text>
+     <text x="226" y="86" font-size="8" fill="#2f5684">reagerar: kondensation, syra-bas</text>
+     <rect x="14" y="98" width="190" height="56" rx="8" fill="#fff4e5" stroke="#c9a227"/>
+     <text x="24" y="113" font-size="9.5" fill="#76590d">C=O  karbonylgrupp</text>
+     <text x="24" y="127" font-size="8.5" fill="#7a5f16">aceton: (CH₃)₂C=O</text>
+     <text x="24" y="139" font-size="8" fill="#7a5f16">δ+ på kolet blir attackpunkt</text>
+     <text x="24" y="150" font-size="8" fill="#7a5f16">reagerar: nukleofil addition</text>
+     <rect x="216" y="98" width="190" height="56" rx="8" fill="#fdeeee" stroke="#c96a6a"/>
+     <text x="226" y="113" font-size="9.5" fill="#7d3030">C–X  halogenalkan</text>
+     <text x="226" y="127" font-size="8.5" fill="#823838">brometan: CH₃–CH₂–Br</text>
+     <text x="226" y="139" font-size="8" fill="#823838">δ+ kol, X⁻ är en bra lämnare</text>
+     <text x="226" y="150" font-size="8" fill="#823838">reagerar: SN1, SN2 och E2</text>
+     <rect x="14" y="162" width="190" height="56" rx="8" fill="#f3ecff" stroke="#8a63b8"/>
+     <text x="24" y="177" font-size="9.5" fill="#533577">C=C  alken</text>
+     <text x="24" y="191" font-size="8.5" fill="#593b7d">propen: CH₂=CH–CH₃</text>
+     <text x="24" y="203" font-size="8" fill="#593b7d">elektronrik π-bindning</text>
+     <text x="24" y="214" font-size="8" fill="#593b7d">reagerar: elektrofil addition</text>
+     <rect x="216" y="162" width="190" height="56" rx="8" fill="#eaf6f6" stroke="#3f8f8e"/>
+     <text x="226" y="177" font-size="9.5" fill="#225b5a">–NH₂  aminogrupp</text>
+     <text x="226" y="191" font-size="8.5" fill="#286261">etylamin: CH₃–CH₂–NH₂</text>
+     <text x="226" y="203" font-size="8" fill="#286261">basisk: tar upp en proton</text>
+     <text x="226" y="214" font-size="8" fill="#286261">reagerar: syra-bas, amidbildning</text>
+     <text x="210" y="238" text-anchor="middle" font-size="8.5" fill="#5c4a6e">Elektronfattigt kol attackeras av nukleofiler; C=C attackeras av elektrofiler.</text>`
+  ),
+  caption:
+    'Funktionella grupper skapar partiella laddningar och elektronrikedom på bestämda ställen i molekylen. Gruppen som ger ett δ+ kol eller en C=C-bindning avgör var en nukleofil respektive elektrofil kan attackera.',
+  readout:
+    'Peka ut vilket kol som är elektrofilt i halogenalkanen och karbonylen, och förklara varför en alken i stället attackeras av en elektrofil.',
+  parts: [
+    { label: 'hydroxylgrupp', text: '–OH är polär och ger vätebindningar; syret bär en partiell negativ laddning.' },
+    { label: 'karboxylgrupp', text: '–COOH kan avge H⁺ och ingår i esterbildning med alkoholer.' },
+    { label: 'karbonylgrupp', text: 'C=O är starkt polar; kolet är δ+ och tar emot nukleofiler.' },
+    { label: 'halogenalkan', text: 'C–X har ett δ+ kol som kan angripas när X⁻ lämnar.' },
+  ],
+};
+
+const cisTransIsomeri = {
+  title: 'Cis-trans-isomeri vid en dubbelbindning',
+  svg: svgBox(
+    420,
+    230,
+    'Två but-2-en-molekyler sida vid sida med metylgrupperna på samma respektive motsatt sida av dubbelbindningen',
+    `<rect x="4" y="4" width="412" height="222" rx="12" fill="#f7fbfd" stroke="#cfe0ea"/>
+     <text x="210" y="22" text-anchor="middle" font-size="10" fill="#2f5a75">Samma grupper kan hamna på samma eller motsatt sida</text>
+     <rect x="12" y="34" width="190" height="132" rx="8" fill="#ecf7ef" stroke="#7fb069"/>
+     <text x="107" y="52" text-anchor="middle" font-size="10" fill="#23543c">cis-but-2-en</text>
+     <line x1="91" y1="102" x2="123" y2="102" stroke="#23543c" stroke-width="2.5"/>
+     <line x1="91" y1="109" x2="123" y2="109" stroke="#23543c" stroke-width="2.5"/>
+     <line x1="95" y1="99" x2="79" y2="82" stroke="#23543c" stroke-width="2"/>
+     <line x1="119" y1="99" x2="135" y2="82" stroke="#23543c" stroke-width="2"/>
+     <line x1="95" y1="112" x2="79" y2="132" stroke="#23543c" stroke-width="2"/>
+     <line x1="119" y1="112" x2="135" y2="132" stroke="#23543c" stroke-width="2"/>
+     <text x="76" y="77" text-anchor="middle" font-size="10" fill="#23543c">CH₃</text>
+     <text x="145" y="77" text-anchor="middle" font-size="10" fill="#23543c">CH₃</text>
+     <text x="76" y="147" text-anchor="middle" font-size="10" fill="#23543c">H</text>
+     <text x="145" y="147" text-anchor="middle" font-size="10" fill="#23543c">H</text>
+     <text x="107" y="160" text-anchor="middle" font-size="8" fill="#2c6b4f">metylerna på samma sida</text>
+     <rect x="218" y="34" width="190" height="132" rx="8" fill="#fdf4ec" stroke="#d99a5b"/>
+     <text x="313" y="52" text-anchor="middle" font-size="10" fill="#7a4a18">trans-but-2-en</text>
+     <line x1="297" y1="102" x2="329" y2="102" stroke="#7a4a18" stroke-width="2.5"/>
+     <line x1="297" y1="109" x2="329" y2="109" stroke="#7a4a18" stroke-width="2.5"/>
+     <line x1="301" y1="99" x2="285" y2="82" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="325" y1="112" x2="341" y2="132" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="325" y1="99" x2="341" y2="82" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="301" y1="112" x2="285" y2="132" stroke="#7a4a18" stroke-width="2"/>
+     <text x="282" y="77" text-anchor="middle" font-size="10" fill="#7a4a18">CH₃</text>
+     <text x="350" y="77" text-anchor="middle" font-size="10" fill="#7a4a18">H</text>
+     <text x="282" y="147" text-anchor="middle" font-size="10" fill="#7a4a18">H</text>
+     <text x="350" y="147" text-anchor="middle" font-size="10" fill="#7a4a18">CH₃</text>
+     <text x="313" y="160" text-anchor="middle" font-size="8" fill="#8a5722">metylerna på motsatta sidor</text>
+     <text x="210" y="188" text-anchor="middle" font-size="9" fill="#2f5a75">Dubbelbindningen är styv: rotation kring C=C är blockerad.</text>
+     <text x="210" y="204" text-anchor="middle" font-size="8.5" fill="#4a4a5a">Varje kol i dubbelbindningen måste ha två olika grupper för cis-trans-isomeri.</text>
+     <text x="210" y="218" text-anchor="middle" font-size="8" fill="#6b6b6b">trans-but-2-en är något stabilare eftersom metylgrupperna är längre ifrån varandra.</text>`
+  ),
+  caption:
+    'I cis-but-2-en sitter båda metylgrupperna på samma sida av dubbelbindningen; i trans sitter de på motsatta sidor. Dubbelbindningen hindrar rotation, så isomererna kan inte omvandlas till varandra utan att bindningen bryts.',
+  readout:
+    'Jämför var metylgrupperna sitter i de två panelerna och förklara varför en alken måste ha två olika grupper på varje kol för att cis-trans-isomeri ska finnas.',
+  parts: [
+    { label: 'cis', text: 'Lika grupper ligger på samma sida av dubbelbindningen.' },
+    { label: 'trans', text: 'Lika grupper ligger på motsatta sidor av dubbelbindningen.' },
+    { label: 'blockerad rotation', text: 'Dubbelbindningens π-elektroner hindrar rotation, så isomererna är stabila var för sig.' },
+    { label: 'två olika grupper', text: 'Varje kol i C=C måste ha två olika substituenter; annars finns ingen cis-trans-variant.' },
+  ],
+};
+
+const kiralEnantiomer = {
+  title: 'Kiralt kol och enantiomerer',
+  svg: svgBox(
+    420,
+    250,
+    'Kol med fyra olika grupper och dess spegelbild, som visar två enantiomerer',
+    `<rect x="4" y="4" width="412" height="242" rx="12" fill="#fbf8ff" stroke="#e2d5f0"/>
+     <text x="210" y="21" text-anchor="middle" font-size="10" fill="#4b3b6b">Fyra olika grupper ger ett kiralt kol</text>
+     <rect x="12" y="32" width="186" height="164" rx="8" fill="#eaf7ea" stroke="#7fb069"/>
+     <text x="105" y="48" text-anchor="middle" font-size="9" fill="#23543c">original</text>
+     <line x1="210" y1="30" x2="210" y2="206" stroke="#8a7a99" stroke-width="1.5" stroke-dasharray="5 4"/>
+     <text x="210" y="212" text-anchor="middle" font-size="8" fill="#6b5b7a">spegelplan</text>
+     <rect x="222" y="32" width="186" height="164" rx="8" fill="#fdf4ec" stroke="#d99a5b"/>
+     <text x="315" y="48" text-anchor="middle" font-size="9" fill="#7a4a18">spegelbild (enantiomer)</text>
+     <line x1="105" y1="108" x2="105" y2="72" stroke="#23543c" stroke-width="2"/>
+     <line x1="105" y1="108" x2="62" y2="108" stroke="#23543c" stroke-width="2"/>
+     <line x1="105" y1="108" x2="148" y2="108" stroke="#23543c" stroke-width="2"/>
+     <line x1="105" y1="108" x2="105" y2="144" stroke="#23543c" stroke-width="2" stroke-dasharray="3 3"/>
+     <text x="105" y="112" text-anchor="middle" font-size="10" fill="#173d2b">C*</text>
+     <text x="105" y="65" text-anchor="middle" font-size="10" fill="#23543c">OH</text>
+     <text x="54" y="112" text-anchor="end" font-size="10" fill="#23543c">CH₃</text>
+     <text x="156" y="112" text-anchor="start" font-size="10" fill="#23543c">Cl</text>
+     <text x="105" y="162" text-anchor="middle" font-size="10" fill="#23543c">H</text>
+     <text x="105" y="184" text-anchor="middle" font-size="8" fill="#2c6b4f">4 olika grupper → kiralt kol</text>
+     <line x1="315" y1="108" x2="315" y2="72" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="315" y1="108" x2="358" y2="108" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="315" y1="108" x2="272" y2="108" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="315" y1="108" x2="315" y2="144" stroke="#7a4a18" stroke-width="2" stroke-dasharray="3 3"/>
+     <text x="315" y="112" text-anchor="middle" font-size="10" fill="#5c3410">C*</text>
+     <text x="315" y="65" text-anchor="middle" font-size="10" fill="#7a4a18">OH</text>
+     <text x="264" y="112" text-anchor="end" font-size="10" fill="#7a4a18">Cl</text>
+     <text x="366" y="112" text-anchor="start" font-size="10" fill="#7a4a18">CH₃</text>
+     <text x="315" y="162" text-anchor="middle" font-size="10" fill="#7a4a18">H</text>
+     <text x="315" y="184" text-anchor="middle" font-size="8" fill="#8a5722">spegelbilden kan inte läggas över originalet</text>
+     <text x="210" y="228" text-anchor="middle" font-size="8.5" fill="#4b3b6b">Enantiomerer har samma fysikaliska egenskaper i icke-kiral miljö, men kan ha olika biologisk effekt.</text>
+     <text x="210" y="242" text-anchor="middle" font-size="8" fill="#6b6b6b">Vid SN2 inverteras konfigurationen; vid SN1 via plan karbokatjon blir det en blandning.</text>`
+  ),
+  caption:
+    'Ett kol med fyra olika grupper är kiralt. Spegelbilden är en enantiomer: den har samma atomuppsättning men kan inte läggas över originalet, ungefär som en höger- och en vänsterhand.',
+  readout:
+    'Peka ut de fyra olika grupperna kring det kirala kolet och förklara varför spegelbilden inte är identisk med originalet.',
+  parts: [
+    { label: 'kiralt kol', text: 'En kolatom bunden till fyra olika grupper.' },
+    { label: 'enantiomer', text: 'Spegelbilden av en kiralmolekyl; de två formerna kan inte läggas över varandra.' },
+    { label: 'fysikaliska egenskaper', text: 'Enantiomerer har samma kokpunkt och löslighet i en icke-kiral omgivning.' },
+    { label: 'biologisk effekt', text: 'Enzymer och receptorer är kirala, så en enantiomer kan passa medan den andra inte gör det.' },
+  ],
+};
+
+const sn1Sn2Mekanism = {
+  title: 'SN1 och SN2 – mekanism och stereokemi',
+  svg: svgBox(
+    480,
+    300,
+    'Jämförelse av SN2 i ett steg med bakre attack och SN1 i två steg via en plan karbokatjon',
+    `<defs>
+       <marker id="snBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#2f6fb0"/></marker>
+       <marker id="snPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b04a6a"/></marker>
+     </defs>
+     <rect x="4" y="4" width="472" height="292" rx="12" fill="#f7fbfd" stroke="#cfe0ea"/>
+     <text x="240" y="22" text-anchor="middle" font-size="10" fill="#2f5a75">Samma reaktionstyp, två olika vägar</text>
+     <rect x="12" y="34" width="222" height="250" rx="8" fill="#eef7ef" stroke="#7fb069"/>
+     <text x="123" y="54" text-anchor="middle" font-size="10" fill="#23543c">SN2: ett samordnat steg</text>
+     <text x="48" y="122" text-anchor="middle" font-size="11" fill="#274f7c">Nu⁻</text>
+     <text x="122" y="126" text-anchor="middle" font-size="11" fill="#23543c">C</text>
+     <text x="122" y="82" text-anchor="middle" font-size="9" fill="#23543c">R¹</text>
+     <text x="122" y="180" text-anchor="middle" font-size="9" fill="#23543c">R²</text>
+     <text x="190" y="126" text-anchor="middle" font-size="11" fill="#a33f3c">X</text>
+     <line x1="122" y1="116" x2="122" y2="90" stroke="#23543c" stroke-width="2"/>
+     <line x1="122" y1="130" x2="122" y2="166" stroke="#23543c" stroke-width="2"/>
+     <line x1="132" y1="122" x2="176" y2="122" stroke="#a33f3c" stroke-width="2"/>
+     <path d="M60 114 Q82 94 104 110" fill="none" stroke="#2f6fb0" stroke-width="2" marker-end="url(#snBlue)"/>
+     <path d="M154 116 Q170 94 184 106" fill="none" stroke="#b04a6a" stroke-width="2" marker-end="url(#snPink)"/>
+     <text x="72" y="88" font-size="8" fill="#2f5a96">bakre attack</text>
+     <text x="170" y="86" text-anchor="middle" font-size="8" fill="#8e3552">X⁻ lämnar</text>
+     <text x="123" y="204" text-anchor="middle" font-size="8.5" fill="#23543c">Bindning bildas och bryts i samma steg.</text>
+     <text x="123" y="224" text-anchor="middle" font-size="9.5" fill="#23543c">→ inversion vid kiralt kol</text>
+     <text x="123" y="246" text-anchor="middle" font-size="9" fill="#274f7c">v = k[RX][Nu⁻]</text>
+     <text x="123" y="266" text-anchor="middle" font-size="8" fill="#2c6b4f">primärt substrat + stark nukleofil</text>
+     <rect x="246" y="34" width="222" height="250" rx="8" fill="#fdf4ec" stroke="#d99a5b"/>
+     <text x="357" y="54" text-anchor="middle" font-size="10" fill="#7a4a18">SN1: två steg via karbokatjon</text>
+     <text x="357" y="88" text-anchor="middle" font-size="11" fill="#7a4a18">R₃C–X  →  R₃C⁺ + X⁻</text>
+     <text x="357" y="104" text-anchor="middle" font-size="8" fill="#8a5722">steg 1 (långsamt): X⁻ lämnar</text>
+     <text x="326" y="154" text-anchor="middle" font-size="11" fill="#5c3410">C⁺</text>
+     <line x1="326" y1="148" x2="292" y2="130" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="326" y1="148" x2="292" y2="172" stroke="#7a4a18" stroke-width="2"/>
+     <line x1="326" y1="158" x2="326" y2="186" stroke="#7a4a18" stroke-width="2"/>
+     <text x="282" y="128" text-anchor="end" font-size="9" fill="#7a4a18">R</text>
+     <text x="282" y="176" text-anchor="end" font-size="9" fill="#7a4a18">R</text>
+     <text x="326" y="200" text-anchor="middle" font-size="9" fill="#7a4a18">R</text>
+     <text x="410" y="132" text-anchor="middle" font-size="10" fill="#274f7c">Nu⁻</text>
+     <text x="410" y="178" text-anchor="middle" font-size="10" fill="#274f7c">Nu⁻</text>
+     <path d="M394 140 Q374 146 348 151" fill="none" stroke="#2f6fb0" stroke-width="2" marker-end="url(#snBlue)"/>
+     <path d="M394 170 Q374 164 348 159" fill="none" stroke="#2f6fb0" stroke-width="2" marker-end="url(#snBlue)"/>
+     <text x="357" y="228" text-anchor="middle" font-size="8.5" fill="#7a4a18">steg 2 (snabbt): Nu⁻ attackerar från båda sidor</text>
+     <text x="357" y="248" text-anchor="middle" font-size="9.5" fill="#7a4a18">→ plan karbokatjon ger racemisering</text>
+     <text x="357" y="266" text-anchor="middle" font-size="8" fill="#8a5722">tertiärt substrat + svag nukleofil</text>
+     <text x="240" y="298" text-anchor="middle" font-size="8" fill="#6b6b6b">R = kolvätegrupp; böjda pilar visar hur elektronpar flyttas.</text>`
+  ),
+  caption:
+    'SN2 sker i ett steg när nukleofilen attackerar från baksidan och den lämnande gruppen lämnar samtidigt. SN1 går i två steg via en plan karbokatjon, som kan attackeras från båda sidor.',
+  readout:
+    'Följ de böjda pilarna i båda panelerna. Förklara varför SN2 ger inversion vid ett kiralt kol medan SN1 ger en blandning av enantiomerer.',
+  parts: [
+    { label: 'SN2', text: 'Ett steg där nukleofilen attackerar från baksidan och X⁻ lämnar samtidigt.' },
+    { label: 'SN1', text: 'Två steg där X⁻ lämnar först och bildar en karbokatjon, som sedan attackeras.' },
+    { label: 'inversion', text: 'SN2 vänder konfigurationen vid ett kiralt kol.' },
+    { label: 'racemisering', text: 'Den plana karbokatjonen i SN1 kan attackeras från två sidor och ger en blandning.' },
+  ],
+};
+
+const markovnikovAddition = {
+  title: 'Markovnikov-addition till propen',
+  svg: svgBox(
+    460,
+    280,
+    'Propen reagerar med HBr via en sekundär eller primär karbokatjon och ger 2-brompropan respektive 1-brompropan',
+    `<defs>
+       <marker id="mkArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#7a4a18"/></marker>
+     </defs>
+     <rect x="4" y="4" width="452" height="272" rx="12" fill="#fdf9f4" stroke="#ecdcc8"/>
+     <text x="230" y="21" text-anchor="middle" font-size="10" fill="#5c4a36">Propen + HBr: karbokatjonens stabilitet avgör produkten</text>
+     <text x="230" y="44" text-anchor="middle" font-size="10.5" fill="#5c4a36">propen: CH₂=CH–CH₃  +  H–Br</text>
+     <text x="230" y="58" text-anchor="middle" font-size="8" fill="#7a6a58">C1 (terminalt, 2 H) = C2 (1 H) – C3</text>
+     <rect x="14" y="72" width="210" height="138" rx="8" fill="#eef7ef" stroke="#7fb069"/>
+     <text x="119" y="90" text-anchor="middle" font-size="9.5" fill="#23543c">Huvudväg: sekundär karbokatjon</text>
+     <text x="119" y="108" text-anchor="middle" font-size="8.5" fill="#2c6b4f">H⁺ binds till C1 (kolet med flest H)</text>
+     <text x="119" y="132" text-anchor="middle" font-size="11" fill="#173d2b">CH₃–C⁺H–CH₃</text>
+     <text x="119" y="150" text-anchor="middle" font-size="8.5" fill="#2c6b4f">stabil: två alkylgrupper stabiliserar laddningen</text>
+     <path d="M119 160 V176" fill="none" stroke="#7a4a18" stroke-width="2" marker-end="url(#mkArrow)"/>
+     <text x="119" y="190" text-anchor="middle" font-size="8.5" fill="#2c6b4f">Br⁻ attackerar C2</text>
+     <text x="119" y="204" text-anchor="middle" font-size="10" fill="#173d2b">→ 2-brompropan (huvudprodukt)</text>
+     <rect x="236" y="72" width="210" height="138" rx="8" fill="#f6f3ef" stroke="#b9ada0"/>
+     <text x="341" y="90" text-anchor="middle" font-size="9.5" fill="#5c4a36">Mindre väg: primär karbokatjon</text>
+     <text x="341" y="108" text-anchor="middle" font-size="8.5" fill="#6b5b4a">H⁺ binds till C2 i stället</text>
+     <text x="341" y="132" text-anchor="middle" font-size="11" fill="#4a3a2a">⁺CH₂–CH₂–CH₃</text>
+     <text x="341" y="150" text-anchor="middle" font-size="8.5" fill="#6b5b4a">mindre stabil: bara en alkylgrupp</text>
+     <path d="M341 160 V176" fill="none" stroke="#8a7a68" stroke-width="2" marker-end="url(#mkArrow)"/>
+     <text x="341" y="190" text-anchor="middle" font-size="8.5" fill="#6b5b4a">Br⁻ attackerar C1</text>
+     <text x="341" y="204" text-anchor="middle" font-size="10" fill="#4a3a2a">→ 1-brompropan (minor)</text>
+     <text x="230" y="236" text-anchor="middle" font-size="9" fill="#5c4a36">Markovnikovs regel: H binds till kolet med flest H så att stabilast karbokatjon bildas.</text>
+     <text x="230" y="254" text-anchor="middle" font-size="8.5" fill="#7a4a18">Undantag: med HBr och peroxid sker radikaladdition som ger anti-Markovnikov-produkten.</text>
+     <text x="230" y="270" text-anchor="middle" font-size="8" fill="#7a6a58">Majoritetsprodukten bestäms av den lägre aktiveringsenergin via den stabilare karbokatjonen.</text>`
+  ),
+  caption:
+    'Vid addition av HBr till propen binds väte till det terminala kolet så att en sekundär karbokatjon bildas. Bromid attackerar därför det mellersta kolet och huvudprodukten blir 2-brompropan.',
+  readout:
+    'Följ båda vägarna från propen och jämför karbokatjonernas stabilitet. Förklara varför huvudprodukten blir 2-brompropan och inte 1-brompropan.',
+  parts: [
+    { label: 'sekundär karbokatjon', text: 'Positivt kol bundet till två kol; stabiliseras av två alkylgrupper.' },
+    { label: 'primär karbokatjon', text: 'Positivt kol bundet till ett kol; mindre stabil och bildas i mindre utsträckning.' },
+    { label: 'Markovnikovs regel', text: 'Vätet hamnar på kolet med flest väteatomer så att den stabilaste karbokatjonen bildas.' },
+    { label: 'anti-Markovnikov', text: 'Med HBr och peroxid styr radikalstabilitet i stället och produkten blir 1-brompropan.' },
+  ],
+};
+
+const esterKondensation = {
+  title: 'Esterkondensation och hydrolys',
+  svg: svgBox(
+    460,
+    260,
+    'Karboxylsyra och alkohol bildar ester och vatten, och hydrolys är samma reaktion i motsatt riktning',
+    `<defs>
+       <marker id="estGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#2c6b4f"/></marker>
+       <marker id="estBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#2f6fb0"/></marker>
+     </defs>
+     <rect x="4" y="4" width="452" height="252" rx="12" fill="#f7fbfb" stroke="#d3e6e6"/>
+     <text x="230" y="22" text-anchor="middle" font-size="10" fill="#225b5a">En liten molekyl vatten knyter ihop eller bryter isär</text>
+     <text x="230" y="58" text-anchor="middle" font-size="12" fill="#225b5a">CH₃–COOH  +  HO–C₂H₅</text>
+     <text x="118" y="74" text-anchor="middle" font-size="8.5" fill="#2c6b4f">karboxylsyra (ättiksyra)</text>
+     <text x="300" y="74" text-anchor="middle" font-size="8.5" fill="#2c6b4f">alkohol (etanol)</text>
+     <path d="M190 92 H270" fill="none" stroke="#2c6b4f" stroke-width="2" stroke-dasharray="0" marker-end="url(#estGreen)"/>
+     <path d="M270 102 H190" fill="none" stroke="#2f6fb0" stroke-width="2" marker-end="url(#estBlue)"/>
+     <text x="230" y="86" text-anchor="middle" font-size="8.5" fill="#2c6b4f">kondensation: H₂SO₄, H₂O avges</text>
+     <text x="230" y="116" text-anchor="middle" font-size="8.5" fill="#2f5a96">hydrolys: H₂O förbrukas</text>
+     <text x="230" y="136" text-anchor="middle" font-size="12" fill="#225b5a">CH₃–COO–C₂H₅  +  H₂O</text>
+     <text x="170" y="152" text-anchor="middle" font-size="8.5" fill="#7a4a18">ester (etylacetat)</text>
+     <text x="342" y="152" text-anchor="middle" font-size="8.5" fill="#7a4a18">vatten</text>
+     <rect x="18" y="166" width="424" height="76" rx="8" fill="#ffffff" stroke="#cfe0e0"/>
+     <text x="30" y="184" font-size="8.8" fill="#225b5a">Vatten bildas av –OH från karboxylsyran och –H från alkoholens OH-grupp.</text>
+     <text x="30" y="202" font-size="8.8" fill="#225b5a">Avlägsna vatten eller använd överskott av en reaktant → jämvikten går mot ester.</text>
+     <text x="30" y="220" font-size="8.8" fill="#225b5a">Tillsätt vatten, särskilt med bas → hydrolysen går mot syra och alkohol.</text>
+     <text x="230" y="252" text-anchor="middle" font-size="8" fill="#6b6b6b">Hydrolys med NaOH ger natriumacetat + etanol och driver reaktionen nästan fullständigt.</text>`
+  ),
+  caption:
+    'I kondensationen lämnar hydroxylgruppen från syran och väteatomen från alkoholen som vatten, medan syrans kol binds till alkoholens syre. Hydrolys är samma förlopp baklänges med vatten som reaktant.',
+  readout:
+    'Peka ut vilka atomer som bildar vattenmolekylen och förklara hur borttagning av vatten respektive tillsats av vatten förskjuter jämvikten.',
+  parts: [
+    { label: 'kondensation', text: 'Två molekyler kopplas samman och en liten molekyl, oftast vatten, avges.' },
+    { label: 'hydrolys', text: 'Vatten bryter esterbindningen och ger tillbaka karboxylsyra och alkohol.' },
+    { label: 'jämvikt', text: 'Borttagning av vatten eller överskott av reaktant ökar esterutbytet.' },
+    { label: 'basisk hydrolys', text: 'Bas deprotonerar karboxylsyran så att hydrolysen drivs nästan fullständigt.' },
+  ],
+};
+
 export const FIGURES = {
   'tallinje-addition': tallinjeAddition,
   'brak-delar': brakDelar,
@@ -3875,6 +4177,12 @@ export const FIGURES = {
   energikvalitet,
   vaxelstrom,
   'teknikresa': teknikresa,
+  'funktionella-grupper-polaritet': funktionellaGrupperPolaritet,
+  'cis-trans-isomeri': cisTransIsomeri,
+  'kiral-enantiomer': kiralEnantiomer,
+  'sn1-sn2-mekanism': sn1Sn2Mekanism,
+  'markovnikov-addition': markovnikovAddition,
+  'ester-kondensation': esterKondensation,
 };
 
 export function getFigure(id) {

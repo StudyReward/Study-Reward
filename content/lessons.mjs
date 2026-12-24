@@ -5,8 +5,9 @@
 // stället för den generiska mallen.
 
 import { getFeaturedLesson } from './featured-swedish.mjs';
-import { buildTeacherLesson } from './teaching/index.mjs';
+import { buildTeacherLesson, getOwnConceptEntry } from './teaching/index.mjs';
 import { buildLanguageLesson } from './sprak/index.mjs';
+import { standardizeGrundLesson } from './teaching/standard.mjs';
 
 const BANDS = {
   lag: {
@@ -188,15 +189,21 @@ function conceptText(concepts, area) {
  * @param {{ grade?: number|null, levelName?: string|null }} [options]
  */
 export function buildLesson(area, subject, { grade = null, levelName = null } = {}) {
+  const context = {
+    area,
+    subject,
+    grade,
+    conceptEntry: (term) => getOwnConceptEntry(subject?.id, term),
+  };
   const featured = getFeaturedLesson(subject.id, area.slug, grade);
-  if (featured) return featured;
+  if (featured) return standardizeGrundLesson(featured, context);
 
   // Moderna språk bygger lektionen av språkets eget nivåmaterial.
   const languageLesson = buildLanguageLesson(area, subject, { grade, levelName });
-  if (languageLesson) return languageLesson;
+  if (languageLesson) return standardizeGrundLesson(languageLesson, context);
 
   const teacherLesson = buildTeacherLesson(area, subject, { grade, levelName });
-  if (teacherLesson) return teacherLesson;
+  if (teacherLesson) return standardizeGrundLesson(teacherLesson, context);
 
   const didactics = TEACHING[subject.id] ?? TEACHING.svenska;
   const concepts = Array.isArray(area.concepts) ? area.concepts.filter(Boolean) : [];
@@ -208,7 +215,7 @@ export function buildLesson(area, subject, { grade = null, levelName = null } = 
   const why = `${didactics.why} ${bandInfo.language}`;
   const theory = didactics.theory[band] || didactics.theory.mellan;
 
-  return {
+  return standardizeGrundLesson({
     source: `Lgr22 · ${subject.name} · ${level}`,
     band,
     intro: `${GRADE_PREFIX(grade)} arbetar du med ${title.toLowerCase()}. ${summary} ${why}`,
@@ -244,7 +251,7 @@ export function buildLesson(area, subject, { grade = null, levelName = null } = 
     example: `${didactics.example} Prova att beskriva ett exempel där ${concepts[0] || title.toLowerCase()} spelar roll. ${bandInfo.thinking}`,
     summary: `Kom ihåg: ${summary} Du bör kunna förklara ${concepts.length ? concepts.join(', ') : 'de viktigaste begreppen'} med egna ord och ge ett exempel som visar att du förstår sambandet, inte bara ordet.`,
     concepts,
-  };
+  }, context);
 }
 
 export const lessonBands = BAND_ORDER;

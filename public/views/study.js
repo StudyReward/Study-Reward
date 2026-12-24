@@ -367,7 +367,182 @@ function renderIndependentQuestions(questions) {
     </div>`;
 }
 
+// ------------------------------------------------------------------ Lgr22-standard
+// Alla grundlektioner får samma sexdelade standard som gymnasiet. Den gamla
+// vyn finns kvar som reserv om en lektion saknar standardfälten.
+
+const stripStandardStepNumber = (label) => String(label ?? '').replace(/^\s*(?:steg\s*)?\d+\s*[.):-]\s*/i, '');
+
+function renderStandardTable(table) {
+  if (!table?.head?.length || !table?.rows?.length) return '';
+  const head = table.head.map((cell) => `<th>${esc(cell)}</th>`).join('');
+  const rows = table.rows
+    .map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`)
+    .join('');
+  return `<div class="theory-table gym-table">
+    ${table.title ? `<p class="gym-table-title"><b>${esc(table.title)}</b></p>` : ''}
+    <table class="table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
+    ${table.note ? `<p class="muted small">${esc(table.note)}</p>` : ''}
+  </div>`;
+}
+
+function renderStandardConcepts(items) {
+  if (!items?.length) return '';
+  return `<div class="gym-concepts">
+    ${items.map((item) => `<div class="gym-concept">
+      <b>${esc(item.term)}</b>
+      <p>${esc(item.meaning)}</p>
+      ${item.impact ? `<p class="gym-concept-impact"><b>Så påverkar det svaret:</b> ${esc(item.impact)}</p>` : ''}
+    </div>`).join('')}
+  </div>`;
+}
+
+function renderStandardParts(parts) {
+  return (parts ?? []).map((part) => {
+    const figures = part.figures ?? [];
+    const paragraphs = part.paragraphs ?? [];
+    let html = `<div class="gym-part"><h4>${esc(part.heading)}</h4>`;
+    paragraphs.forEach((paragraph, index) => {
+      html += `<p>${esc(paragraph)}</p>`;
+      for (const entry of figures) {
+        if (entry.afterParagraph === index && entry.figure) html += renderFigure(entry.figure);
+      }
+    });
+    for (const entry of figures) {
+      if (entry.afterParagraph == null && entry.figure) html += renderFigure(entry.figure);
+    }
+    if (part.figure) html += renderFigure(part.figure);
+    if ((part.bullets ?? []).length) {
+      html += `<ul class="lesson-bullets">${part.bullets.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`;
+    }
+    html += renderStandardTable(part.table);
+    return `${html}</div>`;
+  }).join('');
+}
+
+function renderStandardExample(example) {
+  if (!example?.steps?.length) return '';
+  return `<div class="gym-example">
+    <h4>${esc(example.title || 'Genomräknat exempel')}</h4>
+    ${example.prompt ? `<p class="gym-example-prompt"><b>Uppgift:</b> ${esc(example.prompt)}</p>` : ''}
+    <ol class="lesson-bullets">${example.steps.map((step) => `<li><b>${esc(stripStandardStepNumber(step.label))}</b> – ${esc(step.text)}</li>`).join('')}</ol>
+    ${example.answer ? `<p class="gym-example-answer"><b>Svar:</b> ${esc(example.answer)}</p>` : ''}
+    ${example.interpretation ? `<p class="muted small"><b>Tolkning:</b> ${esc(example.interpretation)}</p>` : ''}
+  </div>`;
+}
+
+function standardLessonSpeech(lesson) {
+  const chunks = [lesson.title, ...(lesson.coreIdea ?? [])];
+  for (const concept of lesson.keyConcepts ?? []) {
+    chunks.push(`${concept.term}. ${concept.meaning} ${concept.impact ?? ''}`);
+  }
+  for (const part of lesson.parts ?? []) {
+    chunks.push(part.heading);
+    chunks.push(...(part.paragraphs ?? []));
+  }
+  const examples = [lesson.workedExample, ...(lesson.examples ?? [])].filter((example) => example?.steps?.length);
+  for (const example of examples) {
+    chunks.push(example.title ?? 'Genomräknat exempel');
+    chunks.push(...example.steps.map((step) => `${stripStandardStepNumber(step.label)}. ${step.text}`));
+  }
+  for (const section of lesson.practiceSections ?? []) {
+    chunks.push(section.title);
+    if (section.paragraphs?.length) chunks.push(...section.paragraphs);
+    else if (section.body) chunks.push(section.body);
+    if (section.bullets?.length) chunks.push(...section.bullets);
+  }
+  if (lesson.summary) chunks.push(lesson.summary);
+  return chunks.filter(Boolean).join('. ');
+}
+
+function renderStandardLesson(lesson) {
+  const examples = [lesson.workedExample, ...(lesson.examples ?? [])].filter((example) => example?.steps?.length);
+  const depth = lesson.depth ?? {};
+  const practice = lesson.practiceSections ?? [];
+  const examPoints = lesson.examPoints ?? [];
+  const badgeClass = depth.tier === 'avancerad' ? 'gold' : depth.tier === 'fordjupad' ? 'green' : 'gray';
+  return `
+    <div class="standard-lesson" id="lesson-card">
+      <section class="card lesson-section" style="margin-bottom:16px">
+        <div class="between" style="align-items:flex-start;gap:10px;flex-wrap:wrap">
+          <div>
+            <p class="eyebrow">Lektion · ${esc(lesson.source)}</p>
+            <h2 style="margin:4px 0 0">${esc(lesson.title || 'Läs och förstå')}</h2>
+          </div>
+          <div class="row" style="gap:6px">
+            <span class="badge ${badgeClass}">${esc(depth.tierLabel || 'Standard')}</span>
+            <span class="badge green">Standardlektion</span>
+          </div>
+        </div>
+        <div class="row" style="margin:10px 0 4px">${audioControl(standardLessonSpeech(lesson), 'Lyssna på hela lektionen')}</div>
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>1. Kärnidé och mål</h3>
+        ${(lesson.coreIdea ?? []).map((paragraph) => `<p>${esc(paragraph)}</p>`).join('')}
+        ${depth.note ? `<p class="muted small"><b>Nivå:</b> ${esc(depth.note)}</p>` : ''}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>2. Nyckelbegrepp med betydelse</h3>
+        <p class="muted small">Varje begrepp förklaras med vad det betyder och hur det påverkar svaret i en uppgift.</p>
+        ${renderStandardConcepts(lesson.keyConcepts)}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>3. Fördjupad förklaring</h3>
+        ${renderStandardParts(lesson.parts)}
+        ${renderStandardTable(lesson.conceptTable)}
+        ${lesson.model ? `<div class="gym-model">
+          <h4>${esc(lesson.model.title || 'Modell')}</h4>
+          ${lesson.model.formula ? `<p class="gym-formula">${esc(lesson.model.formula)}</p>` : ''}
+          ${(lesson.model.symbols ?? []).length ? `<ul class="lesson-bullets">${lesson.model.symbols.map((item) => `<li><b>${esc(item.symbol)}</b> – ${esc(item.meaning)}</li>`).join('')}</ul>` : ''}
+          ${lesson.model.note ? `<p class="muted small">${esc(lesson.model.note)}</p>` : ''}
+        </div>` : ''}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>4. Arbetsgång / checklista</h3>
+        <h4>${esc(lesson.process?.title || 'Arbetsgång')}</h4>
+        <ol class="lesson-bullets">${(lesson.process?.steps ?? []).map((step) => `<li><b>${esc(stripStandardStepNumber(step.label))}</b> – ${esc(step.text)}</li>`).join('')}</ol>
+        ${(lesson.process?.checklist ?? []).length ? `<div class="gym-checklist">
+          <p><b>Checklista innan du lämnar svaret:</b></p>
+          <ul class="lesson-bullets">${lesson.process.checklist.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>
+        </div>` : ''}
+        ${lesson.process?.note ? `<p class="muted small"><b>Kom ihåg:</b> ${esc(lesson.process.note)}</p>` : ''}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>5. Genomräknat exempel</h3>
+        ${examples.length ? examples.map(renderStandardExample).join('') : '<p class="muted">Exempel saknas.</p>'}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>6. Vanliga missuppfattningar (Fel vs. Rätt)</h3>
+        ${(lesson.misconceptions ?? []).map((item) => `<div class="gym-myth"><p><b>Fel:</b> ${esc(item.myth)}</p><p class="muted"><b>Rätt:</b> ${esc(item.correction)}</p></div>`).join('')}
+      </section>
+
+      <section class="card lesson-section gym-standard-section" style="margin-bottom:16px">
+        <h3>Träna inför provet</h3>
+        <p>${esc(lesson.summary)}</p>
+        ${practice.length ? practice.map((section) => `
+          <div class="lesson-section" style="margin-top:12px">
+            <h4>${esc(section.title)}</h4>
+            ${(section.paragraphs ?? []).map((paragraph) => `<p>${esc(paragraph)}</p>`).join('')}
+            ${!section.paragraphs?.length && section.body ? `<p>${esc(section.body)}</p>` : ''}
+            ${(section.bullets ?? []).length ? `<ul class="lesson-bullets">${section.bullets.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+          </div>`).join('') : examPoints.length ? `<h4>Provpunkter</h4>
+        <ul class="lesson-bullets">${examPoints.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+        ${lesson.independentQuestions?.length ? `<div class="lesson-reflect" style="margin-top:12px">
+          <h4>Frågor att tänka själv</h4>
+          <ul class="lesson-bullets">${lesson.independentQuestions.map((question) => `<li>${esc(question)}</li>`).join('')}</ul>
+        </div>` : ''}
+      </section>
+    </div>`;
+}
+
 function renderLesson(lesson) {
+  if (lesson?.standard === 'lgr22-v2') return renderStandardLesson(lesson);
   return `
     <section class="card lesson-card" id="lesson-card" style="margin-bottom:16px">
       <div class="between" style="align-items:flex-start">
