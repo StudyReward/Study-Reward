@@ -1305,29 +1305,47 @@ function tierCounts(questions) {
   return byTier;
 }
 
-/** Blandad svårighetsgrad: ungefär 40 % grund, 35 % medel och 25 % avancerad. */
+/**
+ * Blandad svårighetsgrad: ungefär 40 % grund, 35 % medel och 25 % avancerad.
+ * Inom varje nivå varvas de fyra eviga typerna så att även ett kort premiumquiz
+ * får begrepp, analys, beräkning och felanalys med.
+ */
 function pickMixedQuestions(questions, count) {
-  const byTier = { grund: [], medel: [], avancerad: [] };
+  const tiers = ['grund', 'medel', 'avancerad'];
+  const types = ['begrepp', 'analys', 'berakning', 'felanalys'];
+  /** @type {Record<string, Record<string, any[]>>} */
+  const buckets = Object.fromEntries(tiers.map((tier) => [tier, Object.fromEntries(types.map((type) => [type, []]))]));
   for (const question of questions) {
-    const tier = question.tier === 'medel' || question.tier === 'avancerad' ? question.tier : 'grund';
-    byTier[tier].push(question);
+    const tier = tiers.includes(question.tier) ? question.tier : 'grund';
+    const type = types.includes(question.type) ? question.type : 'begrepp';
+    buckets[tier][type].push(question);
   }
-  /** @type {[string, number][]} */
-  const plan = [
-    ['grund', Math.round(count * 0.4)],
-    ['medel', Math.round(count * 0.35)],
-    ['avancerad', Math.round(count * 0.25)],
+  for (const tier of tiers) {
+    for (const type of types) buckets[tier][type] = shuffleQuestions(buckets[tier][type]);
+  }
+  const grundWanted = Math.round(count * 0.4);
+  const medelWanted = Math.round(count * 0.35);
+  /** @type {[string, number, number][]} */
+  const tierPlan = [
+    ['grund', grundWanted, 0],
+    ['medel', medelWanted, 2],
+    ['avancerad', Math.max(0, count - grundWanted - medelWanted), 1],
   ];
   const picked = [];
   const used = new Set();
-  for (const [tier, wanted] of plan) {
+  for (const [tier, wanted, start] of tierPlan) {
     let taken = 0;
-    for (const question of shuffleQuestions(byTier[tier])) {
-      if (taken >= wanted || picked.length >= count) break;
-      if (used.has(question.key)) continue;
-      picked.push(question);
-      used.add(question.key);
-      taken += 1;
+    // Fyll på varv för varv så att typerna blandas i stället för att en typ tar allt.
+    for (let round = 0; taken < wanted && round < 30; round++) {
+      for (let offset = 0; offset < types.length && taken < wanted; offset++) {
+        const type = types[(start + round + offset) % types.length];
+        const question = buckets[tier][type].find((item) => !used.has(item.key));
+        if (!question) continue;
+        if (picked.length >= count) break;
+        picked.push(question);
+        used.add(question.key);
+        taken += 1;
+      }
     }
   }
   if (picked.length < count) {
@@ -2254,6 +2272,7 @@ const handlers = {
           id: q.id,
           tier: q.tier,
           type: q.type,
+          typeName: q.typeName ?? q.type,
           prompt: q.prompt,
           options: q.options,
           ...(q.figure ? { figure: q.figure } : {}),
@@ -2626,6 +2645,8 @@ const handlers = {
           prompt: q.prompt,
           options: q.options,
           tier: q.tier ?? null,
+          type: q.type ?? null,
+          typeName: q.typeName ?? q.type ?? null,
           difficulty: tierNames.get(q.tier) ?? TIER_NAMES[q.tier] ?? q.difficulty ?? 'medel',
           ...(q.figure ? { figure: q.figure } : {}),
         })),
@@ -2851,6 +2872,8 @@ const handlers = {
           prompt: question.prompt,
           options: question.options,
           tier: question.tier ?? null,
+          type: question.type ?? null,
+          typeName: question.typeName ?? question.type ?? null,
           difficulty: TIER_NAMES[question.tier] ?? question.tier ?? 'Medelsvår',
           areaTitle: question.areaTitle ?? null,
           ...(question.figure ? { figure: question.figure } : {}),
@@ -3843,6 +3866,8 @@ const handlers = {
           prompt: question.prompt,
           options: question.options,
           tier: question.tier ?? 'grund',
+          type: question.type ?? null,
+          typeName: question.typeName ?? question.type ?? null,
           difficulty: TIER_NAMES[question.tier] ?? TIER_NAMES.grund,
           areaTitle: question.areaTitle ?? null,
           ...(question.figure ? { figure: question.figure } : {}),

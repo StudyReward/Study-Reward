@@ -3,6 +3,7 @@
 // gamla procedurgenererade matematikfrågor inte längre används.
 
 import { buildMathQuiz, MATH_TIERS, MATH_TIER_IDS } from './engine.mjs';
+import { universalizeMathQuiz, UNIVERSAL_TYPES } from '../universal-question.mjs';
 
 /**
  * Slug-/titelregler. Tuplen skrivs ut så att `pattern` är en RegExp och
@@ -56,7 +57,7 @@ const tierMeta = () => MATH_TIERS.map(({ id, name, short, count, description }) 
 export function getGrundMathQuiz(resolved) {
   const focus = focusFor(resolved.area);
   const stage = resolved.grade <= 3 ? 1 : resolved.grade <= 6 ? 2 : 3;
-  const quiz = buildMathQuiz({ key: resolved.key, focus, stage });
+  const quiz = universalizeMathQuiz(buildMathQuiz({ key: resolved.key, focus, stage }));
   return {
     key: resolved.key,
     grade: resolved.grade,
@@ -66,6 +67,7 @@ export function getGrundMathQuiz(resolved) {
     engine: 'matematik',
     focus,
     tiers: tierMeta(),
+    types: UNIVERSAL_TYPES,
     tierQuestions: quiz.tiers,
     all: quiz.all,
   };
@@ -74,12 +76,13 @@ export function getGrundMathQuiz(resolved) {
 /** Quizpayload för ett gymnasiekapitel i matematik. */
 export function getGymMathQuiz({ subjectId, levelId, slug, chapter }) {
   const focus = focusFor(chapter);
-  const quiz = buildMathQuiz({ key: `gym:${subjectId}:${levelId}:${slug}`, focus, stage: 4 });
+  const quiz = universalizeMathQuiz(buildMathQuiz({ key: `gym:${subjectId}:${levelId}:${slug}`, focus, stage: 4 }));
   return {
     key: `gym:${subjectId}:${levelId}:${slug}`,
     engine: 'matematik',
     focus,
     tiers: tierMeta(),
+    types: UNIVERSAL_TYPES,
     tierQuestions: quiz.tiers,
     all: quiz.all,
   };

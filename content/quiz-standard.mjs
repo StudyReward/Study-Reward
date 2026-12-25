@@ -10,6 +10,20 @@
 // från andra kapitel i samma ämne så att de är sakligt nära men otvetydigt fel.
 //
 // Kapitel som har en granskad frågebank använder den i stället för generatorn.
+//
+// Alla frågor har en av de fyra eviga typerna begrepp, analys, berakning och
+// felanalys. Varje nivå har tio frågor med fördelningen 3/3/2/2, så att hela
+// 30-frågesetet blir 7/8/8/7 och varje typ finns på alla nivåer.
+
+import {
+  UNIVERSAL_TYPES,
+  typeName,
+  universalType,
+  selectBalancedQuestions,
+  withFigureExplanation,
+  universalizeQuestion,
+  universalBalanceIssues,
+} from './universal-question.mjs';
 
 export const QUIZ_TIERS = [
   {
@@ -17,21 +31,21 @@ export const QUIZ_TIERS = [
     name: 'Grundläggande',
     short: 'Grund',
     count: 10,
-    description: 'Begrepp, definitioner och kapitlets viktigaste delar.',
+    description: 'Kolay: temel bilgi, tek adımlı uygulama och igenkänning av begrepp och figurer.',
   },
   {
     id: 'medel',
     name: 'Medelsvår',
     short: 'Medel',
     count: 10,
-    description: 'Tillämpning, jämförelser och samband i kapitlets modell och process.',
+    description: 'Orta: använd begrepp i nya exempel och två steg, läs av figurer och jämför.',
   },
   {
     id: 'avancerad',
     name: 'Avancerad',
     short: 'Avancerad',
     count: 10,
-    description: 'Analys, missuppfattningar och självständiga slutsatser.',
+    description: 'Zor: väg flera variabler, skilj på nyanser och rätta vanliga missuppfattningar.',
   },
 ];
 
@@ -249,7 +263,7 @@ const fromOther = (pool, what = 'påståendet', limit = 3) => {
 function makeQuestion(rand, { tier, type, prompt, correct, correctWhy, wrong, explanation, figure = null }) {
   if (!correct || !correctWhy) return null;
   const seen = new Set([clean(correct).toLowerCase()]);
-  const options = [{ text: clean(correct), why: correctWhy, ok: true }];
+  const options = [{ text: clean(correct), why: clean(correctWhy), ok: true }];
   for (const item of wrong) {
     const text = clean(item?.text);
     if (!text) continue;
@@ -261,13 +275,19 @@ function makeQuestion(rand, { tier, type, prompt, correct, correctWhy, wrong, ex
   }
   if (options.length < 4) return null;
   const mixed = shuffle(options, rand);
+  const universalTypeId = universalType(type);
+  const baseExplanation = clean(explanation || correctWhy);
+  const figureInfo = /** @type {any} */ (figure);
   return {
     tier,
-    type,
+    type: universalTypeId,
+    typeName: typeName(universalTypeId),
     prompt: clean(prompt),
     options: mixed.map((option) => option.text),
     correctIndex: mixed.findIndex((option) => option.ok),
-    explanation: clean(explanation || correctWhy),
+    explanation: figureInfo
+      ? withFigureExplanation(baseExplanation, figureInfo, figureInfo.caption)
+      : baseExplanation,
     optionExplanations: mixed.map((option) => option.why),
     ...(figure ? { figure } : {}),
   };
@@ -887,10 +907,342 @@ function avanceradQuestions(facts, siblings, rand, figure) {
 }
 
 /**
+ * Kompletterar varje nivå med frågor så att alla fyra eviga typer finns minst
+ * två gånger per nivå, även när kapitlets text har en ensidig form. Frågorna
+ * byggs fortfarande enbart av kapitlets egna begrepp, modell, exempel,
+ * process, missuppfattningar och figurer.
+ */
+function supportQuestions(facts, siblings, rand, figure, tier) {
+  const items = [];
+  const title = facts.title;
+  const ownConcepts = facts.concepts
+    .map((term, index) => ({ term, text: facts.conceptExplanations[index] }))
+    .filter((entry) => entry.text);
+  const meaningWrong = (skip, concept = '') => {
+    const own = ownConcepts
+      .filter((entry) => entry.text !== skip)
+      .map((entry) => ({ text: entry.text, why: `Fel: förklaringen beskriver ${entry.term}, inte ${concept || 'begreppet'}.` }));
+    const sib = siblingPool(siblings, 'conceptExplanations', [...facts.conceptExplanations, skip])
+      .slice(0, 4)
+      .map((entry) => ({ text: entry.text, why: `Fel: förklaringen hör till kapitlet ”${entry.from}”.` }));
+    const extra = facts.concepts
+      .filter((term) => term !== concept)
+      .map((term) => ({ text: term, why: `Fel: det är begreppet ${term}, inte en definition av ${concept || 'begreppet'}.` }));
+    return [...own, ...sib, ...extra];
+  };
+
+  // Begrepp & definition: innebörd, symboler och modellens samband.
+  for (const entry of ownConcepts.slice(0, 3)) {
+    const prompt = {
+      grund: `Vilken förklaring hör till begreppet ${entry.term}?`,
+      medel: `I en ny uppgift möter du begreppet ${entry.term}. Vilken innebörd ska du utgå från?`,
+      avancerad: `Begreppet ${entry.term} används i ett nytt sammanhang. Vilken förklaring stämmer med kapitlet ”${title}”?`,
+    }[tier];
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'begrepp',
+      prompt,
+      correct: entry.text,
+      correctWhy: `Rätt: ${entry.text}`,
+      wrong: meaningWrong(entry.text, entry.term),
+      explanation: `${entry.term}: ${entry.text}`,
+    }));
+  }
+  if (facts.symbols.length) {
+    for (const symbol of facts.symbols.slice(0, 2)) {
+      const wrong = [
+        ...facts.symbols.filter((s) => s.symbol !== symbol.symbol).map((s) => ({ text: s.meaning, why: `Fel: det är betydelsen av ${s.symbol}.` })),
+        ...siblingPool(siblings, 'symbols', facts.symbols.map((s) => s.meaning)).slice(0, 3).map((entry) => ({ text: entry.text, why: `Fel: betydelsen hör till kapitlet ”${entry.from}”.` })),
+        ...ownConcepts.filter((entry) => entry.text !== symbol.meaning).map((entry) => ({ text: entry.text, why: `Fel: det förklarar begreppet ${entry.term}.` })),
+      ];
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'begrepp',
+        prompt: {
+          grund: `I modellen ”${facts.modelTitle}”: vilken storhet beskriver symbolen ${symbol.symbol}?`,
+          medel: `Vilken betydelse har symbolen ${symbol.symbol} i modellen ”${facts.modelTitle}”?`,
+          avancerad: `I en fördjupad uppgift används modellen ”${facts.modelTitle}”. Vilken storhet anger symbolen ${symbol.symbol}?`,
+        }[tier],
+        correct: symbol.meaning,
+        correctWhy: `Rätt: ${symbol.symbol} står för ${symbol.meaning}.`,
+        wrong,
+        explanation: `I modellen ”${facts.modelTitle}” står ${symbol.symbol} för ${symbol.meaning}.`,
+      }));
+    }
+  }
+  if (facts.formula) {
+    const wrong = [
+      ...siblingPool(siblings, 'formula', [facts.formula]).slice(0, 3).map((entry) => ({ text: entry.text, why: `Fel: sambandet hör till kapitlet ”${entry.from}”.` })),
+      ...siblingPool(siblings, 'modelNote', [facts.formula, facts.modelNote]).slice(0, 3).map((entry) => ({ text: entry.text, why: `Fel: texten beskriver en annan modell.` })),
+    ];
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'begrepp',
+      prompt: {
+        grund: `Vilket samband hör till modellen ”${facts.modelTitle}” i kapitlet ”${title}”?`,
+        medel: `Vilken formel ska du utgå från i modellen ”${facts.modelTitle}”?`,
+        avancerad: `I en ny uppgift ska du använda modellen ”${facts.modelTitle}”. Vilket samband gäller?`,
+      }[tier],
+      correct: facts.formula,
+      correctWhy: `Rätt: modellen skrivs ${facts.formula}.`,
+      wrong,
+      explanation: `Modellen ”${facts.modelTitle}” anger sambandet ${facts.formula}.`,
+    }));
+  }
+
+  // Analys & orsak–verkan: läsa figurer, kedjor och slutsatser.
+  const conceptMap = facts.figures.find((item) => item.conceptMap);
+  if (conceptMap) {
+    if (tier === 'medel') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'analys',
+        prompt: `Läs begreppskartan ”${conceptMap.title}”: vilket begrepp är kopplat till området?`,
+        correct: facts.concepts[0],
+        correctWhy: `Rätt: ${facts.concepts[0]} står som en nod i begreppskartan.`,
+        wrong: conceptDistractors({ ...facts, concepts: [facts.concepts[0]] }, siblings),
+        explanation: `Begreppskartan kopplar samman ${facts.concepts.join(', ')} med området ${title.toLowerCase()}.`,
+        figure: conceptMap,
+      }));
+    } else if (tier === 'avancerad') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'analys',
+        prompt: `Figuren ”${conceptMap.title}” sammanfattar området. Vilken slutsats om begreppen stämmer?`,
+        correct: `Begreppen ${facts.concepts.join(', ')} hör ihop med ${title.toLowerCase()}.`,
+        correctWhy: 'Rätt: alla begrepp i figuren hör till samma område.',
+        wrong: fromOther(siblingPool(siblings, 'summary', [facts.summary]).slice(0, 4), 'slutsatsen'),
+        explanation: `Begreppskartan visar noderna ${facts.concepts.join(', ')} runt området ${title.toLowerCase()}.`,
+        figure: conceptMap,
+      }));
+    }
+  }
+  for (const figure of facts.figures.filter((item) => !item.conceptMap && item.caption).slice(0, 2)) {
+    if (tier === 'avancerad' || tier === 'grund') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'analys',
+        prompt: tier === 'grund'
+          ? `Läs figuren ”${figure.title}”: vilken detalj visas?`
+          : `Figuren ”${figure.title}” visar ett samband i kapitlet. Vilken förklaring hör till figuren?`,
+        correct: figure.caption,
+        correctWhy: 'Rätt: förklaringen beskriver figurens viktigaste detalj.',
+        wrong: fromOther(siblingPool(siblings, 'figures', facts.figures.map((item) => item.caption)), 'figuren'),
+        explanation: figure.caption,
+        figure,
+      }));
+    }
+  }
+  const partText = facts.parts[1]?.first || facts.parts[0]?.first || facts.summary;
+  if (partText) {
+    const wrong = [
+      ...fromOther(siblingPartTexts(siblings, facts.parts.map((part) => part.first)), 'kedjan'),
+      ...fromOther(siblingPool(siblings, 'summary', [facts.summary]), 'slutsatsen'),
+    ];
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'analys',
+      prompt: {
+        grund: `Vilken orsak–verkan-kedja stämmer enligt kapitlet ”${title}”?`,
+        medel: `I en ny text om ${title.toLowerCase()}: vilken orsak–verkan-kedja håller?`,
+        avancerad: `En elev analyserar ett nytt exempel om ${title.toLowerCase()}. Vilken orsak–verkan-kedja håller?`,
+      }[tier],
+      correct: partText,
+      correctWhy: 'Rätt: kedjan är hämtad från kapitlets förklaring.',
+      wrong,
+      explanation: `Kapitlet beskriver kedjan så här: ${partText}`,
+    }));
+  }
+  if (facts.summary) {
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'analys',
+      prompt: {
+        grund: `En elev sammanfattar kapitlet ”${title}”. Vilken slutsats bygger på kapitlets innehåll?`,
+        medel: `Vilken slutsats följer av kapitlets huvudidé om ${title.toLowerCase()}?`,
+        avancerad: `En elev drar en slutsats efter att ha läst kapitlet ”${title}”. Vilken slutsats håller?`,
+      }[tier],
+      correct: facts.summary,
+      correctWhy: 'Rätt: slutsatsen sammanfattar kapitlets innehåll.',
+      wrong: fromOther(siblingPool(siblings, 'summary', [facts.summary]).slice(0, 4), 'slutsatsen'),
+      explanation: facts.summary,
+    }));
+  }
+
+  // Beräkning & tillämpning: följa exempel, process och regler steg för steg.
+  for (const step of facts.exampleSteps.slice(0, 2)) {
+    const wrong = facts.exampleSteps
+      .filter((other) => other.text !== step.text)
+      .map((other) => ({ text: other.text, why: `Fel: det är steget ”${other.label}”.` }));
+    if (tier === 'grund') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'berakning',
+        prompt: `Du följer exemplet ”${facts.exampleTitle}”. Vad görs i steget ”${step.label}”?`,
+        correct: step.text,
+        correctWhy: `Rätt: steget ”${step.label}” innebär att ${step.text.charAt(0).toLowerCase()}${step.text.slice(1)}`,
+        wrong,
+        explanation: `I exemplet görs detta i steget ”${step.label}”: ${step.text}`,
+      }));
+    }
+  }
+  for (let index = 0; index < Math.min(2, facts.exampleSteps.length - 1); index++) {
+    const current = facts.exampleSteps[index];
+    const next = facts.exampleSteps[index + 1];
+    if (tier === 'medel') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'berakning',
+        prompt: `I exemplet ”${facts.exampleTitle}”: vilket steg kommer direkt efter ”${current.label}”?`,
+        correct: next.text,
+        correctWhy: `Rätt: efter ”${current.label}” följer steget ”${next.label}”.`,
+        wrong: facts.exampleSteps.filter((other) => other.text !== next.text).map((other) => ({ text: other.text, why: `Fel: det är steget ”${other.label}”.` })),
+        explanation: `Exemplet går i ordningen ${facts.exampleSteps.map((step) => step.label).join(' → ')}.`,
+      }));
+    }
+  }
+  if (facts.exampleSteps.length) {
+    const last = facts.exampleSteps[facts.exampleSteps.length - 1];
+    const wrong = facts.exampleSteps.slice(0, -1).map((other) => ({ text: other.text, why: `Fel: det är ett tidigare steg (”${other.label}”).` }));
+    if (tier === 'avancerad') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'berakning',
+        prompt: `I en ny uppgift följer du exemplet ”${facts.exampleTitle}” från början till slut. Vilket resultat kommer sist?`,
+        correct: last.text,
+        correctWhy: `Rätt: exemplet avslutas med steget ”${last.label}”.`,
+        wrong,
+        explanation: `Exemplet avslutas med ”${last.label}”: ${last.text}`,
+      }));
+    }
+  }
+  // Före/efter-frågor i exemplet ger alltid minst tre tillämpningsfrågor per
+  // nivå, även när lektionen saknar modellnot eller processnot.
+  for (const index of tier === 'avancerad' ? [1, 2] : tier === 'medel' ? [2] : []) {
+    if (index >= facts.exampleSteps.length) continue;
+    const previous = facts.exampleSteps[index - 1];
+    const current = facts.exampleSteps[index];
+    if (!previous || !current) continue;
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'berakning',
+      prompt: `Du följer exemplet ”${facts.exampleTitle}” i en ny uppgift. Vilket steg kommer direkt före ”${current.label}”?`,
+      correct: previous.text,
+      correctWhy: `Rätt: före ”${current.label}” kommer steget ”${previous.label}”.`,
+      wrong: facts.exampleSteps.filter((other) => other.text !== previous.text).map((other) => ({ text: other.text, why: `Fel: det är steget ”${other.label}”.` })),
+      explanation: `Exemplet går i ordningen ${facts.exampleSteps.map((step) => step.label).join(' → ')}.`,
+    }));
+  }
+  if (facts.steps.length) {
+    const first = facts.steps[0];
+    const wrong = facts.steps.slice(1).map((step) => ({ text: step.text, why: `Fel: det beskriver steget ”${step.label}”.` }));
+    if (tier === 'grund') {
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'berakning',
+        prompt: `Du arbetar med processen ”${facts.processTitle}”. Vad gör du i steget ”${first.label}”?`,
+        correct: first.text,
+        correctWhy: `Rätt: steget ”${first.label}” innebär att ${first.text.charAt(0).toLowerCase()}${first.text.slice(1)}`,
+        wrong,
+        explanation: `Första steget i processen är ”${first.label}”: ${first.text}`,
+        ...(figure ? { figure } : {}),
+      }));
+    } else if (tier === 'avancerad' && facts.steps.length > 1) {
+      const next = facts.steps[1];
+      items.push(makeQuestion(rand, {
+        tier,
+        type: 'berakning',
+        prompt: `Du tillämpar processen ”${facts.processTitle}” på en ny uppgift. Vilket steg kommer direkt efter ”${first.label}”?`,
+        correct: next.label,
+        correctWhy: `Rätt: efter ”${first.label}” följer ”${next.label}”.`,
+        wrong: facts.steps.filter((step) => step.label !== next.label).map((step) => ({ text: step.label, why: `Fel: ”${step.label}” kommer inte direkt efter ”${first.label}”.` })),
+        explanation: `Processen går i ordningen ${facts.steps.map((step) => step.label).join(' → ')}.`,
+        ...(figure ? { figure } : {}),
+      }));
+    }
+  }
+  if (facts.processNote) {
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'berakning',
+      prompt: {
+        grund: `Vilken regel ska du följa när du arbetar med processen ”${facts.processTitle}”?`,
+        medel: `Inför en ny uppgift: vilken regel gäller för processen ”${facts.processTitle}”?`,
+        avancerad: `Du ska tillämpa processen ”${facts.processTitle}” på ett nytt exempel. Vilken regel är viktigast?`,
+      }[tier],
+      correct: facts.processNote,
+      correctWhy: 'Rätt: det är processens uttalade regel.',
+      wrong: fromOther(siblingPool(siblings, 'processNote', [facts.processNote]).slice(0, 4), 'regeln'),
+      explanation: `Regeln i processen ”${facts.processTitle}”: ${facts.processNote}`,
+      ...(figure ? { figure } : {}),
+    }));
+  }
+  if (facts.modelNote) {
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'berakning',
+      prompt: {
+        grund: `Vad ska du tänka på när du använder modellen ”${facts.modelTitle}”?`,
+        medel: `I en ny uppgift med modellen ”${facts.modelTitle}”: vilket påpekande är viktigast?`,
+        avancerad: `Du tillämpar modellen ”${facts.modelTitle}” i ett nytt sammanhang. Vilket påpekande avgör om svaret blir rätt?`,
+      }[tier],
+      correct: facts.modelNote,
+      correctWhy: 'Rätt: det är modellens viktigaste påpekande.',
+      wrong: fromOther(siblingPool(siblings, 'modelNote', [facts.modelNote]).slice(0, 4), 'påpekandet'),
+      explanation: `Modellen ”${facts.modelTitle}” påminner om: ${facts.modelNote}`,
+    }));
+  }
+
+  // Felanalys & bedömning: hitta och rätta vanliga missuppfattningar.
+  for (const item of facts.myths.slice(0, 3)) {
+    const wrong = [
+      ...facts.myths.filter((other) => other.myth !== item.myth).map((other) => ({ text: other.myth, why: 'Fel: det är en annan missuppfattning, inte rättelsen.' })),
+      ...facts.myths.filter((other) => other.correction !== item.correction).map((other) => ({ text: other.correction, why: `Fel: rättelsen hör till påståendet ”${other.myth}”.` })),
+    ];
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'felanalys',
+      prompt: {
+        grund: `En elev säger: ”${item.myth}”. Vad är rätt?`,
+        medel: `En elev har missförstått kapitlet och säger: ”${item.myth}”. Vilken rättelse stämmer?`,
+        avancerad: `En elev påstår: ”${item.myth}”. Vilket svar visar att påståendet är fel?`,
+      }[tier],
+      correct: item.correction,
+      correctWhy: `Rätt: ${item.correction}`,
+      wrong,
+      explanation: `Påståendet ”${item.myth}” stämmer inte. ${item.correction}`,
+    }));
+  }
+  const siblingConcepts = siblingPool(siblings, 'concepts', facts.concepts).slice(0, 4);
+  if (siblingConcepts.length) {
+    items.push(makeQuestion(rand, {
+      tier,
+      type: 'felanalys',
+      prompt: {
+        grund: `Vilket begrepp hör INTE till kapitlet ”${title}”?`,
+        medel: `Vilket begrepp hör till ett annat kapitel än ”${title}”?`,
+        avancerad: `En elev blandar ihop två kapitel. Vilket begrepp hör inte till ”${title}”?`,
+      }[tier],
+      correct: siblingConcepts[0].text,
+      correctWhy: `Rätt: ${siblingConcepts[0].text} hör till kapitlet ”${siblingConcepts[0].from}”.`,
+      wrong: facts.concepts.slice(0, 3).map((concept) => ({ text: concept, why: `Fel: ${concept} är ett av kapitlets egna begrepp.` })),
+      explanation: `Kapitlets begrepp är ${facts.concepts.join(', ')}. ${siblingConcepts[0].text} hör till ett annat kapitel.`,
+    }));
+  }
+
+  return items.filter(Boolean);
+}
+
+/**
  * Väljer ut nivåns frågor och ser till att figurfrågorna ryms. Frågorna är
  * fler än tio, och utan detta skulle figurfrågorna (som byggs sist) falla bort.
  */
 function selectQuestions(items, count) {
+  return items.slice(0, count);
+}
+
+/** @deprecated Behålls för äldre anrop; använd selectBalancedQuestions. */
+function selectLegacyQuestions(items, count) {
   if (items.length <= count) return items.slice(0, count);
   const chosen = items.slice(0, count);
   const figureIndices = items.map((item, index) => (item.figure ? index : -1)).filter((index) => index >= 0);
@@ -943,7 +1295,11 @@ export function buildChapterQuiz(chapter, options = {}) {
         : tier.id === 'medel'
           ? medelQuestions(facts, siblings, rand, figure)
           : avanceradQuestions(facts, siblings, rand, figure);
-    const pool = dedupe(built);
+    const support = supportQuestions(facts, siblings, rand, figure, tier.id);
+    // De eviga stödfrågorna (innebörd, tillämpning, analys och felanalys) går
+    // före de äldre rubrikfrågorna, så att quizet inte fastnar i att låta
+    // eleven gissa kapitelrubriker.
+    const pool = dedupe([...support, ...built]);
     const unique = pool.filter((item) => !usedPrompts.has(item.prompt.toLowerCase()));
     if (unique.length < tier.count) {
       for (const item of pool) {
@@ -954,7 +1310,19 @@ export function buildChapterQuiz(chapter, options = {}) {
     if (unique.length < tier.count) {
       throw new Error(`Kapitlet ”${facts.title}” gav bara ${unique.length} ${tier.id}-frågor (kräver ${tier.count}) [${unique.map((item) => item.type).join(', ')}].`);
     }
-    const selectedQuestions = selectQuestions(unique, tier.count);
+    let selectedQuestions = selectBalancedQuestions(unique, tier.id, tier.count, usedPrompts).map(universalizeQuestion);
+    if (selectedQuestions.length < tier.count) {
+      // Sista utvägen: fyll på med återstående frågor på samma nivå.
+      for (const item of unique.map(universalizeQuestion)) {
+        if (selectedQuestions.length >= tier.count) break;
+        if (usedPrompts.has(item.prompt.toLowerCase())) continue;
+        if (selectedQuestions.some((chosen) => chosen.prompt.toLowerCase() === item.prompt.toLowerCase())) continue;
+        selectedQuestions.push(item);
+      }
+    }
+    if (selectedQuestions.length < tier.count) {
+      throw new Error(`Kapitlet ”${facts.title}” gav bara ${selectedQuestions.length} ${tier.id}-frågor efter balansering.`);
+    }
     for (const item of selectedQuestions) usedPrompts.add(item.prompt.toLowerCase());
     tiers[tier.id] = selectedQuestions.map((item, index) => ({
       id: `${tier.id}-${index + 1}`,
@@ -969,9 +1337,12 @@ export function buildChapterQuiz(chapter, options = {}) {
 
 /** Sant om kapitlets frågebank klarar standarden. */
 export function quizMeetsStandard(quiz) {
-  return QUIZ_TIERS.every((tier) => {
+  const basic = QUIZ_TIERS.every((tier) => {
     const list = quiz.tiers[tier.id] ?? [];
     if (list.length !== tier.count) return false;
     return new Set(list.map((q) => q.prompt.toLowerCase())).size === tier.count;
   });
+  return basic && universalBalanceIssues(quiz.tiers ? { tierQuestions: quiz.tiers } : quiz).length === 0;
 }
+
+export { UNIVERSAL_TYPES };

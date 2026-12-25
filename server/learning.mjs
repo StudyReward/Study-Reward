@@ -10,6 +10,7 @@ import { chapterForArea, chaptersFor } from '../content/chapters.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
 import { getGymQuiz } from '../content/gymnasium/quiz.mjs';
 import { getGymChapters, getGymSubject, getGymLevel } from '../content/gymnasium/index.mjs';
+import { toPremiumQuestion, universalizeQuestion } from '../content/universal-question.mjs';
 
 export const TIER_POINTS = { grund: 1, medel: 2, avancerad: 3 };
 
@@ -159,7 +160,12 @@ export function grundSubjectBank(profile, subjectId) {
   for (const area of areas) {
     const quiz = getAreaQuiz(area.key);
     const list = quiz?.all ?? [];
-    for (const question of list) {
+    for (const raw of list) {
+      const question = toPremiumQuestion(universalizeQuestion(raw), {
+        areaTitle: area.title,
+        subjectName: subject?.name ?? subjectId,
+        grade: String(profile.scope),
+      });
       questions.push({
         ...question,
         key: questionKeyOf(area.key, question),
@@ -189,7 +195,12 @@ export function gymSubjectBank(subjectId, levelId) {
   for (const chapter of getGymChapters(subjectId, levelId)) {
     const areaKey = `gym:${subjectId}:${levelId}:${chapter.slug}`;
     const quiz = getGymQuiz(subjectId, levelId, chapter.slug);
-    for (const question of quiz?.all ?? []) {
+    for (const raw of quiz?.all ?? []) {
+      const question = toPremiumQuestion(universalizeQuestion(raw), {
+        areaTitle: chapter.title,
+        subjectName: subject?.name ?? subjectId,
+        grade: level?.label ?? levelId,
+      });
       questions.push({
         ...question,
         key: questionKeyOf(areaKey, question),

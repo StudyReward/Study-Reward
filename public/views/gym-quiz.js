@@ -146,7 +146,10 @@ async function runner(ctx, meta, tier, back, query) {
       <section class="card question-card">
         <div class="between" style="align-items:flex-start;gap:12px">
           <h3 style="margin:0">${esc(q.prompt)}</h3>
-          <span class="badge gray">${esc(quiz.tiers.find((t) => t.id === q.tier)?.short || q.tier)}</span>
+          <div class="row" style="gap:6px;justify-content:flex-end;flex-wrap:wrap">
+            ${q.typeName ? `<span class="badge">${esc(q.typeName)}</span>` : ''}
+            <span class="badge gray">${esc(quiz.tiers.find((t) => t.id === q.tier)?.short || q.tier)}</span>
+          </div>
         </div>
         ${figureHtml(q.figure)}
         <div class="options">
@@ -232,7 +235,10 @@ async function runner(ctx, meta, tier, back, query) {
           const q = quiz.questions[i];
           return `<div class="result-item ${r.correct ? 'ok' : 'bad'}">
             <div class="between" style="align-items:flex-start">
-              <b>${esc(q.prompt)}</b>
+              <div>
+                <b>${esc(q.prompt)}</b>
+                ${q.typeName ? `<div class="muted tiny" style="margin-top:2px">${esc(q.typeName)}</div>` : ''}
+              </div>
               <span class="badge ${r.correct ? 'green' : 'gray'}">${r.correct ? 'Rätt' : 'Fel'}</span>
             </div>
             ${figureHtml(q.figure)}

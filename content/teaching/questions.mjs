@@ -4,6 +4,7 @@
 
 import { getAreas } from '../catalog.mjs';
 import { getConceptEntry } from './index.mjs';
+import { universalType, typeName } from '../universal-question.mjs';
 
 const cap = (value) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value);
 
@@ -39,13 +40,17 @@ function optionsFor(correct, pool, offset) {
 function question(prompt, correct, pool, explanation, difficulty, type, offset) {
   const options = optionsFor(correct, pool, offset);
   if (options.length !== 4 || new Set(options).size !== 4) return null;
+  const typeId = universalType(type);
   return {
     prompt,
     options,
     correctIndex: options.indexOf(correct),
     explanation,
     difficulty,
-    type,
+    tier: difficulty === 'fordjupning' ? 'avancerad' : difficulty,
+    type: typeId,
+    typeName: typeName(typeId),
+    optionExplanations: options.map((option) => (option === correct ? `Rätt: ${explanation}` : 'Fel: alternativet stämmer inte med områdets innehåll.')),
   };
 }
 
@@ -325,7 +330,7 @@ export function buildTeachingQuestions(resolved, count = 30) {
 export function buildTeachingExercises(resolved, count = 6) {
   const questions = buildTeachingQuestions(resolved, 30);
   if (!questions) return null;
-  const preferred = questions.filter((item) => item.type === 'exempel' || item.type === 'påstående' || item.type === 'skillnad');
+  const preferred = questions.filter((item) => item.type === 'analys' || item.type === 'berakning' || item.type === 'felanalys');
   const chosen = [];
   for (const item of preferred) {
     if (chosen.length >= count) break;

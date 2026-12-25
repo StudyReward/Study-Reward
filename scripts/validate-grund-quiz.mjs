@@ -4,6 +4,7 @@
 
 import { getSubjects, getAreas } from '../content/catalog.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
+import { UNIVERSAL_TYPE_IDS, canonicalType, universalBalanceIssues } from '../content/universal-question.mjs';
 
 // Matematik valideras separat i scripts/validate-math.mjs (räkneuppgifter utan
 // figurer), så den här kontrollen gäller övriga ämnen.
@@ -26,12 +27,15 @@ for (const key of keys) {
     const quiz = getAreaQuiz(key);
     if (!quiz) throw new Error('området saknas');
     if (quiz.all.length !== 30) throw new Error(`30 frågor krävs, fick ${quiz.all.length}`);
+    const balance = universalBalanceIssues(quiz);
+    if (balance.length) throw new Error(balance[0]);
     let figures = 0;
     for (const tier of ['grund', 'medel', 'avancerad']) {
       const list = quiz.tierQuestions[tier] ?? [];
       if (list.length !== 10) throw new Error(`${tier}: 10 frågor krävs, fick ${list.length}`);
       if (new Set(list.map((q) => q.prompt)).size !== 10) throw new Error(`${tier}: dubbletter`);
       for (const q of list) {
+        if (!UNIVERSAL_TYPE_IDS.includes(canonicalType(q.type))) throw new Error(`ogiltig frågetyp: ${q.type}`);
         if (q.options.length !== 4) throw new Error('fyra alternativ krävs');
         if (new Set(q.options).size !== 4) throw new Error('alternativen är inte unika');
         if (!(q.correctIndex >= 0 && q.correctIndex < 4)) throw new Error('correctIndex saknas');
@@ -40,7 +44,14 @@ for (const key of keys) {
           throw new Error('förklaring per alternativ saknas');
         }
         questions++;
-        if (q.figure?.svg) { figures++; figureQuestions++; }
+        if (q.figure) {
+          if (!q.figure.svg || !/<svg[\s>]/u.test(q.figure.svg) || !/viewBox=/u.test(q.figure.svg)) throw new Error('figuren saknar giltig SVG');
+          if (!q.figure.title) throw new Error('figuren saknar titel');
+          if (!q.figure.caption && !q.figure.alt) throw new Error('figuren saknar beskrivning');
+          if (!q.explanation.includes(q.figure.title)) throw new Error('förklaringen saknar figurens kritiska detalj');
+          if (/<image[\s>]|href=["']https?:/iu.test(q.figure.svg)) throw new Error('figuren använder extern bild');
+          figures++; figureQuestions++;
+        }
       }
     }
     if (!figures) throw new Error('ingen figurfråga');

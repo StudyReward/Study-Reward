@@ -507,7 +507,10 @@ function quizRunner(ctx, quiz, opts = {}) {
         </div>
         <div class="between" style="align-items:flex-start;gap:12px">
           <h3 style="margin:0">${esc(q.prompt)}</h3>
-          <span class="badge gray">${esc(q.difficulty || tierName)}</span>
+          <div class="row" style="gap:6px;justify-content:flex-end;flex-wrap:wrap">
+            ${q.typeName ? `<span class="badge">${esc(q.typeName)}</span>` : ''}
+            <span class="badge gray">${esc(q.difficulty || tierName)}</span>
+          </div>
         </div>
         ${opts.showAreas && q.areaTitle ? `<p class="muted tiny" style="margin:6px 0 0">${esc(q.areaTitle)}</p>` : ''}
         <div class="question-audio" data-audio-question>${audioControl(q.prompt, 'Lyssna på frågan')}</div>
@@ -630,7 +633,7 @@ function quizRunner(ctx, quiz, opts = {}) {
             <div class="between" style="align-items:flex-start">
               <div>
                 <b>${esc(q.prompt)}</b>
-                ${opts.showAreas && r.areaTitle ? `<div class="muted tiny" style="margin-top:2px">${esc(r.areaTitle)}</div>` : ''}
+                ${opts.showAreas && r.areaTitle ? `<div class="muted tiny" style="margin-top:2px">${esc(r.areaTitle)}${q.typeName ? ` · ${esc(q.typeName)}` : ''}</div>` : (q.typeName ? `<div class="muted tiny" style="margin-top:2px">${esc(q.typeName)}</div>` : '')}
               </div>
               <span class="badge ${r.correct ? 'green' : 'gray'}">${r.correct ? 'Rätt' : 'Fel'}</span>
             </div>

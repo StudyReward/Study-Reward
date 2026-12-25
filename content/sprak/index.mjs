@@ -15,6 +15,14 @@ import { tyskaGym } from './tyska-gym.mjs';
 import { italienska } from './italienska.mjs';
 import { GRUND_LEVELS, GYM_LEVELS, SPRak_AREAS, areasForLevel, levelById } from './levels.mjs';
 import { buildConceptMapFigure } from '../quiz-standard.mjs';
+import {
+  UNIVERSAL_TYPES,
+  universalType,
+  typeName,
+  withFigureExplanation,
+  selectBalancedQuestions,
+  universalizeQuestion,
+} from '../universal-question.mjs';
 
 const LANGUAGES = [
   { ...spanska, grund: spanska.levels, gym: spanska.levels },
@@ -293,13 +301,19 @@ function question({ tier, type, prompt, correct, wrong, explanation, figure = nu
   }
   if (options.length < 4) return null;
   const mixed = shuffle(options, prompt.length + prompt.charCodeAt(0));
+  const typeId = universalType(type);
+  const baseExplanation = clean(explanation) || ok;
+  const figureInfo = /** @type {any} */ (figure);
   return {
     tier,
-    type,
+    type: typeId,
+    typeName: typeName(typeId),
     prompt: clean(prompt),
     options: mixed.map((option) => option.text),
     correctIndex: mixed.findIndex((option) => option.ok),
-    explanation: clean(explanation) || ok,
+    explanation: figureInfo
+      ? withFigureExplanation(baseExplanation, figureInfo, figureInfo.caption)
+      : baseExplanation,
     optionExplanations: mixed.map((option) => option.why),
     ...(figure ? { figure } : {}),
   };
@@ -315,7 +329,7 @@ const otherTargets = (list, skip) =>
  * Bygger 30 frågor (10 per nivå) för ett område. Frågorna hämtas från nivåns
  * eget material och testar betydelse, form, läsförståelse, dialog och kultur.
  */
-export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) {
+function buildLanguageQuizLegacy({ languageId, levelId, areaSlug, areaTitle }) {
   const found = languageLevel(languageId, levelId);
   if (!found) return null;
   const { language, data, level } = found;
@@ -545,6 +559,323 @@ export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) 
     tierQuestions,
     all: [...tierQuestions.grund, ...tierQuestions.medel, ...tierQuestions.avancerad],
   };
+}
+
+/**
+ * Bygger 30 frågor (10 per nivå) med samma fyra eviga typer som övriga
+ * ämnen. Varje typ fylls från språkets eget material: ord och fraser
+ * (begrepp/tillämpning), grammatik och verbformer (tillämpning), texter,
+ * dialoger och begreppskarta (analys) samt vanliga missuppfattningar
+ * (felanalys). Nivåerna får 3/3/2/2 frågor av varje typ så att setet blir
+ * 7/8/8/7 och varje typ finns på alla nivåer.
+ */
+export function buildLanguageQuiz({ languageId, levelId, areaSlug, areaTitle }) {
+  const found = languageLevel(languageId, levelId);
+  if (!found) return null;
+  const { language, data, level } = found;
+  const area = SPRak_AREAS.find((item) => item.slug === areaSlug) ?? SPRak_AREAS[0];
+  const label = nameOrTitle(language);
+  const title = areaTitle ?? area.title;
+  const candidates = [];
+
+  const add = (spec) => {
+    const item = question(spec);
+    if (item) candidates.push(item);
+  };
+
+  const uniqueWrong = (pool, correct, why, limit = 3) => {
+    const out = [];
+    const seen = new Set([clean(correct).toLowerCase()]);
+    for (const entry of pool ?? []) {
+      const value = clean(typeof entry === 'string' ? entry : entry?.text);
+      if (!value || seen.has(value.toLowerCase())) continue;
+      seen.add(value.toLowerCase());
+      out.push({ text: value, why: typeof why === 'function' ? why(entry) : why });
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  const words = (data.w ?? []).map(([target, sv]) => ({ target: clean(target), sv: clean(sv) }));
+  const phrases = (data.p ?? []).map(([target, sv]) => ({ target: clean(target), sv: clean(sv) }));
+  const verbForms = (data.v ?? []).flatMap((verb) => verb.forms.map(([form, sv]) => ({ text: clean(form), sv: clean(sv), inf: clean(verb.inf) })));
+  const grammar = (data.g ?? []).map((point) => ({ title: clean(point.title), rule: clean(point.rule), examples: point.examples.map(([target, sv]) => ({ text: clean(target), sv: clean(sv) })) }));
+  const examples = grammar.flatMap((point) => point.examples.map((example) => ({ ...example, rule: point.title })));
+  const dialogue = data.d.lines.map(([who, target, sv]) => ({ who: clean(who), text: clean(target), sv: clean(sv) }));
+  const culture = (data.c ?? []).map(([heading, text]) => ({ title: clean(heading), text: clean(text) }));
+  const pitfalls = (data.pit ?? []).map(([myth, correction]) => ({ myth: clean(myth), correction: clean(correction) }));
+  const allTexts = [
+    ...words.map((word) => word.sv), ...phrases.map((phrase) => phrase.sv),
+    ...verbForms.map((form) => form.text), ...grammar.map((point) => point.rule),
+    ...culture.map((item) => item.text), ...dialogue.map((line) => line.sv),
+  ];
+  const wrongMeaning = (skip, fallbackPool = []) => [
+    ...uniqueWrong(words.map((word) => ({ text: word.sv, from: word.target })), skip, (entry) => `Fel: ”${entry.from}” betyder något annat.`),
+    ...uniqueWrong(phrases.map((phrase) => ({ text: phrase.sv, from: phrase.target })), skip, (entry) => `Fel: frasen ”${entry.from}” betyder något annat.`),
+    ...uniqueWrong(fallbackPool, skip, 'Fel: betydelsen hör till ett annat ord eller en annan fras.'),
+  ];
+  const wrongTarget = (skip, fallbackPool = []) => [
+    ...uniqueWrong(words.map((word) => ({ text: word.target, sv: word.sv })), skip, (entry) => `Fel: ”${entry.text}” betyder ${entry.sv}.`),
+    ...uniqueWrong(phrases.map((phrase) => ({ text: phrase.target, sv: phrase.sv })), skip, (entry) => `Fel: ”${entry.text}” betyder ${entry.sv}.`),
+    ...uniqueWrong(fallbackPool, skip, 'Fel: uttrycket betyder något annat.'),
+  ];
+  const wrongForms = (skip) => uniqueWrong(verbForms, skip, (entry) => `Fel: formen ”${entry.text}” betyder ${entry.sv}.`);
+  const wrongExamples = (correct, ruleTitle) => [
+    ...uniqueWrong(examples.filter((example) => example.rule !== ruleTitle), correct, (entry) => `Fel: exemplet hör till regeln ”${entry.rule}”.`),
+    ...uniqueWrong(examples.filter((example) => example.rule === ruleTitle), correct, 'Fel: exemplet tillämpar inte regeln på det sätt som frågan avser.'),
+  ];
+  const wrongDialogueLines = (skip) => uniqueWrong(dialogue, skip, (entry) => `Fel: repliken säger ${entry.who}: ${entry.sv}.`);
+  const wrongDialogueMeanings = (skip) => uniqueWrong(dialogue.map((line) => ({ text: line.sv, who: line.who, target: line.text })), skip, (entry) => `Fel: det är betydelsen av ”${entry.target}”.`);
+  const wrongReadingOptions = (questionItem) => questionItem.options
+    .map((option, index) => ({ text: option, index }))
+    .filter((item) => item.index !== questionItem.answer)
+    .map((item) => ({ text: item.text, why: 'Fel: svaret stöds inte av texten.' }));
+
+  // Begrepp & definition – ord, fraser och deras betydelse.
+  for (const word of words) {
+    add({
+      tier: 'grund', type: 'begrepp',
+      prompt: `Vad betyder ”${word.target}” på svenska?`,
+      correct: word.sv,
+      wrong: wrongMeaning(word.sv),
+      explanation: `${word.target} betyder ${word.sv}.`,
+    });
+    add({
+      tier: 'medel', type: 'begrepp',
+      prompt: `I en ny mening möter du ordet ”${word.target}”. Vilken betydelse passar?`,
+      correct: word.sv,
+      wrong: wrongMeaning(word.sv),
+      explanation: `I det nya sammanhanget betyder ${word.target} fortfarande ${word.sv}.`,
+    });
+    add({
+      tier: 'avancerad', type: 'begrepp',
+      prompt: `Vilket ord på ${label.toLowerCase()} motsvarar ”${word.sv}”?`,
+      correct: word.target,
+      wrong: wrongTarget(word.target),
+      explanation: `${word.sv} heter ${word.target} på ${label.toLowerCase()}.`,
+    });
+  }
+  for (const phrase of phrases) {
+    add({
+      tier: 'grund', type: 'begrepp',
+      prompt: `Vad betyder frasen ”${phrase.target}”?`,
+      correct: phrase.sv,
+      wrong: wrongMeaning(phrase.sv),
+      explanation: `${phrase.target} betyder ${phrase.sv}.`,
+    });
+    add({
+      tier: 'medel', type: 'begrepp',
+      prompt: `Vad betyder frasen ”${phrase.target}” i ett samtal?`,
+      correct: phrase.sv,
+      wrong: wrongMeaning(phrase.sv),
+      explanation: `Frasen ${phrase.target} betyder ${phrase.sv} och används i samtal.`,
+    });
+    add({
+      tier: 'avancerad', type: 'begrepp',
+      prompt: `Vilken fras betyder ”${phrase.sv}”?`,
+      correct: phrase.target,
+      wrong: wrongTarget(phrase.target),
+      explanation: `${phrase.sv} säger man ${phrase.target}.`,
+    });
+  }
+
+  // Beräkning & tillämpning – verbformer och grammatikregler i bruk.
+  for (const form of verbForms) {
+    add({
+      tier: 'grund', type: 'berakning',
+      prompt: `Vilken form av verbet ${form.inf} hör till ”${form.sv}”?`,
+      correct: form.text,
+      wrong: wrongForms(form.text),
+      explanation: `${form.sv} heter ${form.text} (verb ${form.inf}).`,
+    });
+    add({
+      tier: 'medel', type: 'berakning',
+      prompt: `Vilken form av verbet ${form.inf} används för att säga ”${form.sv}”?`,
+      correct: form.text,
+      wrong: wrongForms(form.text),
+      explanation: `För att säga ${form.sv} används formen ${form.text}.`,
+    });
+    add({
+      tier: 'avancerad', type: 'berakning',
+      prompt: `En elev ska säga ”${form.sv}” med verbet ${form.inf}. Vilken form ska eleven välja?`,
+      correct: form.text,
+      wrong: wrongForms(form.text),
+      explanation: `${form.sv} uttrycks med ${form.text}, som är rätt form av ${form.inf}.`,
+    });
+  }
+  for (const phrase of phrases) {
+    add({
+      tier: 'medel', type: 'berakning',
+      prompt: `Vilken fras ska du använda när du vill säga ”${phrase.sv}”?`,
+      correct: phrase.target,
+      wrong: wrongTarget(phrase.target),
+      explanation: `${phrase.sv} säger man ${phrase.target}.`,
+    });
+    add({
+      tier: 'avancerad', type: 'berakning',
+      prompt: `Du ska uttrycka ”${phrase.sv}” i ett samtal. Vilken fras passar?`,
+      correct: phrase.target,
+      wrong: wrongTarget(phrase.target),
+      explanation: `I samtalet passar frasen ${phrase.target} för ${phrase.sv}.`,
+    });
+  }
+  for (const point of grammar) {
+    const otherExamples = examples.filter((example) => example.rule !== point.title);
+    if (otherExamples.length < 3) continue;
+    point.examples.forEach((example, index) => {
+      const tier = index === 0 ? 'grund' : index === 1 ? 'medel' : 'avancerad';
+      add({
+        tier, type: 'berakning',
+        prompt: tier === 'grund'
+          ? `Vilket exempel hör till regeln ”${point.title}”?`
+          : tier === 'medel'
+            ? `Vilket exempel tillämpar regeln ”${point.title}” korrekt?`
+            : `En elev ska använda regeln ”${point.title}”. Vilket exempel visar rätt användning?`,
+        correct: example.text,
+        wrong: wrongExamples(example.text, point.title),
+        explanation: `${point.title}: ${point.rule} Exempel: ${example.text} (${example.sv}).`,
+      });
+    });
+  }
+
+  // Analys & orsak–verkan – läsa text, dialog och begreppskarta.
+  const conceptMap = buildConceptMapFigure(title, area.concepts);
+  if (conceptMap) {
+    const concept = area.concepts[0];
+    const wrong = uniqueWrong(words.map((word) => word.target), concept, 'Fel: det är ett ord ur nivån, inte ett begrepp i området.');
+    const extraWrong = uniqueWrong(allTexts, concept, 'Fel: begreppet finns inte som nod i begreppskartan.');
+    add({
+      tier: 'grund', type: 'analys',
+      prompt: `Läs begreppskartan: vilket begrepp hör till ${title.toLowerCase()}?`,
+      correct: concept,
+      wrong: [...wrong, ...extraWrong],
+      explanation: `Begreppskartan visar noderna ${area.concepts.join(', ')} runt området ${title.toLowerCase()}; ${concept} är en av noderna.`,
+      figure: conceptMap,
+    });
+  }
+  (data.r?.questions ?? []).forEach((item, index) => {
+    add({
+      tier: index === 0 ? 'grund' : 'medel', type: 'analys',
+      prompt: `Läs texten ”${clean(data.r.title)}”: ${clean(item.q)}`,
+      correct: item.options[item.answer],
+      wrong: wrongReadingOptions(item),
+      explanation: `Texten säger: ${data.r.text.join(' ')}`,
+    });
+    add({
+      tier: 'avancerad', type: 'analys',
+      prompt: `En elev analyserar texten ”${clean(data.r.title)}”. ${clean(item.q)}`,
+      correct: item.options[item.answer],
+      wrong: wrongReadingOptions(item),
+      explanation: `Slutsatsen bygger på texten: ${data.r.text.join(' ')}`,
+    });
+  });
+  dialogue.slice(0, 3).forEach((line) => {
+    add({
+      tier: 'grund', type: 'analys',
+      prompt: `I dialogen ”${clean(data.d.title)}”: vilken replik säger ${line.who}?`,
+      correct: line.text,
+      wrong: wrongDialogueLines(line.text),
+      explanation: `${line.who}: ${line.text} – ${line.sv}`,
+    });
+  });
+  dialogue.slice(3, 6).forEach((line) => {
+    add({
+      tier: 'medel', type: 'analys',
+      prompt: `I dialogen ”${clean(data.d.title)}”: vad svarar ${line.who}?`,
+      correct: line.text,
+      wrong: wrongDialogueLines(line.text),
+      explanation: `${line.who} svarar: ${line.text} (${line.sv}).`,
+    });
+  });
+  dialogue.slice(0, 4).forEach((line) => {
+    add({
+      tier: 'avancerad', type: 'analys',
+      prompt: `I dialogen ”${clean(data.d.title)}”: vad betyder repliken ”${line.text}”?`,
+      correct: line.sv,
+      wrong: wrongDialogueMeanings(line.sv),
+      explanation: `Repliken ${line.text} betyder ${line.sv} i sammanhanget.`,
+    });
+  });
+  culture.forEach((item) => {
+    const wrong = [
+      ...uniqueWrong(culture.filter((other) => other.title !== item.title), item.text, (entry) => `Fel: påståendet handlar om ${entry.title}, inte ${item.title}.`),
+      ...uniqueWrong(allTexts, item.text, 'Fel: påståendet hör till en annan del av språkets innehåll.'),
+    ];
+    add({
+      tier: 'avancerad', type: 'analys',
+      prompt: `Vilket påstående om ${item.title.toLowerCase()} stämmer?`,
+      correct: item.text,
+      wrong,
+      explanation: `${item.title}: ${item.text}`,
+    });
+  });
+
+  // Felanalys & bedömning – vanliga missuppfattningar och deras rättelser.
+  pitfalls.forEach((pitfall) => {
+    const wrong = [
+      ...uniqueWrong(pitfalls.filter((other) => other.myth !== pitfall.myth).map((other) => other.myth), pitfall.correction, 'Fel: påståendet är en annan vanlig missuppfattning.'),
+      ...uniqueWrong(pitfalls.filter((other) => other.correction !== pitfall.correction).map((other) => other.correction), pitfall.correction, (entry) => `Fel: rättelsen hör till ett annat påstående.`),
+      ...uniqueWrong(allTexts, pitfall.correction, 'Fel: det förklarar inte varför påståendet är en missuppfattning.'),
+    ];
+    add({
+      tier: 'grund', type: 'felanalys',
+      prompt: `En elev säger: ”${pitfall.myth}”. Vad är rätt?`,
+      correct: pitfall.correction,
+      wrong,
+      explanation: `Påståendet ”${pitfall.myth}” är en missuppfattning. ${pitfall.correction}`,
+    });
+    add({
+      tier: 'medel', type: 'felanalys',
+      prompt: `En elev påstår: ”${pitfall.myth}”. Vilken rättelse stämmer?`,
+      correct: pitfall.correction,
+      wrong,
+      explanation: `Rättelse: ${pitfall.correction} Det är fel att påstå att ${pitfall.myth.charAt(0).toLowerCase()}${pitfall.myth.slice(1)}`,
+    });
+    add({
+      tier: 'avancerad', type: 'felanalys',
+      prompt: `Någon påstår: ”${pitfall.myth}”. Vilket svar visar att påståendet är fel?`,
+      correct: pitfall.correction,
+      wrong,
+      explanation: `Påståendet är fel eftersom ${pitfall.correction.charAt(0).toLowerCase()}${pitfall.correction.slice(1)}`,
+    });
+  });
+
+  const tiers = { grund: [], medel: [], avancerad: [] };
+  const used = new Set();
+  for (const tierId of ['grund', 'medel', 'avancerad']) {
+    const own = candidates.filter((item) => item.tier === tierId);
+    let chosen = selectBalancedQuestions(own, tierId, 10, used);
+    if (chosen.length < 10) {
+      const leftovers = candidates.filter((item) => !used.has(item.prompt.toLowerCase()) && !chosen.some((picked) => picked.prompt.toLowerCase() === item.prompt.toLowerCase()));
+      chosen = [...chosen, ...leftovers.map(universalizeQuestion)].slice(0, 10);
+    }
+    if (chosen.length < 10) {
+      throw new Error(`Moderna språk: ${languageId}/${levelId}/${area.slug} gav bara ${chosen.length} ${tierId}-frågor.`);
+    }
+    chosen.forEach((item) => used.add(item.prompt.toLowerCase()));
+    tiers[tierId] = chosen.map(universalizeQuestion);
+  }
+
+  const withIds = (list, tier) => list.map((item, index) => ({ id: `${tier}-${index + 1}`, ...item }));
+  const tierQuestions = {
+    grund: withIds(tiers.grund, 'grund'),
+    medel: withIds(tiers.medel, 'medel'),
+    avancerad: withIds(tiers.avancerad, 'avancerad'),
+  };
+  return {
+    key: `sprak:${languageId}:${levelId}:${area.slug}`,
+    engine: 'sprak',
+    subject: { id: language.id, name: language.name, icon: language.icon },
+    level: { id: level.id, label: level.label, cefr: level.cefr },
+    area: { slug: area.slug, title: area.title, summary: area.summary },
+    types: UNIVERSAL_TYPES,
+    tierQuestions,
+    all: [...tierQuestions.grund, ...tierQuestions.medel, ...tierQuestions.avancerad],
+  };
+}
+
+function nameOrTitle(language) {
+  return language?.name ?? 'språket';
 }
 
 // ---------------------------------------------------------------- gymnasiet

@@ -6,6 +6,9 @@ import { getAreas, resolveAreaKey } from './catalog.mjs';
 import { getFeaturedExercises, getFeaturedQuestions } from './featured-swedish.mjs';
 import { buildTeachingExercises, buildTeachingQuestions } from './teaching/questions.mjs';
 import { getAreaQuiz } from './quiz-grund.mjs';
+import { universalizeQuestion, universalType } from './universal-question.mjs';
+
+const withUniversalFallback = (question) => universalizeQuestion({ ...question, type: universalType(question.type) });
 
 const rnd = (seed) => {
   let s = seed >>> 0;
@@ -635,7 +638,7 @@ export function buildQuestionPool(key, count = 30) {
     const standard = getAreaQuiz(key);
     if (standard?.all?.length >= 30) {
       const pool = standard.all.map((question, index) => ({
-        ...question,
+        ...universalizeQuestion(question),
         id: `${key}:${question.tier}:${index + 1}`,
         difficulty: question.tier,
       }));
@@ -648,14 +651,14 @@ export function buildQuestionPool(key, count = 30) {
     if (area.subject.id === 'matematik') return null;
   }
   const featured = getFeaturedQuestions(key);
-  if (featured) return featured.slice(0, count);
+  if (featured) return featured.slice(0, count).map(withUniversalFallback);
   // Matematik får aldrig falla tillbaka på de gamla procedurfrågorna.
   if (area.subject.id === 'matematik') return null;
   const teaching = buildTeachingQuestions(area, count);
-  if (teaching && teaching.length >= count) return teaching.slice(0, count);
+  if (teaching && teaching.length >= count) return teaching.slice(0, count).map(withUniversalFallback);
   const curated = getCuratedQuestions(key);
-  if (curated && curated.length >= count) return curated;
-  return generateConceptQuestions(area, count);
+  if (curated && curated.length >= count) return curated.map(withUniversalFallback);
+  return generateConceptQuestions(area, count).map(withUniversalFallback);
 }
 
 export function hasQuestionPool(key) {
@@ -670,11 +673,11 @@ export function hasQuestionPool(key) {
  */
 export function buildExercises(key, count = 6) {
   const featured = getFeaturedExercises(key);
-  if (featured) return featured.slice(0, count);
+  if (featured) return featured.slice(0, count).map(withUniversalFallback);
   const area = resolveAreaKey(key);
   if (area && area.subject.id !== 'matematik') {
     const teaching = buildTeachingExercises(area, count);
     if (teaching?.length) return teaching;
   }
-  return (buildQuestionPool(key, count) ?? []).map((question) => ({ ...question, type: 'begrepp' }));
+  return (buildQuestionPool(key, count) ?? []).map((question) => withUniversalFallback({ ...question, type: universalType(question.type) }));
 }

@@ -7,6 +7,7 @@ import { getSubjects, getAreas } from '../content/catalog.mjs';
 import { getAreaQuiz } from '../content/quiz-grund.mjs';
 import { getGymQuiz } from '../content/gymnasium/quiz.mjs';
 import { getGymSubject, getGymChapters } from '../content/gymnasium/index.mjs';
+import { UNIVERSAL_TYPE_IDS, canonicalType, universalBalanceIssues } from '../content/universal-question.mjs';
 
 const problems = [];
 const stats = {
@@ -37,6 +38,7 @@ function checkQuiz(label, quiz, expectedEngine) {
   if (!quiz) return problems.push(`${label}: quizet saknas`);
   if (quiz.engine !== expectedEngine) problems.push(`${label}: fel motor (${quiz.engine})`);
   if (quiz.all?.length !== 30) problems.push(`${label}: ${quiz.all?.length} frågor i stället för 30`);
+  for (const issue of universalBalanceIssues(quiz)) problems.push(`${label}: ${issue}`);
   for (const tier of ['grund', 'medel', 'avancerad']) {
     const prompts = new Set();
     const list = quiz.tierQuestions?.[tier] ?? [];
@@ -56,7 +58,9 @@ function checkQuiz(label, quiz, expectedEngine) {
     for (const item of list) {
       stats.questions++;
       const where = `${label}/${tier}/${item.prompt}`;
-      if (item.type !== 'matematik') problems.push(`${where}: fel frågetyp`);
+      const questionType = canonicalType(item.type);
+      if (!UNIVERSAL_TYPE_IDS.includes(questionType)) problems.push(`${where}: fel frågetyp (${item.type})`);
+      if (item.legacyType !== 'matematik') problems.push(`${where}: matematikmotorn saknas`);
       if (quiz.focus?.length && !quiz.focus.includes(item.topic)) {
         problems.push(`${where}: momentet ${item.topic} hör inte till kapitlets innehåll (${quiz.focus.join(', ')})`);
       }
@@ -77,15 +81,17 @@ function checkQuiz(label, quiz, expectedEngine) {
         problems.push(`${where}: facit stämmer inte med uttrycket (${value} vs ${computed})`);
         continue;
       }
-      const chosen = parseOption(item.options[item.correctIndex]);
-      if (!Number.isFinite(chosen) || Math.abs(chosen - value) > 0.011) {
-        problems.push(`${where}: rätt alternativ (${item.options[item.correctIndex]}) stämmer inte med facit (${value})`);
-        continue;
-      }
-      const others = item.options.filter((_, index) => index !== item.correctIndex).map(parseOption);
-      if (others.some((other) => Number.isFinite(other) && Math.abs(other - value) <= 0.011)) {
-        problems.push(`${where}: ett felaktigt alternativ motsäger facit`);
-        continue;
+      if (questionType === 'berakning' || questionType === 'felanalys') {
+        const chosen = parseOption(item.options[item.correctIndex]);
+        if (!Number.isFinite(chosen) || Math.abs(chosen - value) > 0.011) {
+          problems.push(`${where}: rätt alternativ (${item.options[item.correctIndex]}) stämmer inte med facit (${value})`);
+          continue;
+        }
+        const others = item.options.filter((_, index) => index !== item.correctIndex).map(parseOption);
+        if (others.some((other) => Number.isFinite(other) && Math.abs(other - value) <= 0.011)) {
+          problems.push(`${where}: ett felaktigt alternativ motsäger facit`);
+          continue;
+        }
       }
       stats.verified++;
       stats.correctIndexCounts[item.correctIndex]++;
