@@ -52,6 +52,12 @@ h2{font-size:clamp(34px,5vw,54px);letter-spacing:-2px;line-height:1.05;margin-bo
 .cta{background:#FFFFFF;text-align:center;border-top:1px solid #FCEEF2}.cta .lead{margin:0 auto 28px}
 footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #FCEEF2}.foot{max-width:1120px;margin:auto;display:flex;justify-content:space-between;gap:20px;font-size:13px}
 @media(max-width:800px){.links{display:none}.hero-grid,.personal-grid,.business-grid{grid-template-columns:1fr}.hero-grid>*,.personal-grid>*,.business-grid>*{min-width:0}.hero{padding-top:120px}.mock{transform:none}.steps,.rewardgrid{grid-template-columns:1fr}h1{letter-spacing:-2.5px}.foot{flex-direction:column}}
+.lucide{width:1em;height:1em;stroke-width:2;vertical-align:middle;flex:none}
+.badge .lucide{width:15px;height:15px}
+.icon .lucide{width:32px;height:32px;color:#C92750}
+.mini .lucide{width:22px;height:22px;color:#C92750}
+.feature .lucide{width:22px;height:22px;color:#C92750;margin-top:2px}
+.mocktop .lucide{width:18px;height:18px;color:#C92750}
 @media(max-width:420px){.mock{padding:16px}.cards{gap:10px}.mini{padding:12px}}
 </style>
 </head>
@@ -61,35 +67,35 @@ footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #
 <header class="hero" id="top">
 <div class="hero-grid">
 <div>
-<div class="badge">🎓 Ett nytt sätt att motivera till lärande</div>
+<div class="badge"><i data-lucide="graduation-cap" aria-hidden="true"></i> Ett nytt sätt att motivera till lärande</div>
 <h1>Plugga.<br><em>Samla poäng.</em><br>Få belöningar.</h1>
 <p>StudyReward kombinerar lärande och motivation. Få poäng för tiden och arbetet du lägger på dina studier — och använd dem till riktiga belöningar.</p>
 <div class="actions"><a class="btn primary" href="/app">Starta appen</a><a class="btn secondary" href="#how">Upptäck StudyReward →</a></div>
 </div>
 <div class="mock">
-<div class="mocktop"><span>StudyReward</span><span>✨</span></div>
+<div class="mocktop"><span>StudyReward</span><i data-lucide="sparkles" aria-hidden="true"></i></div>
 <div class="points"><small>Dina poäng</small><strong>1 240</strong><div class="bar"><i></i></div></div>
-<div class="cards"><div class="mini">📚<br><b>Studera</b></div><div class="mini">⭐<br><b>Samla</b></div><div class="mini">🎁<br><b>Belöna</b></div></div>
+<div class="cards"><div class="mini"><i data-lucide="library" aria-hidden="true"></i><br><b>Studera</b></div><div class="mini"><i data-lucide="star" aria-hidden="true"></i><br><b>Samla</b></div><div class="mini"><i data-lucide="gift" aria-hidden="true"></i><br><b>Belöna</b></div></div>
 </div>
 </div>
 </header>
 
 <section id="how"><div class="wrap"><div class="eyebrow">Så fungerar det</div><h2>Din studietid<br>blir något mer.</h2><p class="lead">StudyReward gör det enklare att hålla motivationen uppe genom att koppla dina studieinsatser till konkreta belöningar.</p>
 <div class="steps">
-<div class="step"><div class="icon">📖</div><span class="num">01 — STUDY</span><h3>Studera</h3><p>Fokusera på dina ämnen och lägg tid på det som hjälper dig framåt.</p></div>
-<div class="step"><div class="icon">⭐</div><span class="num">02 — EARN</span><h3>Samla poäng</h3><p>Du får poäng för den tid och det arbete du lägger på dina studier.</p></div>
-<div class="step"><div class="icon">🎁</div><span class="num">03 — REWARD</span><h3>Få belöningar</h3><p>Använd dina poäng till rabatter, erbjudanden och andra belöningar.</p></div>
+<div class="step"><div class="icon"><i data-lucide="book-open" aria-hidden="true"></i></div><span class="num">01 — STUDY</span><h3>Studera</h3><p>Fokusera på dina ämnen och lägg tid på det som hjälper dig framåt.</p></div>
+<div class="step"><div class="icon"><i data-lucide="star" aria-hidden="true"></i></div><span class="num">02 — EARN</span><h3>Samla poäng</h3><p>Du får poäng för den tid och det arbete du lägger på dina studier.</p></div>
+<div class="step"><div class="icon"><i data-lucide="gift" aria-hidden="true"></i></div><span class="num">03 — REWARD</span><h3>Få belöningar</h3><p>Använd dina poäng till rabatter, erbjudanden och andra belöningar.</p></div>
 </div></div></section>
 
 <section class="personal" id="personal"><div class="wrap personal-grid"><div><div class="eyebrow">Personligt lärande</div><h2>Anpassat efter<br>just dig.</h2><p class="lead">StudyReward anpassas efter elevens årskurs och ämnen. Du kan även ladda upp egna PDF:er och skolmaterial för ett mer personligt lärande.</p></div>
 <div class="featurebox">
-<div class="feature"><div>🎓</div><div><b>Din årskurs</b><span>Innehåll anpassat efter din nivå.</span></div></div>
-<div class="feature"><div>📚</div><div><b>Dina ämnen</b><span>Fokusera på det du faktiskt studerar.</span></div></div>
-<div class="feature"><div>📄</div><div><b>Ditt material</b><span>Ladda upp PDF:er och eget skolmaterial.</span></div></div>
+<div class="feature"><div><i data-lucide="graduation-cap" aria-hidden="true"></i></div><div><b>Din årskurs</b><span>Innehåll anpassat efter din nivå.</span></div></div>
+<div class="feature"><div><i data-lucide="library" aria-hidden="true"></i></div><div><b>Dina ämnen</b><span>Fokusera på det du faktiskt studerar.</span></div></div>
+<div class="feature"><div><i data-lucide="file-text" aria-hidden="true"></i></div><div><b>Ditt material</b><span>Ladda upp PDF:er och eget skolmaterial.</span></div></div>
 </div></div></section>
 
 <section><div class="wrap"><div class="eyebrow">Belöningar</div><h2>Studera idag.<br>Belöna dig senare.</h2><p class="lead">Poängen kan användas hos samarbetande företag för att låsa upp förmåner och erbjudanden.</p>
-<div class="rewardgrid"><div class="reward"><div class="icon">🏷️</div><h3>Rabatter</h3><p>Få tillgång till studentvänliga rabatter.</p></div><div class="reward"><div class="icon">✨</div><h3>Erbjudanden</h3><p>Upptäck exklusiva erbjudanden från partners.</p></div><div class="reward"><div class="icon">🎁</div><h3>Andra belöningar</h3><p>Samla poäng och välj det som passar dig.</p></div></div></div></section>
+<div class="rewardgrid"><div class="reward"><div class="icon"><i data-lucide="tags" aria-hidden="true"></i></div><h3>Rabatter</h3><p>Få tillgång till studentvänliga rabatter.</p></div><div class="reward"><div class="icon"><i data-lucide="sparkles" aria-hidden="true"></i></div><h3>Erbjudanden</h3><p>Upptäck exklusiva erbjudanden från partners.</p></div><div class="reward"><div class="icon"><i data-lucide="gift" aria-hidden="true"></i></div><h3>Andra belöningar</h3><p>Samla poäng och välj det som passar dig.</p></div></div></div></section>
 
 <section class="business" id="business"><div class="wrap business-grid"><div><div class="eyebrow">För företag</div><h2>Reach students.<br>Support learning.</h2><p class="lead">För företag skapar StudyReward en möjlighet att nå en ung målgrupp samtidigt som ni blir en del av ett koncept som uppmuntrar elever att utveckla sina kunskaper.</p></div><div class="businessbox"><h3>En win-win.</h3><p style="color:#8A5968;margin-top:10px">Ni når relevanta kunder. Elever får motivation att fortsätta lära sig. Tillsammans skapar vi ett positivt ekosystem kring utbildning.</p></div></div></section>
 
@@ -97,6 +103,8 @@ footer{padding:30px 24px;background:#FFFFFF;color:#8A5968;border-top:1px solid #
 <footer><div class="foot"><img class="brand-logo" src="/assets/logo.png" alt="StudyReward logotyp" style="width:145px"><span>© 2026 StudyReward</span><span>Learn · Earn · Get rewarded</span></div></footer>
 <!-- H3.6.96: gamla länkar till appen (/#/..., /app) ska öppna appen, inte den
      här sidan. Skriptet rör ingenting när adressen är landningssidan själv. -->
+<script src="/vendor/lucide.js"></script>
+<script src="/landing-icons.js"></script>
 <script src="/app-entry.js"></script>
 </body>
 </html>

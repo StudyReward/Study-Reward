@@ -1,6 +1,7 @@
 // Lyssna och lär: ljudmaterial för årskurs 1–3, med stora högtalarknappar.
 import { esc } from '../ui.js';
 import { audioControl, audioSettingsCard, bindAudioSettings } from '../audio.js';
+import { icon, iconFor } from '../icons.js';
 
 function listenRow(item, label = 'Lyssna') {
   return `<div class="listen-item">
@@ -66,7 +67,7 @@ export async function lyssnaView(ctx) {
       <header class="page-head">
         <div>
           <p class="eyebrow">Lyssna och lär</p>
-          <h1>🎧 ${esc(data.title)}</h1>
+          <h1>${icon('headphones')} ${esc(data.title)}</h1>
           <p class="muted">${esc(data.intro)}</p>
         </div>
         <span class="badge">${grade ? `Årskurs ${esc(grade)}` : 'Ljudträning'}</span>
@@ -75,14 +76,14 @@ export async function lyssnaView(ctx) {
       ${audioSettingsCard()}
 
       <nav class="listen-tabs" aria-label="Ljudavsnitt">
-        ${data.sections.map((section) => `<a href="#lyssna-${esc(section.id)}">${esc(section.icon)} ${esc(section.title)}</a>`).join('')}
+        ${data.sections.map((section) => `<a href="#lyssna-${esc(section.id)}">${iconFor(section.icon)} ${esc(section.title)}</a>`).join('')}
       </nav>
 
       ${data.sections.map((section) => `
         <section class="card listen-section" id="lyssna-${esc(section.id)}">
           <div class="between" style="align-items:flex-start;gap:12px;flex-wrap:wrap">
             <div>
-              <h2 style="margin:0">${esc(section.icon)} ${esc(section.title)}</h2>
+              <h2 style="margin:0">${iconFor(section.icon)} ${esc(section.title)}</h2>
               <p class="muted small" style="margin:4px 0 0">${esc(section.intro)}</p>
             </div>
             ${section.listenAll ? audioControl(section.listenAll, 'Lyssna på allt') : ''}

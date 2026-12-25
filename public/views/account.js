@@ -1,5 +1,6 @@
 // Kontosidan: årskursval och kontohantering för grundskolan.
 import { esc, toast } from '../ui.js';
+import { icon } from '../icons.js';
 
 export async function accountView(ctx) {
   const content = ctx.state.content;
@@ -55,8 +56,8 @@ export async function accountView(ctx) {
         <h2>${isParent ? 'Profil och Premium' : 'Profil, Premium och Föräldrar'}</h2>
         <p class="muted small" style="margin-top:-4px">${isParent ? 'Prenumerationen finns här i profilen.' : 'Prenumerationen och föräldrafunktionen finns här i profilen.'}</p>
         <div class="profile-links">
-          <a class="profile-link" href="#/premium"><b>⭐ Premium</b><span>Prenumeration, kvitton och aktiveringskod.</span></a>
-          ${isParent ? '' : '<a class="profile-link" href="#/foralder"><b>👨‍👩‍👧 Föräldrar</b><span>Barnprofiler, belöningar och godkännanden.</span></a>'}
+          <a class="profile-link" href="#/premium"><b>${icon('star')} Premium</b><span>Prenumeration, kvitton och aktiveringskod.</span></a>
+          ${isParent ? '' : `<a class="profile-link" href="#/foralder"><b>${icon('users-round')} Föräldrar</b><span>Barnprofiler, belöningar och godkännanden.</span></a>`}
         </div>
       </section>
 

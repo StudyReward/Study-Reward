@@ -1,6 +1,7 @@
 // Startsidan: välkomsthälsning, favoritämnen, Studie-genväg och studieaktivitet.
 import { esc, fmtDate, fmtPoints, greeting } from '../ui.js';
 import { audioSettingsCard, bindAudioSettings, audioGradeFor } from '../audio.js';
+import { icon, iconFor } from '../icons.js';
 
 export async function startView(ctx) {
   const name = ctx.state.user?.name || 'elev';
@@ -33,7 +34,7 @@ export async function startView(ctx) {
       </header>
 
       <a class="home-start-card" href="${studyHref}">
-        <span class="home-start-icon" aria-hidden="true">📚</span>
+        <span class="home-start-icon" aria-hidden="true">${icon('library')}</span>
         <span class="home-start-text">
           <b>Studera</b>
           <span>${program ? 'Dina ämnen, kapitel och lektioner' : 'Välj ämne och kom igång'}</span>
@@ -54,8 +55,8 @@ export async function startView(ctx) {
           <div class="gym-fav-list">
             ${favorites.map((f) => `
               <div class="gym-fav">
-                <a href="${linkTo(f)}"><b>${esc(f.icon || '📘')} ${esc(f.name)}</b><span class="muted small">${esc(f.levelName)} · ${f.points} p</span></a>
-                <span class="home-fav-star" aria-hidden="true">★</span>
+                <a href="${linkTo(f)}"><b>${iconFor(f.icon)} ${esc(f.name)}</b><span class="muted small">${esc(f.levelName)} · ${f.points} p</span></a>
+                <span class="home-fav-star" aria-hidden="true">${icon('star')}</span>
               </div>`).join('')}
           </div>`
         : `<p class="muted small" style="margin:0">Inga favoriter än. Stjärnmärk ämnen i <a href="${studyHref}">Studera</a> så samlas de här.</p>`}

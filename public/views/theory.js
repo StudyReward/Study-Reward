@@ -1,6 +1,7 @@
 // Teori för moderna språk: översikt per nivå och lektionssida med kunskapstest.
 import { esc, toast, LETTERS } from '../ui.js';
 import { audioControl, audioMini } from '../audio.js';
+import { icon, iconFor } from '../icons.js';
 
 const stageLevelFor = (stage, levels) => {
   const ids = levels.map((level) => level.id);
@@ -64,7 +65,7 @@ async function theoryPicker(ctx) {
       <div class="grid subjects">
         ${['spanska', 'franska', 'tyska'].map((id) => `
           <a class="subject-card" href="#/teori/${id}">
-            <div class="top"><span class="emoji">${id === 'spanska' ? '🇪🇸' : id === 'franska' ? '🇫🇷' : '🇩🇪'}</span><span class="badge gray">18 lektioner</span></div>
+            <div class="top"><span class="emoji">${icon('languages')}</span><span class="badge gray">18 lektioner</span></div>
             <b>${id === 'spanska' ? 'Spanska' : id === 'franska' ? 'Franska' : 'Tyska'}</b>
             <div class="muted">Grammatik · Ordförråd · Uttal · Kommunikation · Kultur · Läsförståelse</div>
           </a>`).join('')}
@@ -82,7 +83,7 @@ function overviewPage(ctx, data, level) {
       <p class="eyebrow"><a href="#/studie">Studera</a> / ${esc(data.language.name)} / Teori</p>
       <header class="page-head">
         <div>
-          <h1>${esc(data.language.icon)} Teori i ${esc(data.language.name.toLowerCase())}</h1>
+          <h1>${iconFor(data.language.icon)} Teori i ${esc(data.language.name.toLowerCase())}</h1>
           <p class="muted">${data.totals.lessons} lektioner i ${data.totals.categories} områden · ${data.totals.completed} genomförda · ${esc(data.stage.label)} (${esc(data.stage.cefr)})</p>
         </div>
         ${levelPicker(data, current, subjectId)}
@@ -108,7 +109,7 @@ function overviewPage(ctx, data, level) {
         ${data.categories.map((category) => `
           <section class="card theory-cat">
             <div class="between" style="align-items:flex-start;gap:10px">
-              <h2 style="margin:0">${esc(category.icon)} ${esc(category.title)}</h2>
+              <h2 style="margin:0">${iconFor(category.icon)} ${esc(category.title)}</h2>
               <span class="badge gray">${category.lessons.length} lektion${category.lessons.length === 1 ? '' : 'er'}</span>
             </div>
             <p class="muted small">${esc(category.description)}</p>
@@ -157,7 +158,7 @@ function lessonPage(ctx, data, level) {
       <header class="page-head">
         <div>
           <div class="row" style="gap:8px;margin-bottom:8px">
-            <span class="badge">${esc(data.category?.icon ?? '')} ${esc(data.category?.title ?? '')}</span>
+            <span class="badge">${data.category ? `${iconFor(data.category.icon)} ` : ''}${esc(data.category?.title ?? '')}</span>
             <span class="badge gray">${esc(data.stage.label)} · ${esc(data.stage.cefr)}</span>
             ${data.progress ? `<span class="badge green">Klar · ${data.progress.correct}/${data.progress.total}</span>` : ''}
           </div>

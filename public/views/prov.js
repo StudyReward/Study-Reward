@@ -1,6 +1,7 @@
 // Prov: övningsprov med tidsgräns, autosparning och resultat per kunskapsområde.
 import { esc, fmtClock, toast } from '../ui.js';
 import { audioControl } from '../audio.js';
+import { iconFor } from '../icons.js';
 
 export async function provView(ctx, query) {
   const id = query.get('id');
@@ -49,7 +50,7 @@ export async function provView(ctx, query) {
       <section class="card" style="margin-bottom:18px">
         <h2>Starta ett prov</h2>
         <div class="row" id="exam-subjects" style="margin-bottom:12px">
-          ${data.subjects.map((subject, index) => `<button class="chip ${index === 0 ? 'active' : ''}" data-exam-subject="${subject.id}" data-level="${esc(subject.levelId || '')}">${subject.icon || '📘'} ${esc(subject.name)}${subject.levelName ? ` ${esc(subject.levelName)}` : ''}</button>`).join('')}
+          ${data.subjects.map((subject, index) => `<button class="chip ${index === 0 ? 'active' : ''}" data-exam-subject="${subject.id}" data-level="${esc(subject.levelId || '')}">${iconFor(subject.icon)} ${esc(subject.name)}${subject.levelName ? ` ${esc(subject.levelName)}` : ''}</button>`).join('')}
         </div>
         <div class="exam-chapters" id="exam-chapters"></div>
         <div class="row" style="align-items:flex-end">

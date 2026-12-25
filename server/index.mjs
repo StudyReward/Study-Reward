@@ -135,6 +135,9 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Lucide serveras från det installerade paketet så att appen och landningssidan
+// delar samma ikonbibliotek utan att en kopia av biblioteket checkas in.
+const LUCIDE_FILE = path.join(__dirname, '..', 'node_modules', 'lucide', 'dist', 'umd', 'lucide.min.js');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_UPLOAD = 15 * 1024 * 1024;
@@ -5713,10 +5716,11 @@ function serveStatic(req, res, pathname) {
   const relative = pathname === '/'
     ? 'index.html'
     : APP_ENTRY_PATHS.has(pathname) ? 'app.html' : pathname.replace(/^\/+/, '');
-  const filePath = path.join(PUBLIC_DIR, relative);
+  const isLucide = pathname === '/vendor/lucide.js';
+  const filePath = isLucide ? LUCIDE_FILE : path.join(PUBLIC_DIR, relative);
   // H3.6.96: jämför med kataloggräns, inte med enbart strängprefix. Annars
   // godkänns en syskonkatalog som börjar med samma namn (t.ex. public-old).
-  if (!isInside(PUBLIC_DIR, filePath)) {
+  if (!isLucide && !isInside(PUBLIC_DIR, filePath)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;

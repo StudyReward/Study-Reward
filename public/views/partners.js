@@ -2,6 +2,7 @@
 // specialerbjudande, plus deras belöningar. Poängkravet kontrolleras alltid på
 // servern; knappen här är bara en förhandsvisning av samma regel.
 import { esc, fmtDate, fmtPoints, toast } from '../ui.js';
+import { icon } from '../icons.js';
 
 // Demoerbjudanden är exempel och får aldrig lösas in. De märks med DEMO.
 const isDemo = (...values) => /demo/i.test(values.filter(Boolean).join(' '));
@@ -110,22 +111,22 @@ export async function partnersView(ctx) {
               <div class="card offer-card reward-card" data-reward-id="${esc(reward.id)}">
                 <div class="between">
                   <span class="company">${partner.logoUrl ? `<img class="reward-logo" src="${esc(partner.logoUrl)}" alt="" loading="lazy">` : ''}<span>${esc(partner.name)} ${demo ? '<span class="badge gray">DEMO</span>' : ''}</span></span>
-                  <span class="badge ${reward.claimed ? 'green' : 'gray'}">${reward.claimed ? 'Upplåst' : `🔒 ${fmtPoints(required)} poäng krävs`}</span>
+                  <span class="badge ${reward.claimed ? 'green' : 'gray'}">${reward.claimed ? 'Upplåst' : `${icon('lock')} ${fmtPoints(required)} poäng krävs`}</span>
                 </div>
                 <div class="discount">${esc(reward.title)}</div>
                 <div class="muted tiny">${esc(reward.description)}</div>
                 ${reward.claimed
                   ? `<div class="code-box">${esc(reward.redemption.code)}</div>
                      <p class="muted tiny" style="margin:0">Använd koden när du handlar${partner.website ? ` hos <a href="${esc(partner.website)}" target="_blank" rel="noopener noreferrer">${esc(partner.name)}</a>` : ''}.</p>`
-                  : `<div class="reward-locked"><span class="lock-icon" aria-hidden="true">🔒</span><span><b>Låst</b> – ${fmtPoints(required)} poäng krävs</span></div>
+                  : `<div class="reward-locked"><span class="lock-icon" aria-hidden="true">${icon('lock')}</span><span><b>Låst</b> – ${fmtPoints(required)} poäng krävs</span></div>
                      ${demo
                        ? '<button class="btn btn-ghost btn-block" disabled>DEMO – kan inte lösas in</button>'
                        : reward.availableCodes === 0
                          ? '<button class="btn btn-ghost btn-block" disabled>Slut på koder</button>'
                          : !enough
-                           ? `<button class="btn btn-ghost btn-block" disabled>🔒 Lås upp för ${fmtPoints(required)} poäng</button>
+                           ? `<button class="btn btn-ghost btn-block" disabled>${icon('lock')} Lås upp för ${fmtPoints(required)} poäng</button>
                               <p class="muted tiny" style="margin:0">Du har ${fmtPoints(balance)} poäng. Du behöver ${fmtPoints(remaining)} poäng till.</p>`
-                           : `<button class="btn btn-primary btn-block" data-unlock="${esc(reward.id)}">🔒 Lås upp för ${fmtPoints(required)} poäng</button>`}`}
+                           : `<button class="btn btn-primary btn-block" data-unlock="${esc(reward.id)}">${icon('lock')} Lås upp för ${fmtPoints(required)} poäng</button>`}`}
                 <div class="muted tiny" style="border-top:1px solid var(--line);padding-top:8px">
                   ${reward.pointsMode === 'deduct' ? 'Poängen dras en gång vid upplåsning. Koden sparas på ditt konto.' : 'Poängen behålls – kravet är en tröskel.'}
                 </div>
@@ -149,7 +150,7 @@ export async function partnersView(ctx) {
                 <b>${esc(reward.partnerName)} · ${esc(reward.title)} ${isDemo(reward.partnerName, reward.title) ? '<span class="badge gray">DEMO</span>' : ''}</b>
                 <div class="muted small">${esc(reward.description)}</div>
               </div>
-              <span class="badge gray">🔒 ${fmtPoints(reward.requiredPoints ?? reward.pointsCost)} poäng krävs · slut på koder</span>
+              <span class="badge gray">${icon('lock')} ${fmtPoints(reward.requiredPoints ?? reward.pointsCost)} poäng krävs · slut på koder</span>
             </div>`).join('')}
         </div>
       </section>` : ''}

@@ -1,5 +1,6 @@
 // Inloggning, registrering, lösenordsåterställning och e-postverifiering.
 import { esc } from '../ui.js';
+import { icon } from '../icons.js';
 
 const MODE_TEXT = {
   login: { title: 'Välkommen tillbaka', sub: 'Logga in för att fortsätta samla poäng.', submit: 'Logga in' },
@@ -29,10 +30,10 @@ export function authView(ctx, onAuthed) {
         <h1>Plugga. Samla poäng.<br>Få belöningar.</h1>
         <p>Study Reward hjälper dig att studera smartare, följa din progress och belöna dig för varje avklarad studieinsats.</p>
         <div class="auth-features">
-          <span>📚 Anpassat innehåll för årskurs 1–9 och gymnasiet</span>
-          <span>🧠 Quiz med förklaringar och poäng</span>
-          <span>💬 Personlig AI-studiecoach</span>
-          <span>🎁 Poäng till rabatter och belöningar</span>
+          <span>${icon('library')} Anpassat innehåll för årskurs 1–9 och gymnasiet</span>
+          <span>${icon('brain')} Quiz med förklaringar och poäng</span>
+          <span>${icon('message-circle')} Personlig AI-studiecoach</span>
+          <span>${icon('gift')} Poäng till rabatter och belöningar</span>
         </div>
       </div>
       <p class="small" style="opacity:.75;margin:0">© 2026 Study Reward · Läs mer om hur vi hanterar uppgifter i vår <a href="/integritet.html" style="color:#fff;text-decoration:underline">integritetspolicy</a>.</p>

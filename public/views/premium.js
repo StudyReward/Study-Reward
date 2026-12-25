@@ -1,5 +1,6 @@
 // Premium: priser, köp, aktiveringskod och hela frågebanken för premiumkonton.
 import { esc, fmtPoints, toast } from '../ui.js';
+import { iconFor } from '../icons.js';
 
 const kr = (value) => new Intl.NumberFormat('sv-SE', { style: 'currency', currency: 'SEK', maximumFractionDigits: 2 }).format(Number(value) || 0);
 const kr0 = (value) => new Intl.NumberFormat('sv-SE', { style: 'currency', currency: 'SEK', maximumFractionDigits: 0 }).format(Number(value) || 0);
@@ -342,7 +343,7 @@ function bankTotals(overview) {
       <div class="subject-totals">
         ${overview.subjects.map((subject) => `
           <div class="subject-total">
-            <div class="between"><span>${subject.icon || '📘'} ${esc(subject.name)}</span><span class="badge ${subject.reached ? 'green' : 'gray'}">${fmtPoints(subject.count)}${subject.reached ? '' : ` / ${fmtPoints(subject.target)}`}</span></div>
+            <div class="between"><span>${iconFor(subject.icon)} ${esc(subject.name)}</span><span class="badge ${subject.reached ? 'green' : 'gray'}">${fmtPoints(subject.count)}${subject.reached ? '' : ` / ${fmtPoints(subject.target)}`}</span></div>
             <div class="progress" style="margin-top:6px"><i style="width:${Math.min(100, Math.round((subject.count / subject.target) * 100))}%"></i></div>
           </div>`).join('')}
       </div>
@@ -362,7 +363,7 @@ function bankSection(profileData) {
       </div>
       <p class="muted small">Öva på alla frågor i ämnet, inte bara de 30 i avsnittsquizet. Varje fråga ger poäng första gången du svarar rätt – 1 poäng grundläggande, 2 medel, 3 avancerad.</p>
       <div class="row" id="bank-subjects" style="margin-bottom:12px">
-        ${subjects.map((subject, index) => `<button class="chip ${index === 0 ? 'active' : ''}" data-bank-subject="${subject.id}">${subject.icon || '📘'} ${esc(subject.name)}</button>`).join('')}
+        ${subjects.map((subject, index) => `<button class="chip ${index === 0 ? 'active' : ''}" data-bank-subject="${subject.id}">${iconFor(subject.icon)} ${esc(subject.name)}</button>`).join('')}
       </div>
       <div id="bank-body"><p class="muted small">Välj ämne ovan.</p></div>
     </section>`;

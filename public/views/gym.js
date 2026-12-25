@@ -1,6 +1,7 @@
 // Gymnasiet: program → inriktning → studieår → mina ämnen → kapitel.
 // Ämnena väljer eleven själv per årskurs; favoriter och val sparas på kontot.
 import { esc, toast } from '../ui.js';
+import { icon, iconFor } from '../icons.js';
 
 let savedKey = '';
 
@@ -63,7 +64,7 @@ function starButton(subject, favorite) {
   const label = favorite
     ? `Ta bort ${subject.name} ${subject.levelName} som favorit`
     : `Favoritmarkera ${subject.name} ${subject.levelName}`;
-  return `<button type="button" class="gym-star${favorite ? ' on' : ''}" data-star="${esc(data)}" aria-pressed="${favorite ? 'true' : 'false'}" aria-label="${esc(label)}" title="${favorite ? 'Favorit' : 'Favoritmarkera'}">${favorite ? '★' : '☆'}</button>`;
+  return `<button type="button" class="gym-star${favorite ? ' on' : ''}" data-star="${esc(data)}" aria-pressed="${favorite ? 'true' : 'false'}" aria-label="${esc(label)}" title="${favorite ? 'Favorit' : 'Favoritmarkera'}">${icon('star')}</button>`;
 }
 
 async function programPicker(ctx) {
@@ -135,7 +136,7 @@ async function selectionPage(ctx, data, year) {
             return `
             <div class="gym-pick${added ? ' added' : ''}">
               <div class="gym-pick-main">
-                <b>${esc(s.icon || '📘')} ${esc(s.name)}</b>
+                <b>${iconFor(s.icon)} ${esc(s.name)}</b>
                 <p class="muted small">${esc(s.levelName)} · ${s.points} p ${s.hasContent ? `· ${s.chapterCount} kapitel` : ''}</p>
               </div>
               <div class="gym-pick-actions">
@@ -197,7 +198,7 @@ async function selectionPage(ctx, data, year) {
             ${selected.map((s) => `
               <div class="gym-pick added">
                 <div class="gym-pick-main">
-                  <b><a href="${linkTo(s)}">${esc(s.icon || '📘')} ${esc(s.name)}</a></b>
+                  <b><a href="${linkTo(s)}">${iconFor(s.icon)} ${esc(s.name)}</a></b>
                   <p class="muted small">${esc(s.levelName)} · ${s.points} p ${s.hasContent ? `· ${s.chapterCount} kapitel` : '· kapitel saknas'}</p>
                 </div>
                 <div class="gym-pick-actions">
@@ -220,7 +221,7 @@ async function selectionPage(ctx, data, year) {
           <div class="gym-fav-list">
             ${favorites.map((f) => `
               <div class="gym-fav">
-                <a href="${linkTo(f)}"><b>${esc(f.icon || '📘')} ${esc(f.name)}</b><span class="muted small">${esc(f.levelName)} · ${f.points} p</span></a>
+                <a href="${linkTo(f)}"><b>${iconFor(f.icon)} ${esc(f.name)}</b><span class="muted small">${esc(f.levelName)} · ${f.points} p</span></a>
                 ${starButton(f, true)}
               </div>`).join('')}
           </div>
@@ -300,7 +301,7 @@ async function subjectPage(ctx, data, subjectId, year, query) {
       ${header(
         ctx,
         `<a href="#/gymnasiet">Gymnasiet</a> / <a href="#/gymnasiet/${esc(data.program.code)}?inriktning=${encodeURIComponent(data.inriktning?.id || '')}&year=${year}">${esc(data.program.name)}</a>`,
-        `${esc(subject.icon || '📘')} ${esc(subject.name)}`,
+        `${iconFor(subject.icon)} ${esc(subject.name)}`,
         `${esc(subject.levelName)} · ${subject.points} p · ${esc(data.program.code)} ${esc(data.inriktning?.name || '')} · ${esc(year)}`
       )}
       <section class="card">

@@ -8,6 +8,7 @@
 // - Texter styckas och cachas per text, så samma mening bearbetas en gång.
 // - Tydlig återkoppling om ljudet inte kan spelas.
 import { toast } from './ui.js';
+import { icon } from './icons.js';
 
 const MODE_KEY = 'sr_audio_mode';
 
@@ -136,11 +137,11 @@ export function audioControl(text, label = 'Lyssna') {
   const key = registerAudio(text);
   return `<span class="audio-controls" data-audio data-audio-state="idle">
     <button class="audio-btn" type="button" data-audio-main="${key}" data-audio-label="${label}" aria-label="${label}" title="${label}">
-      <span class="audio-glyph" aria-hidden="true">🔊</span>
+      <span class="audio-glyph" aria-hidden="true">${icon('volume-2')}</span>
       <span class="audio-text">${label}</span>
     </button>
     <button class="audio-replay" type="button" data-audio-replay="${key}" aria-label="Spela igen" title="Spela igen">
-      <span aria-hidden="true">↻</span>
+      <span aria-hidden="true">${icon('rotate-ccw')}</span>
     </button>
     <span class="audio-status" role="status" aria-live="polite"></span>
   </span>`;
@@ -152,7 +153,7 @@ export function audioMini(text, label = 'Lyssna') {
   const key = registerAudio(text);
   return `<span class="audio-controls audio-controls-mini" data-audio data-audio-state="idle">
     <button class="audio-btn audio-btn-mini" type="button" data-audio-main="${key}" data-audio-label="${label}" aria-label="${label}" title="${label}">
-      <span class="audio-glyph" aria-hidden="true">🔊</span>
+      <span class="audio-glyph" aria-hidden="true">${icon('volume-2')}</span>
     </button>
     <span class="audio-status" role="status" aria-live="polite"></span>
   </span>`;
@@ -166,7 +167,7 @@ function setButtonState(button, state) {
   if (wrap) wrap.dataset.audioState = state;
   const glyph = button.querySelector('.audio-glyph');
   const text = button.querySelector('.audio-text');
-  if (glyph) glyph.textContent = state === 'playing' ? '⏸' : state === 'paused' ? '▶' : state === 'loading' ? '⏳' : state === 'error' ? '🔇' : '🔊';
+  if (glyph) glyph.innerHTML = icon(state === 'playing' ? 'pause' : state === 'paused' ? 'play' : state === 'loading' ? 'loader-circle' : state === 'error' ? 'volume-x' : 'volume-2');
   if (text) text.textContent = state === 'playing' ? 'Pausa' : state === 'paused' ? 'Fortsätt' : state === 'loading' ? 'Laddar' : button.dataset.audioLabel || 'Lyssna';
   button.setAttribute('aria-pressed', state === 'playing' ? 'true' : 'false');
   if (state === 'error') {
@@ -381,7 +382,7 @@ export function audioSettingsCard() {
         <h2 style="margin:4px 0 6px">Hur vill du lyssna?</h2>
         <p class="muted small" style="margin:0">Välj om du vill läsa själv eller få hjälp att lyssna. Du kan alltid trycka på den stora högtalaren bredvid en fråga för att höra den igen.</p>
       </div>
-      <span class="badge">🔊 Ljud</span>
+      <span class="badge">${icon('volume-2')} Ljud</span>
     </div>
     <div class="audio-modes" role="group" aria-label="Ljudinställning">
       ${AUDIO_MODES.map((mode) => `<button type="button" class="audio-mode" data-audio-mode="${mode.id}" aria-pressed="false">

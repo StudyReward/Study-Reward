@@ -1,19 +1,20 @@
 // AI-coachen: chatt med bifogat material, uppladdning och "Mina studiematerial".
 import { esc, LETTERS, toast } from '../ui.js';
+import { icon } from '../icons.js';
 
 const MAX_FILE = 15 * 1024 * 1024;
 const IMAGE_KINDS = new Set(['png', 'jpg', 'webp']);
 const KIND = {
-  pdf: { icon: '📕', label: 'PDF' },
-  docx: { icon: '📄', label: 'Word' },
-  pptx: { icon: '📊', label: 'PowerPoint' },
-  txt: { icon: '📝', label: 'Text' },
-  md: { icon: '📝', label: 'Markdown' },
-  png: { icon: '🖼️', label: 'Bild' },
-  jpg: { icon: '🖼️', label: 'Bild' },
-  webp: { icon: '🖼️', label: 'Bild' },
+  pdf: { icon: 'book-text', label: 'PDF' },
+  docx: { icon: 'file-text', label: 'Word' },
+  pptx: { icon: 'chart-column', label: 'PowerPoint' },
+  txt: { icon: 'notebook-pen', label: 'Text' },
+  md: { icon: 'notebook-pen', label: 'Markdown' },
+  png: { icon: 'image', label: 'Bild' },
+  jpg: { icon: 'image', label: 'Bild' },
+  webp: { icon: 'image', label: 'Bild' },
 };
-const kindMeta = (kind) => KIND[kind] || { icon: '📎', label: 'Fil' };
+const kindMeta = (kind) => KIND[kind] || { icon: 'paperclip', label: 'Fil' };
 const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} kB`);
 
 export async function chatView(ctx, query) {
@@ -61,7 +62,7 @@ export async function chatView(ctx, query) {
           <form class="chat-input" id="chat-form">
             <textarea id="chat-text" rows="2" placeholder="${ai.available ? (ai.temporary ? 'Skriv din fråga … (en fråga per 30 sekunder)' : 'Skriv din fråga … t.ex. sammanfatta materialet eller förklara begreppet') : 'AI-coachen är inte aktiverad ännu'}" ${ai.available ? '' : 'disabled'}></textarea>
             <div class="chat-actions">
-              ${childMode ? '' : '<button type="button" class="btn btn-ghost btn-sm upload-trigger">📎 Ladda upp material</button>'}
+              ${childMode ? '' : `<button type="button" class="btn btn-ghost btn-sm upload-trigger">${icon('paperclip')} Ladda upp material</button>`}
               <button class="btn btn-primary btn-sm" type="submit" ${ai.available ? '' : 'disabled'}>Skicka</button>
             </div>
           </form>
@@ -72,7 +73,7 @@ export async function chatView(ctx, query) {
           <section class="card">
             <div class="between" style="margin-bottom:4px">
               <h3 style="margin:0">${childMode ? 'Bilagor' : 'Mina studiematerial'}</h3>
-              ${childMode ? '' : '<button type="button" class="btn btn-ghost btn-sm upload-trigger">＋ Ladda upp</button>'}
+              ${childMode ? '' : `<button type="button" class="btn btn-ghost btn-sm upload-trigger">${icon('plus')} Ladda upp</button>`}
             </div>
             <p class="muted tiny">${childMode
               ? 'Bilagor tillhör föräldrakontot och kan inte läsas eller laddas upp i barnläget.'
@@ -124,7 +125,7 @@ export async function chatView(ctx, query) {
         ? `${upload.chars} tecken${upload.pages ? ` · ${upload.pages} sidor` : ''}`
         : IMAGE_KINDS.has(upload.kind) ? (imageBlocked ? 'Bildfrågor kräver Groq-nyckel' : 'AI läser bilden') : 'ingen text hittades';
       return `<div class="material-item" data-id="${esc(upload.id)}">
-        <div class="material-icon">${meta.icon}</div>
+        <div class="material-icon">${icon(meta.icon)}</div>
         <div class="material-meta">
           <b title="${esc(upload.name)}">${esc(upload.name)}</b>
           <span class="muted tiny">${meta.label} · ${sizeLabel(upload.size)} · ${info}</span>
@@ -143,7 +144,7 @@ export async function chatView(ctx, query) {
     const chosen = materials.filter((upload) => selected.has(upload.id));
     tray.hidden = chosen.length === 0;
     tray.innerHTML = chosen.length
-      ? `${chosen.map((upload) => `<span class="attachment-chip">${kindMeta(upload.kind).icon} ${esc(upload.name)}<button type="button" data-unattach="${esc(upload.id)}" aria-label="Ta bort ${esc(upload.name)}">×</button></span>`).join('')}<span class="muted tiny" style="align-self:center">${chosen.length} av 5 bifogade</span>`
+      ? `${chosen.map((upload) => `<span class="attachment-chip">${icon(kindMeta(upload.kind).icon)} ${esc(upload.name)}<button type="button" data-unattach="${esc(upload.id)}" aria-label="Ta bort ${esc(upload.name)}">${icon('x')}</button></span>`).join('')}<span class="muted tiny" style="align-self:center">${chosen.length} av 5 bifogade</span>`
       : '';
   };
 
@@ -161,7 +162,7 @@ export async function chatView(ctx, query) {
       for (const attachment of attachments) {
         const chip = document.createElement('span');
         chip.className = 'attachment-chip';
-        chip.textContent = `${kindMeta(attachment.kind).icon} ${attachment.name}`;
+        chip.innerHTML = `${icon(kindMeta(attachment.kind).icon)} ${esc(attachment.name)}`;
         chips.appendChild(chip);
       }
       div.appendChild(chips);
@@ -190,7 +191,7 @@ export async function chatView(ctx, query) {
       }
       const temp = document.createElement('div');
       temp.className = 'material-item';
-      temp.innerHTML = `<div class="material-icon">⏳</div><div class="material-meta"><b>${esc(file.name)}</b><span class="muted tiny">Läser in och tolkar filen …</span></div>`;
+      temp.innerHTML = `<div class="material-icon">${icon('loader-circle')}</div><div class="material-meta"><b>${esc(file.name)}</b><span class="muted tiny">Läser in och tolkar filen …</span></div>`;
       list.prepend(temp);
       try {
         const data = await readBase64(file);
@@ -330,7 +331,7 @@ export async function chatView(ctx, query) {
       }
     } catch (error) {
       pending.remove();
-      const node = append('assistant', `⚠️ ${error.message}`);
+      const node = append('assistant', `Fel: ${error.message}`);
       node.classList.add('error');
       for (const id of uploadIds) selected.add(id);
       renderTray();
@@ -366,7 +367,7 @@ function messageBubble(message) {
   const attachments = message.attachments || [];
   return `<div class="msg ${message.role === 'user' ? 'user' : 'assistant'}">
     <div class="who">${message.role === 'user' ? 'Du' : 'AI-coachen'}</div>${esc(message.content)}
-    ${attachments.length ? `<div class="msg-files">${attachments.map((attachment) => `<span class="attachment-chip">${kindMeta(attachment.kind).icon} ${esc(attachment.name)}</span>`).join('')}</div>` : ''}
+    ${attachments.length ? `<div class="msg-files">${attachments.map((attachment) => `<span class="attachment-chip">${icon(kindMeta(attachment.kind).icon)} ${esc(attachment.name)}</span>`).join('')}</div>` : ''}
   </div>`;
 }
 

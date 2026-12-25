@@ -1,6 +1,7 @@
 // Studievy: ämnesval, områden, förklaringar, studiesession och genvägar.
 import { esc, fmtClock, toast, LETTERS } from '../ui.js';
 import { audioControl } from '../audio.js';
+import { icon, iconFor } from '../icons.js';
 
 let ticker = null;
 
@@ -23,7 +24,7 @@ export async function studyView(ctx, parts, query) {
       <p class="eyebrow"><a href="#/studie">Studera</a> / ${esc(data.subject.name)}</p>
       <header class="page-head">
         <div>
-          <h1>${esc(data.subject.icon || '📘')} ${esc(data.subject.name)}</h1>
+          <h1>${iconFor(data.subject.icon)} ${esc(data.subject.name)}</h1>
           <p class="muted">Årskurs ${esc(ctx.state.profile?.scope)} · ${data.chapters?.length ?? 0} kapitel · ${data.areas.length} delkapitel</p>
         </div>
         ${data.subject.levels?.length > 1 ? `
@@ -776,15 +777,15 @@ function theoryCard(data) {
 }
 
 const GROUP_INFO = {
-  no: { icon: '🔬', description: 'Biologi, fysik och kemi' },
-  so: { icon: '🌍', description: 'Historia, geografi, religionskunskap och samhällskunskap' },
-  sprak: { icon: '🌍', description: 'Spanska, franska, tyska och italienska – välj språk och nivå' },
+  no: { icon: 'microscope', description: 'Biologi, fysik och kemi' },
+  so: { icon: 'globe', description: 'Historia, geografi, religionskunskap och samhällskunskap' },
+  sprak: { icon: 'languages', description: 'Spanska, franska, tyska och italienska – välj språk och nivå' },
 };
 
 function subjectCard(subject) {
   return `
     <a class="subject-card" href="#/studie/${subject.id}">
-      <div class="top"><span class="emoji">${subject.icon || '📘'}</span><span class="badge gray">${subject.areaCount} områden</span></div>
+      <div class="top"><span class="emoji">${iconFor(subject.icon)}</span><span class="badge gray">${subject.areaCount} områden</span></div>
       <b>${esc(subject.name)}</b>
       <div class="muted">${subject.levels?.length > 1 ? subject.levels.map((l) => l.name).join(' · ') : 'Läs, öva och gör quiz'}</div>
     </a>`;
@@ -826,7 +827,7 @@ async function subjectPicker(ctx) {
           <section style="margin-top:26px">
             <div class="between" style="margin-bottom:10px;align-items:flex-end;gap:12px">
               <div>
-                <h2 style="margin:0">${esc(info.icon || '📚')} ${esc(group.name)}</h2>
+                <h2 style="margin:0">${icon(info.icon || 'library')} ${esc(group.name)}</h2>
                 <p class="muted small" style="margin:2px 0 0">${esc(info.description || '')}</p>
               </div>
               <span class="badge gray">${group.subjects.length} delämnen</span>

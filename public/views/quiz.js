@@ -2,6 +2,7 @@
 // de 30 teorifrågorna som nås från studieområdena (#/quiz?area=...).
 import { esc, LETTERS, toast } from '../ui.js';
 import { audioControl, autoRead } from '../audio.js';
+import { iconFor } from '../icons.js';
 
 const QUIZ_INSTRUCTION = 'Läs frågan och välj ett svar.';
 
@@ -98,7 +99,7 @@ function premiumGate(ctx) {
 function subjectChip(subject, mode, active) {
   const value = mode === 'gym' ? subject.key : subject.id;
   const label = mode === 'gym' ? `${subject.name} ${subject.levelName}` : subject.name;
-  return `<button class="chip ${active ? 'active' : ''}" data-subject="${esc(value)}">${subject.icon || '📘'} ${esc(label)}</button>`;
+  return `<button class="chip ${active ? 'active' : ''}" data-subject="${esc(value)}">${iconFor(subject.icon)} ${esc(label)}</button>`;
 }
 
 async function premiumHub(ctx) {

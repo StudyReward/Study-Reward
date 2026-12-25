@@ -1,5 +1,6 @@
 // Utveckling: en plats för AI-coachen, prov, studietimern och framstegen.
 import { esc, fmtDate, fmtPoints, toast } from '../ui.js';
+import { icon } from '../icons.js';
 
 export async function utvecklingView(ctx) {
   let data = null;
@@ -9,10 +10,10 @@ export async function utvecklingView(ctx) {
   } catch { /* hubben fungerar utan statistik */ }
 
   const tools = [
-    { href: '#/chatt', icon: '💬', title: 'AI-coachen', text: 'Förklaringar, steg-för-steg-hjälp och sammanfattningar av ditt material.' },
-    { href: '#/prov', icon: '📝', title: 'Prov och övningsprov', text: 'Träna på tid med blandade frågor och se resultat per område.' },
-    { href: '#/utveckling/framsteg', icon: '📈', title: 'Framsteg och resultat', text: 'Rätt och fel per ämne, dina styrkor och nästa steg.' },
-    { href: '#/timer', icon: '⏱️', title: 'Studietimer', text: 'Mät din studietid och följ veckans pass.' },
+    { href: '#/chatt', icon: 'message-circle', title: 'AI-coachen', text: 'Förklaringar, steg-för-steg-hjälp och sammanfattningar av ditt material.' },
+    { href: '#/prov', icon: 'notebook-pen', title: 'Prov och övningsprov', text: 'Träna på tid med blandade frågor och se resultat per område.' },
+    { href: '#/utveckling/framsteg', icon: 'chart-no-axes-combined', title: 'Framsteg och resultat', text: 'Rätt och fel per ämne, dina styrkor och nästa steg.' },
+    { href: '#/timer', icon: 'timer', title: 'Studietimer', text: 'Mät din studietid och följ veckans pass.' },
   ];
 
   const el = document.createElement('div');
@@ -37,7 +38,7 @@ export async function utvecklingView(ctx) {
       <div class="hub-grid">
         ${tools.map(tool => `
           <a class="hub-card" href="${tool.href}">
-            <span class="hub-icon" aria-hidden="true">${tool.icon}</span>
+            <span class="hub-icon" aria-hidden="true">${icon(tool.icon)}</span>
             <b>${tool.title}</b>
             <span class="muted small">${tool.text}</span>
             <span class="hub-arrow" aria-hidden="true">→</span>

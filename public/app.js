@@ -21,6 +21,7 @@ import { theoryView } from './views/theory.js';
 import { lyssnaView } from './views/lyssna.js';
 import { kapitelView } from './views/kapitel.js';
 import { initAudio, stopAudio, setAudioEnabled, audioEnabledFor } from './audio.js';
+import { icon, initIcons } from './icons.js';
 
 const app = document.getElementById('app');
 
@@ -29,18 +30,18 @@ const state = { user: null, profile: null, content: null, ai: null, child: null,
 // Bottenmenyn har bara fyra huvuddelar. Gymnasiet, quiz, prov, chatt, timer,
 // partner, förälder och premium nås inifrån respektive del eller via profilen.
 const NAV = [
-  { path: '/start', label: 'Hem', icon: '🏠' },
-  { path: '/studie', label: 'Studera', icon: '📚' },
-  { path: '/utveckling', label: 'Utveckling', icon: '📈' },
-  { path: '/belonningar', label: 'Belöningar', icon: '🎁' },
+  { path: '/start', label: 'Hem', icon: 'house' },
+  { path: '/studie', label: 'Studera', icon: 'library' },
+  { path: '/utveckling', label: 'Utveckling', icon: 'chart-no-axes-combined' },
+  { path: '/belonningar', label: 'Belöningar', icon: 'gift' },
 ];
 
 // Föräldrakontot har exakt tre delar: Hem, Utveckling och Belöningar.
 // Studera visas bara för elevkonton och för barn i barnläget.
 const PARENT_NAV = [
-  { path: '/start', label: 'Hem', icon: '🏠' },
-  { path: '/utveckling', label: 'Utveckling', icon: '📈' },
-  { path: '/belonningar', label: 'Belöningar', icon: '🎁' },
+  { path: '/start', label: 'Hem', icon: 'house' },
+  { path: '/utveckling', label: 'Utveckling', icon: 'chart-no-axes-combined' },
+  { path: '/belonningar', label: 'Belöningar', icon: 'gift' },
 ];
 
 /** Sant när ett föräldrakonto är i föräldraläget, inte i ett barns profil. */
@@ -51,7 +52,7 @@ function isParentAccount() {
 // Lyssna och lär är en genväg inuti Studera. Rutten finns kvar men posten
 // visas aldrig som ett eget menyval.
 const STUDY_SHORTCUTS = [
-  { path: '/lyssna', label: 'Lyssna och lär', icon: '🎧' },
+  { path: '/lyssna', label: 'Lyssna och lär', icon: 'headphones' },
 ];
 
 const ctx = {
@@ -112,11 +113,11 @@ async function loadMe() {
 
 function navLink(item) {
   return `<a class="nav-link" href="#${item.path}" data-nav="${item.path}">
-    <span class="ico">${item.icon}</span><span>${item.label}</span></a>`;
+    <span class="ico">${icon(item.icon)}</span><span>${item.label}</span></a>`;
 }
 
 function bottomNavLink(item) {
-  return `<a href="#${item.path}" data-nav="${item.path}" aria-label="${item.label}"><span class="ico" aria-hidden="true">${item.icon}</span><span class="label">${item.label}</span></a>`;
+  return `<a href="#${item.path}" data-nav="${item.path}" aria-label="${item.label}"><span class="ico" aria-hidden="true">${icon(item.icon)}</span><span class="label">${item.label}</span></a>`;
 }
 
 // Profilmenyn i övre högra hörnet. Konto, Premium och Föräldrar bor här i
@@ -178,8 +179,8 @@ function renderShell() {
   const showAudio = !parentMode && audioEnabledFor(state.profile, state.child);
   ctx.shortcuts = showAudio ? STUDY_SHORTCUTS : [];
   const adminNav = isAdmin ? [
-    { path: '/admin', label: 'Admin', icon: '🛠️' },
-    { path: '/admin/partner', label: 'Partneradmin', icon: '🏬' },
+    { path: '/admin', label: 'Admin', icon: 'wrench' },
+    { path: '/admin/partner', label: 'Partneradmin', icon: 'store' },
   ] : [];
   app.innerHTML = `
     <div class="shell">
@@ -189,7 +190,7 @@ function renderShell() {
         ${isAdmin ? `<div class="side-admin"><p class="eyebrow">Admin</p><nav class="side-nav">${adminNav.map(navLink).join('')}</nav></div>` : ''}
         <div class="side-bottom">
           ${parentMode ? '' : `<div class="points-pill">
-            <span>⭐ Poäng</span>
+            <span>${icon('star')} Poäng</span>
             <span data-balance>0</span>
           </div>`}
           <div class="side-user">
@@ -217,7 +218,7 @@ function renderShell() {
         <header class="mobile-head">
           <a href="#/start"><img src="/assets/logo.png" alt="Study Reward"></a>
           <div class="mobile-head-actions">
-            ${parentMode ? '' : '<div class="points-pill"><span>⭐ Poäng</span><span data-balance>0</span></div>'}
+            ${parentMode ? '' : `<div class="points-pill"><span>${icon('star')} Poäng</span><span data-balance>0</span></div>`}
             ${profileMenu(isAdmin)}
           </div>
         </header>
@@ -367,6 +368,7 @@ async function doLogout() {
 }
 
 async function boot() {
+  initIcons();
   initAudio();
   try {
     const [content, me] = await Promise.all([api.get('/api/content'), api.get('/api/auth/me')]);
